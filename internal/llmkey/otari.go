@@ -36,6 +36,11 @@ type Otari struct {
 	mu sync.Mutex
 }
 
+// provisionedScopes is the scope set every minted key carries. usage:read
+// lets a user's own key answer GET /api/v1/key/budget, which the gateway
+// uses to show each user their remaining budget on the home page.
+var provisionedScopes = []string{"inference:run", "usage:read"}
+
 // NewOtari builds a provisioner from the gateway configuration.
 func NewOtari(cfg config.Config, db *store.DB, cipher *auth.Cipher, logger *slog.Logger) *Otari {
 	return &Otari{
@@ -119,6 +124,14 @@ func (o *Otari) cachedKey(ctx context.Context, userID string) (string, bool) {
 			record = updated
 		}
 	}
+	if !o.scopesMatch(record) {
+		updated, scopesErr := o.syncScopes(ctx, record)
+		if scopesErr != nil {
+			o.log.Warn("sync user LLM key scopes failed", "user", userID, "error", scopesErr)
+		} else {
+			record = updated
+		}
+	}
 	if record.SecretEnc == "" {
 		return "", false
 	}
@@ -189,6 +202,7 @@ func (o *Otari) provision(ctx context.Context, user store.User) (store.UserLLMKe
 		BudgetUSD:     o.budgetUSD,
 		BudgetReset:   o.budgetReset,
 		AllowedModels: strings.Join(o.allowedModels, ","),
+		Scopes:        strings.Join(provisionedScopes, ","),
 		State:         "ready",
 		CreatedAt:     time.Now().Unix(),
 	}
@@ -260,6 +274,108 @@ func (o *Otari) syncModels(ctx context.Context, record store.UserLLMKey) (store.
 	return record, nil
 }
 
+// scopesMatch reports whether the stored record already carries the scope set
+// Niwari provisions. Keys minted by older releases hold less and are patched
+// without rotating their secret.
+func (o *Otari) scopesMatch(record store.UserLLMKey) bool {
+	return record.Scopes == strings.Join(provisionedScopes, ",")
+}
+
+// syncScopes applies a changed scope set to the already minted key. Otari
+// replaces a key's scopes wholesale, so the full list is always sent.
+func (o *Otari) syncScopes(ctx context.Context, record store.UserLLMKey) (store.UserLLMKey, error) {
+	if _, err := o.do(ctx, http.MethodPatch, "/keys/"+url.PathEscape(record.RemoteKeyID),
+		map[string]any{"scopes": provisionedScopes}, nil); err != nil {
+		return record, err
+	}
+	record.Scopes = strings.Join(provisionedScopes, ",")
+	if err := o.db.SaveUserLLMKey(ctx, record); err != nil {
+		return record, err
+	}
+	o.log.Info("synced per-user LLM key scopes", "user", record.UserID, "key_id", record.RemoteKeyID)
+	return record, nil
+}
+
+// KeyBudget reports what the user's own key may still spend this period. It
+// answers through the user's key itself (GET /api/v1/key/budget), so the
+// figures are exactly what Otari enforces for that user.
+func (o *Otari) KeyBudget(ctx context.Context, userID string) (KeyBudget, error) {
+	secret, err := o.KeyForUser(ctx, userID)
+	if err != nil {
+		return KeyBudget{}, err
+	}
+	var payload struct {
+		BudgetsEnforced bool    `json:"budgets_enforced"`
+		RemainingUSD    float64 `json:"remaining_usd"`
+		Limits          []struct {
+			Scope        string  `json:"scope"`
+			LimitUSD     float64 `json:"limit_usd"`
+			UsedUSD      float64 `json:"used_usd"`
+			RemainingUSD float64 `json:"remaining_usd"`
+			ResetsAt     string  `json:"resets_at"`
+		} `json:"limits"`
+	}
+	if _, err := o.doWithKey(ctx, http.MethodGet, "/key/budget", secret, nil, &payload); err != nil {
+		return KeyBudget{}, err
+	}
+	budget := KeyBudget{Enforced: payload.BudgetsEnforced, RemainingUSD: payload.RemainingUSD}
+	for _, limit := range payload.Limits {
+		entry := BudgetLimit{
+			Scope:        limit.Scope,
+			LimitUSD:     limit.LimitUSD,
+			UsedUSD:      limit.UsedUSD,
+			RemainingUSD: limit.RemainingUSD,
+		}
+		if limit.ResetsAt != "" {
+			if parsed, err := time.Parse(time.RFC3339, limit.ResetsAt); err == nil {
+				entry.ResetsAt = parsed
+			}
+		}
+		budget.Limits = append(budget.Limits, entry)
+	}
+	return budget, nil
+}
+
+// doWithKey performs an Otari request authenticated with a user's API key
+// rather than the master key.
+func (o *Otari) doWithKey(ctx context.Context, method, path, key string, body, out any) (int, error) {
+	var reader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return 0, fmt.Errorf("encode otari request: %w", err)
+		}
+		reader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, o.baseURL+path, reader)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Accept", "application/json")
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("otari %s %s: %w", method, path, err)
+	}
+	defer resp.Body.Close()
+	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil {
+		return resp.StatusCode, fmt.Errorf("read otari response: %w", readErr)
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if out != nil && len(payload) > 0 {
+			if err := json.Unmarshal(payload, out); err != nil {
+				return resp.StatusCode, fmt.Errorf("decode otari response: %w", err)
+			}
+		}
+		return resp.StatusCode, nil
+	}
+	return resp.StatusCode, fmt.Errorf("otari %s %s: %s", method, path, resp.Status)
+}
+
+// (the ceiling new keys inherit) and onto one key. The remote state is never
+// compared first: Otari normalizes catalog-id entries into instance:model
+// selectors, so Niwari treats its own configuration as the source of truth
 // applyAllowedModels pushes the configured model list onto the remote user
 // (the ceiling new keys inherit) and onto one key. The remote state is never
 // compared first: Otari normalizes catalog-id entries into instance:model
@@ -445,7 +561,7 @@ func (o *Otari) createKey(ctx context.Context, remoteUser string, user store.Use
 	body := map[string]any{
 		"user_id":  remoteUser,
 		"key_name": "niwari/" + user.Username,
-		"scopes":   []string{"inference:run"},
+		"scopes":   provisionedScopes,
 		"metadata": o.metadata(user.ID),
 	}
 	var minted keyResponse

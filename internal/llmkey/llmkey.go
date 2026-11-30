@@ -5,7 +5,9 @@ package llmkey
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"time"
 )
 
 // Provider supplies the LLM gateway API key for a Niwari user and manages its
@@ -15,6 +17,31 @@ type Provider interface {
 	DisableUser(ctx context.Context, userID string) error
 	EnableUser(ctx context.Context, userID string) error
 	DeleteUser(ctx context.Context, userID string) error
+}
+
+// KeyBudget is what a user's own LLM key may still spend this period, as the
+// gateway that enforces it reports.
+type KeyBudget struct {
+	Enforced     bool
+	RemainingUSD float64
+	Limits       []BudgetLimit
+}
+
+// BudgetLimit is one spend ceiling that applies to the key's requests. The
+// user-scope entry is the per-user budget Niwari provisions.
+type BudgetLimit struct {
+	Scope        string
+	LimitUSD     float64
+	UsedUSD      float64
+	RemainingUSD float64
+	ResetsAt     time.Time
+}
+
+// BudgetProvider is implemented by providers that can report a user's own
+// budget through their credential.
+type BudgetProvider interface {
+	Provider
+	KeyBudget(ctx context.Context, userID string) (KeyBudget, error)
 }
 
 // Shared returns the same gateway key for every user. It is the historical
@@ -57,4 +84,13 @@ func (f Fallback) EnableUser(ctx context.Context, userID string) error {
 
 func (f Fallback) DeleteUser(ctx context.Context, userID string) error {
 	return f.Primary.DeleteUser(ctx, userID)
+}
+
+// KeyBudget forwards to the primary provider so budget visibility keeps
+// working when the operator enabled the shared fallback.
+func (f Fallback) KeyBudget(ctx context.Context, userID string) (KeyBudget, error) {
+	if bp, ok := f.Primary.(BudgetProvider); ok {
+		return bp.KeyBudget(ctx, userID)
+	}
+	return KeyBudget{}, fmt.Errorf("primary provider does not report budgets")
 }

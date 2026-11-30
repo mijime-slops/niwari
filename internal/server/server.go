@@ -82,6 +82,15 @@ type serviceLink struct {
 	IsDefault   bool
 }
 
+// budgetView is the per-user spend summary shown on the home page, fed by
+// the user's own Otari key through the manager.
+type budgetView struct {
+	UsedUSD      float64
+	LimitUSD     float64
+	RemainingUSD float64
+	ResetAt      string
+}
+
 type viewData struct {
 	User          *store.User
 	CSRF          template.HTML
@@ -94,6 +103,7 @@ type viewData struct {
 	Audit         []store.AuditLog
 	SetupURL      string
 	Services      []serviceLink
+	Budget        *budgetView
 	ViewAs        *store.User
 	ViewAsService string
 }
@@ -604,7 +614,8 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	data := s.viewDataFor(session)
-	current := effectiveUser(session).DefaultRoot
+	user := effectiveUser(session)
+	current := user.DefaultRoot
 	if current == "" {
 		if def, ok := s.cfg.DefaultRoot(); ok {
 			current = def.Name
@@ -628,7 +639,33 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Services = append(data.Services, serviceLink{Title: def.Title, Description: def.Description, Path: entry, IsDefault: isDefault})
 	}
+	data.Budget = s.budgetViewFor(r.Context(), user.ID)
 	s.render(w, http.StatusOK, "home.html", data)
+}
+
+// budgetViewFor reads the user's own spend ceiling and flattens the
+// user-scope limit into display fields. A provider that cannot report
+// budgets (shared mode) yields nil and the home page shows no card.
+func (s *Server) budgetViewFor(ctx context.Context, userID string) *budgetView {
+	budget, ok := s.manager.UserBudget(ctx, userID)
+	if !ok || !budget.Enforced || len(budget.Limits) == 0 {
+		return nil
+	}
+	for _, limit := range budget.Limits {
+		if limit.Scope != "user" {
+			continue
+		}
+		view := &budgetView{
+			UsedUSD:      limit.UsedUSD,
+			LimitUSD:     limit.LimitUSD,
+			RemainingUSD: limit.RemainingUSD,
+		}
+		if !limit.ResetsAt.IsZero() {
+			view.ResetAt = limit.ResetsAt.Local().Format("2006-01-02 15:04")
+		}
+		return view
+	}
+	return nil
 }
 
 func (s *Server) handleGatewayIndex(w http.ResponseWriter, r *http.Request) {

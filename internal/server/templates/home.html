@@ -1,5 +1,9 @@
 {{define "title"}}Home - Niwari{{end}}
 {{define "content"}}
+{{if .Budget}}<section class="card">
+  <h1>今月のLLM使用状況</h1>
+  <p class="muted">使用料 <strong>${{printf "%.2f" .Budget.UsedUSD}}</strong> / 上限 ${{printf "%.2f" .Budget.LimitUSD}}　残り <strong>${{printf "%.2f" .Budget.RemainingUSD}}</strong>{{if .Budget.ResetAt}}（{{.Budget.ResetAt}}にリセット）{{end}}</p>
+</section>{{end}}
 <section class="card">
   <h1>サービスを選択</h1>
   <p>各サービスはあなた専用のコンテナとVolumeを使用します。初回起動には時間がかかる場合があります。</p>

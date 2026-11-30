@@ -25,14 +25,15 @@ type otariCall struct {
 }
 
 type otariFake struct {
-	mu          sync.Mutex
-	calls       []otariCall
-	keys        []keyInfo
-	userExists  bool
-	nextKey     int
-	rotateKey   string
-	budgetUSD   float64
-	budgetReset string
+	mu             sync.Mutex
+	calls          []otariCall
+	keys           []keyInfo
+	userExists     bool
+	nextKey        int
+	rotateKey      string
+	budgetUSD      float64
+	budgetReset    string
+	budgetResponse map[string]any
 }
 
 func (f *otariFake) record(r *http.Request) map[string]any {
@@ -76,7 +77,8 @@ func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+masterKey {
+		auth := r.Header.Get("Authorization")
+		if auth != "Bearer "+masterKey && (r.URL.Path != "/key/budget" || auth == "") {
 			t.Errorf("request %s %s lacked the master key", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -126,7 +128,7 @@ func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
 				t.Errorf("key body = %v", body)
 			}
 			scopes, _ := body["scopes"].([]any)
-			if len(scopes) != 1 || scopes[0] != "inference:run" {
+			if fmt.Sprint(scopes) != fmt.Sprint([]any{"inference:run", "usage:read"}) {
 				t.Errorf("scopes = %v", body["scopes"])
 			}
 			f.mu.Lock()
@@ -148,6 +150,15 @@ func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "key": "tk-rotated-secret-123456", "key_prefix": "tk-rot"})
 		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/keys/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case r.Method == http.MethodGet && r.URL.Path == "/key/budget":
+			f.mu.Lock()
+			response := f.budgetResponse
+			f.mu.Unlock()
+			if response == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(response)
 		case r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -435,5 +446,83 @@ func TestKeyForUserWithoutModelsLeavesRemoteAccessAlone(t *testing.T) {
 		if models, ok := call.Body["allowed_models"]; ok {
 			t.Fatalf("no configured list still sent allowed_models on %s %s: %v", call.Method, call.Path, models)
 		}
+	}
+}
+
+func TestKeyForUserSyncsChangedScopes(t *testing.T) {
+	provider, db, fake, userID := newFixture(t)
+	ctx := context.Background()
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	record, err := db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Scopes != "inference:run,usage:read" {
+		t.Fatalf("record scopes = %q", record.Scopes)
+	}
+
+	// A key minted by an older release holds the old scope set; the next
+	// access patches the key without rotating its secret.
+	record.Scopes = "inference:run"
+	if err := db.SaveUserLLMKey(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	if fake.count(http.MethodPost, "/keys") != 1 {
+		t.Fatal("scope sync rotated the key")
+	}
+	patch := fake.lastBody(http.MethodPatch, "/keys/key_new")
+	if patch == nil {
+		t.Fatal("scope sync made no key patch")
+	}
+	if fmt.Sprint(patch["scopes"]) != fmt.Sprint([]any{"inference:run", "usage:read"}) {
+		t.Fatalf("scope patch body = %v", patch["scopes"])
+	}
+	record, err = db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Scopes != "inference:run,usage:read" {
+		t.Fatalf("record scopes after sync = %q", record.Scopes)
+	}
+}
+
+func TestKeyBudget(t *testing.T) {
+	provider, db, fake, userID := newFixture(t)
+	ctx := context.Background()
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	fake.budgetResponse = map[string]any{
+		"budgets_enforced": true,
+		"remaining_usd":    4.86,
+		"limits": []map[string]any{{
+			"scope":         "user",
+			"limit_usd":     5.0,
+			"used_usd":      0.14,
+			"remaining_usd": 4.86,
+			"resets_at":     "2026-12-01T09:00:00Z",
+		}},
+	}
+
+	budget, err := provider.KeyBudget(ctx, userID)
+	if err != nil {
+		t.Fatalf("KeyBudget: %v", err)
+	}
+	if !budget.Enforced || budget.RemainingUSD != 4.86 {
+		t.Fatalf("budget = %+v", budget)
+	}
+	if len(budget.Limits) != 1 || budget.Limits[0].Scope != "user" || budget.Limits[0].UsedUSD != 0.14 {
+		t.Fatalf("limits = %+v", budget.Limits)
+	}
+	if budget.Limits[0].ResetsAt.UTC().Format("2006-01-02") != "2026-12-01" {
+		t.Fatalf("resets_at = %v", budget.Limits[0].ResetsAt)
+	}
+	if _, err := db.GetUserLLMKey(ctx, userID); err != nil {
+		t.Fatal(err)
 	}
 }

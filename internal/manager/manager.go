@@ -72,6 +72,22 @@ func (m *Manager) EnableLLMKey(ctx context.Context, userID string) error {
 	return m.keys.EnableUser(ctx, userID)
 }
 
+// UserBudget reports what the user's own LLM credential may still spend this
+// period, when the provider supports it. Shared-mode deployments report
+// nothing and the caller omits the display.
+func (m *Manager) UserBudget(ctx context.Context, userID string) (llmkey.KeyBudget, bool) {
+	provider, ok := m.keys.(llmkey.BudgetProvider)
+	if !ok || m.cfg.LLMBaseURL == "" {
+		return llmkey.KeyBudget{}, false
+	}
+	budget, err := provider.KeyBudget(ctx, userID)
+	if err != nil {
+		m.log.Warn("read user LLM budget failed", "user", userID, "error", err)
+		return llmkey.KeyBudget{}, false
+	}
+	return budget, true
+}
+
 func (m *Manager) serviceDef(name string) (config.ServiceDef, bool) {
 	for _, def := range m.cfg.Services {
 		if def.Name == name {

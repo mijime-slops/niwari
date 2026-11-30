@@ -23,6 +23,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/config"
 	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/llmkey"
 	"github.com/mijime-slops/niwari/internal/manager"
 	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/store"
@@ -93,8 +94,9 @@ func newTestEnv(t *testing.T, backend http.HandlerFunc) *testEnv {
 }
 
 // newTestEnvWith builds a test gateway; mutate may replace cfg.Services (the
-// DB is then seeded from the same list so defs and rows stay in sync).
-func newTestEnvWith(t *testing.T, backend http.HandlerFunc, mutate func(*config.Config)) *testEnv {
+// DB is then seeded from the same list so defs and rows stay in sync). An
+// optional key provider replaces the default shared key.
+func newTestEnvWith(t *testing.T, backend http.HandlerFunc, mutate func(*config.Config), keys ...llmkey.Provider) *testEnv {
 	t.Helper()
 	backendServer := httptest.NewServer(backend)
 	t.Cleanup(backendServer.Close)
@@ -136,7 +138,12 @@ func newTestEnvWith(t *testing.T, backend http.HandlerFunc, mutate func(*config.
 			t.Fatal(err)
 		}
 	}
-	m := manager.New(db, newStubRuntime(backendURL.Host), cipher, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var m *manager.Manager
+	if len(keys) > 0 {
+		m = manager.NewWithKeys(db, newStubRuntime(backendURL.Host), cipher, cfg, keys[0], slog.New(slog.NewTextHandler(io.Discard, nil)))
+	} else {
+		m = manager.New(db, newStubRuntime(backendURL.Host), cipher, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
 	srv, err := New(cfg, db, m, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -1110,6 +1117,59 @@ func TestOtariDashboardProxy(t *testing.T) {
 	if leaked {
 		t.Fatal("the Otari dashboard session cookie reached a user container")
 	}
+}
+
+// budgetStub is an llmkey provider whose keys report a fixed budget, for
+// testing the home page's spend card without a live Otari.
+type budgetStub struct{}
+
+func (budgetStub) KeyForUser(context.Context, string) (string, error) { return "tk-budget", nil }
+func (budgetStub) DisableUser(context.Context, string) error          { return nil }
+func (budgetStub) EnableUser(context.Context, string) error           { return nil }
+func (budgetStub) DeleteUser(context.Context, string) error           { return nil }
+func (budgetStub) KeyBudget(context.Context, string) (llmkey.KeyBudget, error) {
+	return llmkey.KeyBudget{
+		Enforced:     true,
+		RemainingUSD: 4.86,
+		Limits: []llmkey.BudgetLimit{{
+			Scope: "user", LimitUSD: 5, UsedUSD: 0.14, RemainingUSD: 4.86,
+			ResetsAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		}},
+	}, nil
+}
+
+func TestHomeShowsUserBudget(t *testing.T) {
+	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") },
+		func(cfg *config.Config) {
+			cfg.LLMBaseURL = "http://llm.invalid/api/v1"
+			cfg.LLMAPIKey = "tk-test"
+		}, budgetStub{})
+	client := login(t, e, "admin", e.password)
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("home status=%d", resp.StatusCode)
+	}
+	for _, want := range []string{"今月のLLM使用状況", "使用料 <strong>$0.14</strong>", "$5.00", "$4.86", "2026-12-01"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("home budget card missing %q in: %s", want, truncateString(body, 400))
+		}
+	}
+
+	// The shared-mode default provider reports no budget, so the card is
+	// absent without an error.
+	shared := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }, nil)
+	sharedClient := login(t, shared, "admin", shared.password)
+	_, body = doRequest(t, sharedClient, http.MethodGet, shared.server.URL+"/niwari/home", nil)
+	if strings.Contains(body, "今月のLLM使用状況") {
+		t.Fatal("shared mode rendered a budget card")
+	}
+}
+
+func truncateString(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }
 
 // TestOtariDashboardProxyAutoSignIn covers the invisible operator sign-in:
