@@ -136,6 +136,8 @@ SSEの `/api/event` はアイドル判定の対象外です。接続中でも未
 
 ## OtariなどのLLMゲートウェイに接続
 
+Otari自体のPodman Quadlet定義は [`deploy/otari.container`](deploy/otari.container) にまとめています。ダッシュボードで管理するプロバイダー情報やAPIキーは、永続Volume `otari` 内のSQLiteに保存されます。
+
 OpenCodeコンテナからLLMゲートウェイを経由してモデルを利用できます。
 
 ```bash

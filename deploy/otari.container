@@ -1,0 +1,20 @@
+[Unit]
+Description=Otari LLM Gateway
+Documentation=https://github.com/mozilla-ai/otari
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=otari
+Image=docker.io/mzdotai/otari:latest
+Volume=otari:/data
+PublishPort=127.0.0.1:8000:8000
+PublishPort=100.64.0.1:8000:8000
+
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
