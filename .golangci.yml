@@ -51,10 +51,6 @@ linters:
       # The test helpers close bodies before returning.
       - path: _test\.go
         linters: [bodyclose]
-      # ReverseProxy.Director still works and is used on purpose; moving to
-      # Rewrite is a separate change with real semantics to preserve.
-      - linters: [staticcheck]
-        text: "SA1019: .*Director"
       - linters: [staticcheck]
         text: "QF1002:"
 

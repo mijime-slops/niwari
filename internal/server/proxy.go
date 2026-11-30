@@ -174,27 +174,35 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := &url.URL{Scheme: "http", Host: lease.Endpoint}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	originalDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		originalDirector(req)
-		req.Host = r.Host
-		s.filterCookies(req.Header, def)
-		req.Header.Del("Authorization")
-		req.Header.Del("X-CSRF-Token")
-		req.Header.Del(serviceHeader)
-		if def.Auth == config.ServiceAuthBasic {
-			req.SetBasicAuth(def.Name, lease.Password)
-		}
-		req.Header.Set("X-Forwarded-Host", r.Host)
-		req.Header.Set("X-Forwarded-Proto", forwardedProto(r))
-		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
-			// The panel is injected into HTML navigations, which needs the
-			// body uncompressed.
-			req.Header.Set("Accept-Encoding", "identity")
-		}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			// The backend sees the gateway's public host, as it did
+			// under the Director version.
+			pr.Out.Host = pr.In.Host
+			s.filterCookies(pr.Out.Header, def)
+			pr.Out.Header.Del("Authorization")
+			pr.Out.Header.Del("X-CSRF-Token")
+			pr.Out.Header.Del(serviceHeader)
+			if def.Auth == config.ServiceAuthBasic {
+				pr.Out.SetBasicAuth(def.Name, lease.Password)
+			}
+			// Unlike the Director path, this does not append to a
+			// client-supplied X-Forwarded-For chain: the gateway is
+			// the edge, so the chain starts at the direct client.
+			pr.SetXForwarded()
+			// SetXForwarded derives the scheme from the direct
+			// connection, which is the local TLS terminator; keep
+			// honoring the forwarded scheme it reports, as before.
+			pr.Out.Header.Set("X-Forwarded-Proto", forwardedProto(pr.In))
+			if s.cfg.ControlPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
+				// The panel is injected into HTML navigations, which needs
+				// the body uncompressed.
+				pr.Out.Header.Set("Accept-Encoding", "identity")
+			}
+		},
+		FlushInterval: -1,
 	}
-	proxy.FlushInterval = -1
 	transport, tracker := s.trackedTransport(session.UserID)
 	defer tracker.close()
 	proxy.Transport = transport

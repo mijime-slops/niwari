@@ -66,22 +66,27 @@ func (s *Server) handleOtariProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ensureOtariSession(w, r)
-	proxy := httputil.NewSingleHostReverseProxy(origin)
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = origin.Scheme
-		req.URL.Host = origin.Host
-		// Otari's own routes answer every path; drop the gateway-internal
-		// prefixes so the dashboard can use them freely.
-		if strings.HasPrefix(req.URL.Path, "/niwari/") {
-			req.URL.Path = "/"
-			req.URL.RawPath = ""
-		}
-		proxyCookies(req.Header)
-		req.Header.Del("X-CSRF-Token")
-		req.Header.Set("X-Forwarded-Host", r.Host)
-		req.Header.Set("X-Forwarded-Proto", forwardedProto(r))
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = origin.Scheme
+			pr.Out.URL.Host = origin.Host
+			// Otari's own routes answer every path; drop the
+			// gateway-internal prefixes so the dashboard can use
+			// them freely.
+			if strings.HasPrefix(pr.Out.URL.Path, "/niwari/") {
+				pr.Out.URL.Path = "/"
+				pr.Out.URL.RawPath = ""
+			}
+			proxyCookies(pr.Out.Header)
+			pr.Out.Header.Del("X-CSRF-Token")
+			pr.SetXForwarded()
+			// As in the service proxy: honor the scheme the TLS
+			// terminator reports rather than the direct
+			// connection's.
+			pr.Out.Header.Set("X-Forwarded-Proto", forwardedProto(pr.In))
+		},
+		FlushInterval: -1,
 	}
-	proxy.FlushInterval = -1
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Warn("otari dashboard proxy error", "path", r.URL.Path, "error", err)
 		http.Error(w, "the Otari dashboard is unreachable", http.StatusBadGateway)
