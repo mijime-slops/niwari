@@ -502,6 +502,28 @@ func TestLegacyPathRedirects(t *testing.T) {
 	}
 }
 
+func TestRootServiceWorkerIsNeutralized(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "root app shell") })
+	// No session: a service worker update check must not land on the login
+	// page, or the root service would keep controlling the whole origin.
+	resp, body := doRequest(t, e.client(t), http.MethodGet, e.server.URL+"/sw.js", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Fatalf("content-type = %q", ct)
+	}
+	if resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("cache-control = %q", resp.Header.Get("Cache-Control"))
+	}
+	if body != rootServiceWorker {
+		t.Fatalf("body = %q", body)
+	}
+	if strings.Contains(body, "respondWith") {
+		t.Fatalf("stub must not intercept fetches: %s", body)
+	}
+}
+
 func TestProxyStripsBasicAuthChallenge(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="Secure Area"`)

@@ -27,6 +27,8 @@ Tailnet内で、ユーザーごとに隔離されたOpenCode／DeepSeek Harness�
 
 Niwariの画面は `/niwari/*` に集約され、それ以外のパスはプロキシです。旧パス（`/login`、`/home`、`/admin`、`/setup?token=...`）は `/niwari/*` へリダイレクトするため、発行済みの初期設定URLもそのまま使えます。
 
+**`/sw.js` はNiwariが応答します**：rootサービス（OpenCodeなど）はPWAのService Workerを `/sw.js` に登録します。スクリプトがルート直下にあるためスコープが `/` になり、そのままだと画面遷移がすべてサービスのSPAシェルで上書きされ、`/niwari/admin` や `/niwari/login` が開けなくなります。rootサービスが定義されている場合、Niwariは `/sw.js` に何も横取りしないパススルーWorkerを返してサービスのWorkerを置き換えます（トレードオフはそのサービスのオフラインキャッシュが無効になることだけで、オンライン動作は変わりません）。
+
 OpenCode v2のHTTP APIは `/api/*` 配下に集約されています。v1のスペル（`/session`、`/global/health`、`/config`）はv2には存在せず、**OpenCode自身が**SPAシェル（GET）や405（POST）を返します。これらが返ってきてもプロキシは正常に動作しています。ログイン後の動作確認は次のパスで行ってください（結合テスト `TestNiwariPodmanIntegration` が同じ内容を検証します）:
 
 | 用途 | パス | 応答 |

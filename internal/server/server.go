@@ -35,6 +35,19 @@ const sessionCookieName = "niwari_session"
 // for API/automation clients; browsers use the alias entries instead.
 const serviceHeader = "X-Niwari-Service"
 
+// rootServiceWorkerPath is where a root service's PWA registers its service
+// worker. Such a worker gets scope "/" and answers every navigation on the
+// origin with the service's app shell, which hides the gateway's own pages.
+const rootServiceWorkerPath = "/sw.js"
+
+// rootServiceWorker is served at rootServiceWorkerPath instead of the root
+// service's own worker. It activates immediately, registers no fetch handler
+// and therefore lets every navigation reach the network. The point is not to
+// cache, only to stop another worker from owning the origin.
+const rootServiceWorker = `self.addEventListener("install", () => self.skipWaiting())
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()))
+`
+
 var legacySessionCookieNames = []string{"ocg_session"}
 
 type Server struct {
@@ -148,6 +161,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		if def.Path == "/" {
 			if !rootRegistered {
 				mux.HandleFunc("/", s.requireProxyUser(s.handleProxy))
+				mux.HandleFunc("GET "+rootServiceWorkerPath, s.handleRootServiceWorker)
 				rootRegistered = true
 			}
 			for _, alias := range def.Aliases {
@@ -909,6 +923,17 @@ func (s *Server) resolveService(r *http.Request, session *store.Session) (config
 		return def, path, false, ""
 	}
 	return config.ServiceDef{}, "", false, ""
+}
+
+// handleRootServiceWorker answers the PWA service worker URL of root services
+// itself. A worker registered from "/sw.js" controls the whole origin, so a
+// root service would otherwise serve its app shell for gateway pages such as
+// /niwari/admin and /niwari/login. The stub keeps the registration valid and
+// lets the next update check replace the service's worker.
+func (s *Server) handleRootServiceWorker(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = io.WriteString(w, rootServiceWorker)
 }
 
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
