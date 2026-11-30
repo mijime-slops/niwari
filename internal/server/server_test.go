@@ -179,6 +179,10 @@ func TestSetupLoginAndProxy(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "管理画面") {
 		t.Fatalf("admin page status=%d body=%s", resp.StatusCode, body)
 	}
+	createFormCSRF := regexp.MustCompile(`(?s)<form[^>]*action="/admin/users"[^>]*>.*?name="csrf"`)
+	if !createFormCSRF.MatchString(body) {
+		t.Fatal("user creation form is missing its CSRF field")
+	}
 	csrf := csrfFrom(t, body)
 	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/admin/users", url.Values{"username": {"alice"}, "role": {"member"}, "csrf": {csrf}})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "/setup?token=") {

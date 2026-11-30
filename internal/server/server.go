@@ -196,6 +196,7 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost && !s.validCSRF(r, session.CSRFToken) {
+			s.log.Warn("csrf validation failed", "user", session.User.Username, "method", r.Method, "path", r.URL.Path, "has_csrf", r.FormValue("csrf") != "")
 			s.render(w, http.StatusForbidden, "error.html", viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Error: "CSRFトークンが無効です"})
 			return
 		}

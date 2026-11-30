@@ -4,6 +4,7 @@
 <section class="card">
   <h2>ユーザー作成</h2>
   <form method="post" action="/admin/users" class="row">
+    {{.CSRF}}
     <input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required>
     <select name="role"><option value="member">Member</option><option value="admin">Admin</option></select>
     <button type="submit">作成</button>
