@@ -116,6 +116,30 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 			}
 			return time.Unix(unix, 0).Local().Format("2006-01-02 15:04")
 		},
+		"initial": func(value string) string {
+			for _, r := range value {
+				return strings.ToUpper(string(r))
+			}
+			return "?"
+		},
+		"countUsers": func(users []store.User, status string) int {
+			count := 0
+			for _, user := range users {
+				if user.Status == status {
+					count++
+				}
+			}
+			return count
+		},
+		"countInstances": func(instances []store.InstanceView, state string) int {
+			count := 0
+			for _, instance := range instances {
+				if instance.State == state {
+					count++
+				}
+			}
+			return count
+		},
 	}
 	templates := make(map[string]*template.Template)
 	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "error.html"} {

@@ -9,13 +9,23 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/niwari/home">Niwari</a>
-    {{if .User}}<nav><a href="/niwari/home">サービス選択</a>{{if eq .User.Role "admin"}}<a href="/niwari/admin">管理画面</a>{{end}}<form method="post" action="/niwari/logout" class="inline">{{.CSRF}}<button class="link" type="submit">ログアウト</button></form></nav>{{end}}
+    <div class="topbar-inner">
+      <a class="brand" href="/niwari/home">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-8"/><path d="M12 13c0-3.31-2.69-6-6-6 0 3.31 2.69 6 6 6Z"/><path d="M12 11c0-3.86 3.14-7 7-7 0 3.86-3.14 7-7 7Z"/></svg></span>
+        <span class="brand-name">Niwari</span>
+      </a>
+      {{if .User}}<nav class="nav">
+        <a class="nav-link" href="/niwari/home">サービス選択</a>
+        {{if eq .User.Role "admin"}}<a class="nav-link" href="/niwari/admin">管理画面</a>{{end}}
+        <span class="user-chip"><span class="avatar sm" aria-hidden="true">{{initial .User.Username}}</span><span class="user-name">{{.User.Username}}</span></span>
+        <form method="post" action="/niwari/logout" class="inline">{{.CSRF}}<button class="link nav-logout" type="submit">ログアウト</button></form>
+      </nav>{{end}}
+    </div>
   </header>
-  {{if .ViewAs}}<div class="flash">管理者として <strong>{{.ViewAs.Username}}</strong> のコンテナを表示中です。<form method="post" action="/niwari/admin/access/exit" class="inline">{{.CSRF}}<button type="submit" class="link">終了</button></form></div>{{end}}
   <main class="container">
-    {{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
-    {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+    {{if .ViewAs}}<div class="flash flash-viewas">管理者として <strong>{{.ViewAs.Username}}</strong> のコンテナを表示中です。<form method="post" action="/niwari/admin/access/exit" class="inline">{{.CSRF}}<button type="submit" class="link">終了</button></form></div>{{end}}
+    {{if .Flash}}<div class="flash" role="status">{{.Flash}}</div>{{end}}
+    {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
     {{block "content" .}}{{end}}
   </main>
 </body>
