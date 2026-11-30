@@ -172,7 +172,7 @@ OpenCodeやdshの画面（HTMLの画面遷移）の最上部中央に、庭モ�
 ## 自動起動・自動停止
 
 - 各サービスへのアクセス時に、既存Volumeを使ってコンテナを起動
-- 30分以上アクセスがなければ停止
+- 2時間以上アクセスがなければ停止
 - セッション、設定、ワークスペースはVolumeに保存
 - 管理画面から起動・停止・削除も可能
 - 削除時はVolumeも削除される
@@ -232,7 +232,7 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_OTARI_ALLOWED_MODELS` | 未設定 | 発行キーへ押し込むモデルallow-list（`instance:model`セレクターをそのままOtariへ送る。未設定なら適用しない） |
 | `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | 既定モデルID |
 | `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | UIで選択可能なモデルID |
-| `NIWARI_IDLE_TIMEOUT` | `30m` | 自動停止までの時間 |
+| `NIWARI_IDLE_TIMEOUT` | `2h` | 自動停止までの時間 |
 | `NIWARI_SESSION_TTL` | `168h` | ログインセッション有効時間 |
 | `NIWARI_SETUP_TTL` | `15m` | 初期設定URL有効時間 |
 | `NIWARI_MEMORY` | `4g` | コンテナ別メモリ上限 |
@@ -264,7 +264,7 @@ OpenCodeのWeb UIは資産もAPIもルート絶対パス（`/_assets/*`、`/api/
 
 ## niwariをniwari経由で開発する（セルフホスティング）
 
-OpenCodeインスタンスのワークスペースへniwariのソースを `mount` すると、ゲートウェイがspawnするWeb IDEからniwari本体を開発できます。管理者とmuseのように、同じサービスのインスタンスを持つ全ユーザーが**同一の作業ツリー**を共有します。
+OpenCode／dshのワークスペースへ同じホストディレクトリ（例: `~/src`）を `mount` すると、どちらのIDEからも同じチェックアウトを編集できます。管理者とmuseのように、同じサービスのインスタンスを持つ全ユーザーが**同一の作業ツリー**を共有します。
 
 ```bash
 # 1. 開発ツール入りイメージ（upstreamのopencodeイメージにgo/git/コンパイラが無いため）
@@ -278,16 +278,29 @@ name  = "opencode"
 image = "localhost/opencode-dev:local"
 # /tmp を exec 可にする。これが無いと go がテストバイナリを実行できません
 tmp_exec = true
+idle_timeout = "2h"
 # ...（既定どおり path = "/" / aliases = ["/opencode"] / root_default = true）
 
 [[service.mount]]
-host   = "/home/<user>/src/niwari"
-target = "/data/workspace/niwari"
+host   = "/home/<user>/src"
+target = "/data/workspace/src"
+```
+
+dshでも同じ `[[service.mount]]` を書けば、`/data/workspace/src` が両方のIDEで同じ内容になります（dsh側は `auth = "token"` などの既存設定を残したまま追記）。
+
+```toml
+[[service]]
+name = "dsh"
+# ...（既存の path / auth / command / config_file など）
+
+[[service.mount]]
+host   = "/home/<user>/src"
+target = "/data/workspace/src"
 ```
 
 3. `systemctl --user restart niwari`。既存インスタンスは次回アクセス時に再作成されます（ボリュームは保持。keep-id化に伴いボリューム内のファイル所有者がゲートウェイ実行ユーザーに揃います）。
 
-IDE内では `cd /data/workspace/niwari` で `go build ./...`・`go test ./...`・`go test -race ./...`・`git` がそのまま動き、編集・コミットは**ホストの作業ツリーに直接**入ります。gitの名前は `git -c user.name=muse -c user.email=muse@example commit` のように指定してください（イメージの既定は `niwari-dev`）。`-race` のためイメージには gcc と musl-dev が入り、`CGO_ENABLED=1` になっています。
+IDE内では `cd /data/workspace/src/niwari` で `go build ./...`・`go test ./...`・`go test -race ./...`・`git` がそのまま動き、編集・コミットは**ホストの作業ツリーに直接**入ります。gitの名前は `git -c user.name=muse -c user.email=muse@example commit` のように指定してください（イメージの既定は `niwari-dev`）。`-race` のためイメージには gcc と musl-dev が入り、`CGO_ENABLED=1` になっています。
 
 - ホストのターミナルとIDEが**同じチェックアウト**を触ります。同時編集には注意してください
 - OpenCodeのworktreeセッション（新規worktreeで始めるセッション）の作成先は `NIWARI_OPENCODE_WORKTREE_DIR` で制御できます（例: `/data/worktrees`）。設定しないとプロジェクトのプライマリチェックアウト相対の既定位置に作られます
@@ -401,7 +414,7 @@ NIWARI_LLM_USER_BUDGET_USD=5
 NIWARI_LLM_USER_BUDGET_RESET=calendar_month
 NIWARI_LLM_MODEL=deepseek-v4.1-flash
 NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3
-NIWARI_IDLE_TIMEOUT=30m
+NIWARI_IDLE_TIMEOUT=2h
 ```
 
 実際の認証情報・接続情報はこのファイルにのみ保存し、Gitには含めないでください。

@@ -89,7 +89,7 @@ func Default() Config {
 		OtariSigninPass:     env("NIWARI_OTARI_SIGNIN_PASSWORD", ""),
 		OtariAllowedModels:  splitEnv("NIWARI_OTARI_ALLOWED_MODELS", ""),
 		OpenCodeWorktreeDir: env("NIWARI_OPENCODE_WORKTREE_DIR", ""),
-		IdleTimeout:         durationEnv("NIWARI_IDLE_TIMEOUT", 30*time.Minute),
+		IdleTimeout:         durationEnv("NIWARI_IDLE_TIMEOUT", 2*time.Hour),
 		SessionTTL:          durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
 		SetupTTL:            durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
 		CookieSecure:        boolEnv("NIWARI_COOKIE_SECURE", true),

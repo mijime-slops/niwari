@@ -24,7 +24,7 @@ aliases      = ["/opencode"]
 root_default = true
 auth         = "basic"                     # gateway injects Basic auth
 health       = { method = "GET", path = "/api/info", auth = true }
-idle_timeout = "30m"
+idle_timeout = "2h"
 enabled      = true
 # コンテナ内でビルドやテストをする開発用イメージでは /tmp を exec 可にする
 # （既定は noexec で、Go が /tmp に置くテストバイナリを実行できない）。
@@ -55,7 +55,7 @@ env      = { DSH_HOME = "/data", TMPDIR = "/data/tmp", NIWARI_LLM_API_KEY = "tk-
 # ゲートウェイが注入するBasic認証パスワードとLLMキーは宣言なしで常に伏字対象です。
 secret_env = ["NIWARI_LLM_API_KEY"]
 health   = { method = "HEAD", path = "/manifest.webmanifest" }
-idle_timeout = "30m"
+idle_timeout = "2h"
 enabled  = true
 
 [[service.config_file]]
