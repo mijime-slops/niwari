@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const runtimeSpecVersion = "2"
+const runtimeSpecVersion = "3"
 
 var dshStartupURLPattern = regexp.MustCompile(`(?m)^dsh web: https?://\S+\?token=([A-Za-z0-9_-]+)\r?$`)
 
@@ -111,6 +111,19 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 	if workdir == "" {
 		workdir = "/data/workspace"
 	}
+	args, err := createArgs(spec, workdir, envPath)
+	if err != nil {
+		return "", err
+	}
+	if _, err := p.run(ctx, 2*time.Minute, args...); err != nil {
+		return "", fmt.Errorf("create container: %w", err)
+	}
+	return p.waitReady(ctx, spec)
+}
+
+// createArgs builds the podman run argv for a new container. It is split out
+// from Ensure so the sandbox flags can be tested without podman.
+func createArgs(spec Spec, workdir, envPath string) ([]string, error) {
 	args := []string{
 		"run", "-d",
 		"--name", spec.ContainerName,
@@ -130,7 +143,7 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 		"--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges",
 		"--read-only",
-		"--tmpfs", "/tmp:rw,noexec,nosuid,size=1g",
+		"--tmpfs", tmpfsOptions(spec),
 	}
 	if spec.SharedDir != "" {
 		args = append(args, "--volume", spec.SharedDir+":/mnt/shared:ro")
@@ -141,10 +154,10 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 	for i, file := range spec.ConfigFiles {
 		hostPath := filepath.Join(spec.ConfigDir, fmt.Sprintf("config-%d", i))
 		if err := os.MkdirAll(spec.ConfigDir, 0o700); err != nil {
-			return "", fmt.Errorf("create config directory: %w", err)
+			return nil, fmt.Errorf("create config directory: %w", err)
 		}
 		if err := os.WriteFile(hostPath, []byte(file.Content), 0o600); err != nil {
-			return "", fmt.Errorf("write config file: %w", err)
+			return nil, fmt.Errorf("write config file: %w", err)
 		}
 		args = append(args, "--volume", hostPath+":"+file.Target+":ro")
 	}
@@ -157,10 +170,18 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 	}
 	args = append(args, spec.Image)
 	args = append(args, command...)
-	if _, err := p.run(ctx, 2*time.Minute, args...); err != nil {
-		return "", fmt.Errorf("create container: %w", err)
+	return args, nil
+}
+
+// tmpfsOptions returns the /tmp mount flags. noexec is the default because a
+// writable executable path inside the container is a useful landing spot for
+// dropped payloads; services that compile and run test binaries (the
+// self-hosted development IDE) opt into exec via tmp_exec.
+func tmpfsOptions(spec Spec) string {
+	if spec.TmpExec {
+		return "/tmp:rw,exec,nosuid,size=1g"
 	}
-	return p.waitReady(ctx, spec)
+	return "/tmp:rw,noexec,nosuid,size=1g"
 }
 
 func (p *Podman) Start(ctx context.Context, name string) (string, error) {

@@ -43,12 +43,17 @@ type Spec struct {
 	Command         []string          // container argv; empty = serve --hostname 0.0.0.0 --port N
 	Env             map[string]string // extra environment for the container
 	Workdir         string            // container working directory
-	ConfigFiles     []ConfigFile      // rendered files mounted read-only
-	Mounts          []Mount           // writable host bind mounts
-	LLMBaseURL      string
-	LLMAPIKey       string
-	LLMModel        string
-	LLMModels       []string
+	// TmpExec mounts /tmp without noexec. Build and test toolchains write
+	// executables to the temp directory, which the default noexec mount
+	// blocks. Opt in only for services that run untrusted-in-container
+	// builds (the self-hosted development IDE), not for regular services.
+	TmpExec     bool
+	ConfigFiles []ConfigFile // rendered files mounted read-only
+	Mounts      []Mount      // writable host bind mounts
+	LLMBaseURL  string
+	LLMAPIKey   string
+	LLMModel    string
+	LLMModels   []string
 	// OpenCodeWorktreeDir sets the config's worktree.directory: the parent
 	// directory for worktree sessions, an absolute path or one relative to
 	// the project's primary checkout. Empty leaves OpenCode's default.

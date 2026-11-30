@@ -26,6 +26,9 @@ auth         = "basic"                     # gateway injects Basic auth
 health       = { method = "GET", path = "/api/info", auth = true }
 idle_timeout = "30m"
 enabled      = true
+# コンテナ内でビルドやテストをする開発用イメージでは /tmp を exec 可にする
+# （既定は noexec で、Go が /tmp に置くテストバイナリを実行できない）。
+# tmp_exec = true
 
 # DeepSeek Harness: a token service. The contract: the container prints a
 # startup line whose capture group 1 is the launch token (token_pattern),
@@ -101,7 +104,9 @@ content = '''
 # [[service.mount]] gives every instance of the service a writable host
 # directory (development workspaces, shared checkouts). Edits inside the
 # service land on the host as the gateway user's own files (keep-id), so a
-# git checkout can be shared between the host and the IDE.
+# git checkout can be shared between the host and the IDE. Set
+# tmp_exec = true when the image builds or runs test binaries inside the
+# container; /tmp is mounted noexec otherwise.
 #
 # [[service]]
 # name  = "some-tool"

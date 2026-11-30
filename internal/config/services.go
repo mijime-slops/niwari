@@ -62,6 +62,10 @@ type ServiceDef struct {
 	Env              map[string]string // extra environment for the container
 	Workdir          string            // default /data/workspace
 	ConfigFiles      []ConfigFileDef
+	// TmpExec mounts /tmp executable. Needed by services that build and run
+	// test binaries inside the container (the self-hosted development IDE);
+	// left off, /tmp is noexec so dropped payloads cannot be run.
+	TmpExec bool
 
 	// SecretEnv names Env keys whose values the gateway must never let a
 	// proxied JSON response echo back (they are replaced with "***").
@@ -168,6 +172,7 @@ type serviceEntry struct {
 	ConfigFiles  []ConfigFileDef   `toml:"config_file"`
 	SecretEnv    []string          `toml:"secret_env"`
 	Mounts       []MountDef        `toml:"mount"`
+	TmpExec      bool              `toml:"tmp_exec"`
 }
 
 type serviceFile struct {
@@ -498,6 +503,7 @@ func normalizeService(entry serviceEntry, defaultIdle time.Duration, baseDir str
 		ConfigFiles:      configFiles,
 		SecretEnv:        entry.SecretEnv,
 		Mounts:           mounts,
+		TmpExec:          entry.TmpExec,
 	}, nil
 }
 

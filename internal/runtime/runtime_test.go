@@ -33,6 +33,45 @@ func TestNormalizeStatus(t *testing.T) {
 	})
 }
 
+func TestCreateArgsTmpExec(t *testing.T) {
+	spec := Spec{
+		InstanceID: "ins_test", UserID: "usr_test", ServiceID: "svc_test", ServiceName: "ide",
+		ContainerName: "niwari-ide-test", VolumeName: "niwari-ide-test-data", NetworkName: "niwari-ide-test-net",
+		Image: "localhost/opencode-dev:local", Port: 4096, Memory: "1g", CPUs: "1", PIDs: 128,
+	}
+	flagValue := func(args []string, flag string) string {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == flag {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+
+	args, err := createArgs(spec, "/data/workspace", "/tmp/env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagValue(args, "--tmpfs"); got != "/tmp:rw,noexec,nosuid,size=1g" {
+		t.Fatalf("default tmpfs = %q", got)
+	}
+	defaultHash := specHash(spec)
+
+	spec.TmpExec = true
+	args, err = createArgs(spec, "/data/workspace", "/tmp/env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagValue(args, "--tmpfs"); got != "/tmp:rw,exec,nosuid,size=1g" {
+		t.Fatalf("tmp_exec tmpfs = %q", got)
+	}
+	// The container label carries this hash; it must change so an existing
+	// noexec container is recreated when tmp_exec is turned on.
+	if specHash(spec) == defaultHash {
+		t.Fatal("spec hash does not account for tmp_exec")
+	}
+}
+
 func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 	spec := Spec{
 		BackendPassword: "backend-secret",

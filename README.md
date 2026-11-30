@@ -254,6 +254,7 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 - `config_file`：Go text/templateでレンダリングしてコンテナに読み込み専用マウントするファイル（`target`＝コンテナ内パス、`content`＝インライン、または `template`＝ホスト側ファイル）。テンプレ変数：`.InstanceID`、`.LLMBaseURL`、`.LLMAPIKey`、`.LLMModel`、`.LLMModels`
 - `secret_env`：`env` のうちレスポンスへ流出させてはならない変数名。該当値はプロキシするJSONボディ内で `***` に置換されます（バックエンドが設定をechoしてくる事故対策）。ゲートウェイが注入するインスタンスのBasic認証パスワードと LLM APIキーは宣言なしで常に伏字対象です
 - `mount`：ホストディレクトリをコンテナへ**書き込み可**でマウント（`[[service.mount]]`、`host`＝ホスト側絶対パス・実在必須、`target`＝コンテナ内絶対パス）。マウントを持つサービスはkeep-idユーザー名前空間で動き、**IDE内での編集がホストではゲートウェイ実行ユーザー自身のファイルとして現れます**（git作業ツリーの共有に最適）
+- `tmp_exec`：`true` にするとコンテナの `/tmp` を `exec` 可でマウントします（既定は `noexec`）。Goなどがテストバイナリを `/tmp` に書いて実行するため、コンテナ内でビルド・テストする開発用サービスでは必須です。通常のサービスでは `noexec` のままにしてください
 
 **secretの伏字**：ゲートウェイは自分がコンテナへ渡した秘密（LLM APIキー、インスタンスごとのBasic認証パスワード、`secret_env` 宣言値）を、プロキシするJSONレスポンスから自動的に `***` へ置換します。OpenCode v2.4.xの `/api/config` が `{env:...}` 参照を解決済みの平文キーで返す（v2.4.2/v2.4.3で確認済み）ため、ゲートウェイ側で防いでいます。SSE・WebSocket・1MiB超の大きなボディはバッファしないため対象外です（それらに秘密をechoするサービスは `secret_env` を使っても防げないので設計しないでください）。
 
@@ -266,7 +267,7 @@ OpenCodeのWeb UIは資産もAPIもルート絶対パス（`/_assets/*`、`/api/
 OpenCodeインスタンスのワークスペースへniwariのソースを `mount` すると、ゲートウェイがspawnするWeb IDEからniwari本体を開発できます。管理者とmuseのように、同じサービスのインスタンスを持つ全ユーザーが**同一の作業ツリー**を共有します。
 
 ```bash
-# 1. 開発ツール入りイメージ（upstreamのopencodeイメージにgo/gitが無いため）
+# 1. 開発ツール入りイメージ（upstreamのopencodeイメージにgo/git/コンパイラが無いため）
 podman build -f deploy/opencode-dev.Containerfile -t localhost/opencode-dev:local .
 ```
 
@@ -275,6 +276,8 @@ podman build -f deploy/opencode-dev.Containerfile -t localhost/opencode-dev:loca
 [[service]]
 name  = "opencode"
 image = "localhost/opencode-dev:local"
+# /tmp を exec 可にする。これが無いと go がテストバイナリを実行できません
+tmp_exec = true
 # ...（既定どおり path = "/" / aliases = ["/opencode"] / root_default = true）
 
 [[service.mount]]
@@ -284,7 +287,7 @@ target = "/data/workspace/niwari"
 
 3. `systemctl --user restart niwari`。既存インスタンスは次回アクセス時に再作成されます（ボリュームは保持。keep-id化に伴いボリューム内のファイル所有者がゲートウェイ実行ユーザーに揃います）。
 
-IDE内では `cd /data/workspace/niwari` で `go build ./...`・`go test ./...`・`git` がそのまま動き、編集・コミットは**ホストの作業ツリーに直接**入ります。gitの名前は `git -c user.name=muse -c user.email=muse@example commit` のように指定してください（イメージの既定は `niwari-dev`）。
+IDE内では `cd /data/workspace/niwari` で `go build ./...`・`go test ./...`・`go test -race ./...`・`git` がそのまま動き、編集・コミットは**ホストの作業ツリーに直接**入ります。gitの名前は `git -c user.name=muse -c user.email=muse@example commit` のように指定してください（イメージの既定は `niwari-dev`）。`-race` のためイメージには gcc と musl-dev が入り、`CGO_ENABLED=1` になっています。
 
 - ホストのターミナルとIDEが**同じチェックアウト**を触ります。同時編集には注意してください
 - OpenCodeのworktreeセッション（新規worktreeで始めるセッション）の作成先は `NIWARI_OPENCODE_WORKTREE_DIR` で制御できます（例: `/data/worktrees`）。設定しないとプロジェクトのプライマリチェックアウト相対の既定位置に作られます

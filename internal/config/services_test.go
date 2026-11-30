@@ -63,6 +63,7 @@ port = 4096
 path = "/"
 root_default = true
 aliases = ["/opencode", "/ide"]
+tmp_exec = true
 health = { method = "GET", path = "/api/info", auth = true }
 
 [[service]]
@@ -110,7 +111,13 @@ content = "providers: {{ .LLMBaseURL }} {{ range .LLMModels }}{{ . }}{{ end }}"
 	if oc.HealthMethod != "GET" || oc.HealthPath != "/api/info" || !oc.HealthAuth {
 		t.Fatalf("health = %+v", oc)
 	}
+	if !oc.TmpExec {
+		t.Fatal("tmp_exec must be honored")
+	}
 	dsh := defs[1]
+	if dsh.TmpExec {
+		t.Fatal("tmp_exec must default to false")
+	}
 	if dsh.Auth != ServiceAuthToken || dsh.IdleTimeout != 15*time.Minute {
 		t.Fatalf("dsh = %+v", dsh)
 	}
