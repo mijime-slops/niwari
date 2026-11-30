@@ -364,7 +364,13 @@ func (m *Manager) Delete(ctx context.Context, instanceID string) error {
 	if err != nil {
 		return err
 	}
-	spec, err := m.spec(ctx, instance, service, password)
+	llmKey, keyErr := m.llmKeyForUser(ctx, instance.UserID)
+	if keyErr != nil {
+		// Removing local resources must not depend on the LLM gateway.
+		m.log.Warn("resolve LLM key for delete failed", "user", instance.UserID, "error", keyErr)
+		llmKey = ""
+	}
+	spec, err := m.specWithKey(ctx, instance, service, password, llmKey)
 	if err != nil {
 		return err
 	}

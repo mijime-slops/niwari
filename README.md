@@ -194,7 +194,14 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harnessイメージ（同上） |
 | `NIWARI_SHARED_DIR` | 未設定 | `/mnt/shared:ro` のマウント元 |
 | `NIWARI_LLM_BASE_URL` | 未設定 | LLMゲートウェイのOpenAI-compatible Base URL |
-| `NIWARI_LLM_API_KEY` | 未設定 | LLMゲートウェイのAPIキー |
+| `NIWARI_LLM_API_KEY` | 未設定 | 共有モード／フォールバック用のLLMゲートウェイAPIキー |
+| `NIWARI_LLM_KEY_MODE` | `auto` | `auto`（master keyがあればper-user）、`per-user`、`shared` |
+| `NIWARI_LLM_KEY_FALLBACK` | `fail` | per-user発行失敗時。`fail`（起動失敗）か `shared`（共有キーへ退避） |
+| `NIWARI_LLM_USER_BUDGET_USD` | `5` | ユーザー毎の月次予算（USD）。`0`で上限なし |
+| `NIWARI_LLM_USER_BUDGET_RESET` | `calendar_month` | 予算のリセット境界（`calendar_day` / `calendar_week` / `calendar_month`） |
+| `NIWARI_OTARI_ADMIN_URL` | `NIWARI_LLM_BASE_URL` | Otari管理APIのBase URL |
+| `NIWARI_OTARI_MASTER_KEY` | 未設定 | Otari管理API用master key（コンテナには渡さない） |
+| `NIWARI_OTARI_TENANT` | `niwari` | Otari上のユーザー／予算IDの接頭辞 |
 | `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | 既定モデルID |
 | `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | UIで選択可能なモデルID |
 | `NIWARI_IDLE_TIMEOUT` | `30m` | 自動停止までの時間 |
@@ -270,13 +277,38 @@ export NIWARI_LLM_MODELS="deepseek-v4.1-flash,glm-5.3-flash,glm-5.3"
 
 OpenCodeにはOpenAI provider設定を生成し、dshには専用patchを生成します。APIキーは環境変数としてのみ渡し、設定ファイルには書き込みません。
 
+### ユーザー毎のAPIキー
+
+`NIWARI_OTARI_MASTER_KEY` を設定すると（`NIWARI_LLM_KEY_MODE=auto` の既定）、Niwariは初回アクセス時に各Niwariユーザーへ専用のOtari APIキーを自動発行します。
+
+- Otari側にユーザー `niwari-<userID>`、予算 `niwari-<userID>-budget`、キー `niwari/<username>` を作成
+- 予算は既定で `$5`／`calendar_month`。`NIWARI_LLM_USER_BUDGET_USD` と `NIWARI_LLM_USER_BUDGET_RESET` で変更
+- キーのスコープは `inference:run` のみ
+- 発行したキーは `master.key` で暗号化して `gateway.db` に保存し、そのユーザーのコンテナにだけ `OTARI_API_KEY` / `NIWARI_LLM_API_KEY` として注入
+- ユーザー無効化でOtariキーも無効化、有効化で再開
+- 設定した予算を変更すると、次回アクセス時にOtari側の予算へ同期（キーはローテーションしない）
+
+master keyはNiwariプロセスの環境変数にだけ置き、コンテナには渡しません。発行に失敗した場合は**起動を失敗**させます（共有キーへ黙って退避しない）。可用性を優先する場合だけ `NIWARI_LLM_KEY_FALLBACK=shared` を設定してください。
+
+`NIWARI_LLM_API_KEY` は `shared` モードとフォールバック時だけ使います。`per-user` モードでは空でも構いません。
+
+```dotenv
+NIWARI_LLM_BASE_URL=http://100.64.0.1:8000/api/v1
+NIWARI_OTARI_MASTER_KEY=otari-mk-...
+NIWARI_LLM_KEY_MODE=per-user
+NIWARI_LLM_USER_BUDGET_USD=5
+NIWARI_LLM_USER_BUDGET_RESET=calendar_month
+```
+
+キーをローテーションした場合やモードを切り替えた場合はコンテナのspecハッシュが変わるため、次回アクセス時にコンテナが再作成されます（データVolumeは維持）。
+
 OpenCode GoをOtariのOpenAI-compatible providerとして使う場合、OtariのClient options JSONで `x-opencode-session` を補完してください。
 
 ```json
 {"default_headers":{"x-opencode-session":"ses_niwari_local_gateway"}}
 ```
 
-`NIWARI_LLM_API_KEY` は各ユーザーコンテナ内から参照できるため、専用キーと予算上限を設定し、信頼できるtailnet内でのみ利用してください。
+`NIWARI_LLM_API_KEY` は各ユーザーコンテナ内から参照できます。per-userモードではユーザー毎のキーと予算上限が適用されるため、`shared` モードを使う場合だけ専用キーと予算上限を設定し、信頼できるtailnet内でのみ利用してください。
 
 ### OtariでDeepSeek Flash／GLMだけを許可
 
@@ -300,7 +332,10 @@ NIWARI_COOKIE_SECURE=true
 NIWARI_OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.4.2
 NIWARI_DSH_IMAGE=localhost/dsh-web:local
 NIWARI_LLM_BASE_URL=http://100.64.0.1:8000/api/v1
-NIWARI_LLM_API_KEY=tk-...
+NIWARI_OTARI_MASTER_KEY=otari-mk-...
+NIWARI_LLM_KEY_MODE=per-user
+NIWARI_LLM_USER_BUDGET_USD=5
+NIWARI_LLM_USER_BUDGET_RESET=calendar_month
 NIWARI_LLM_MODEL=deepseek-v4.1-flash
 NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3
 NIWARI_IDLE_TIMEOUT=30m

@@ -24,12 +24,14 @@ type otariCall struct {
 }
 
 type otariFake struct {
-	mu         sync.Mutex
-	calls      []otariCall
-	keys       []keyInfo
-	userExists bool
-	nextKey    int
-	rotateKey  string
+	mu          sync.Mutex
+	calls       []otariCall
+	keys        []keyInfo
+	userExists  bool
+	nextKey     int
+	rotateKey   string
+	budgetUSD   float64
+	budgetReset string
 }
 
 func (f *otariFake) record(r *http.Request) map[string]any {
@@ -67,8 +69,17 @@ func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
 		body := f.record(r)
 		switch {
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/budgets/"):
-			if body["max_budget"] != float64(5) || body["reset_alignment"] != "calendar_month" {
-				t.Errorf("budget body = %v", body)
+			f.mu.Lock()
+			wantUSD, wantReset := f.budgetUSD, f.budgetReset
+			f.mu.Unlock()
+			if wantUSD == 0 {
+				wantUSD = 5
+			}
+			if wantReset == "" {
+				wantReset = "calendar_month"
+			}
+			if body["max_budget"] != wantUSD || body["reset_alignment"] != wantReset {
+				t.Errorf("budget body = %v, want %v/%s", body, wantUSD, wantReset)
 			}
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/"):
@@ -276,5 +287,34 @@ func TestSharedProviderReturnsConfiguredKey(t *testing.T) {
 	secret, err := shared.KeyForUser(context.Background(), "anyone")
 	if err != nil || secret != "tk-shared" {
 		t.Fatalf("secret = %q err=%v", secret, err)
+	}
+}
+
+func TestKeyForUserSyncsChangedBudget(t *testing.T) {
+	provider, db, fake, userID := newFixture(t)
+	ctx := context.Background()
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	provider.budgetUSD = 12.5
+	provider.budgetReset = "calendar_day"
+	fake.budgetUSD = 12.5
+	fake.budgetReset = "calendar_day"
+
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatalf("KeyForUser after budget change: %v", err)
+	}
+	record, err := db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.BudgetUSD != 12.5 || record.BudgetReset != "calendar_day" {
+		t.Fatalf("record budget = %v/%s", record.BudgetUSD, record.BudgetReset)
+	}
+	if fake.count(http.MethodPost, "/keys") != 1 {
+		t.Fatal("budget sync rotated the key")
+	}
+	if got := fake.count(http.MethodPut, "/budgets/niwari-"+userID+"-budget"); got != 2 {
+		t.Fatalf("budget PUT count = %d, want 2", got)
 	}
 }

@@ -152,6 +152,9 @@ func (c Config) Validate() error {
 		if c.LLMKeyMode == "shared" && strings.TrimSpace(c.LLMAPIKey) == "" {
 			return fmt.Errorf("LLM API key is required when LLM base URL is set in shared mode")
 		}
+		if strings.ContainsAny(c.LLMAPIKey, "\r\n") {
+			return fmt.Errorf("LLM API key must not contain line breaks")
+		}
 		if strings.TrimSpace(c.LLMModel) == "" || strings.ContainsAny(c.LLMModel, "\r\n") {
 			return fmt.Errorf("LLM model is required when LLM base URL is set")
 		}

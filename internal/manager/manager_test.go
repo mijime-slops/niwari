@@ -25,6 +25,7 @@ type fakeRuntime struct {
 	ensureN   int
 	stopN     int
 	deleteN   int
+	lastSpec  runtime.Spec
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -35,6 +36,7 @@ func (f *fakeRuntime) Ensure(_ context.Context, spec runtime.Spec) (string, erro
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ensureN++
+	f.lastSpec = spec
 	f.states[spec.ContainerName] = runtime.StatusRunning
 	f.endpoints[spec.ContainerName] = "127.0.0.1:4096"
 	return "127.0.0.1:4096", nil
@@ -414,5 +416,99 @@ func TestReconcileRebuildsEndpointCache(t *testing.T) {
 	}
 	if m.endpoints[lease.Instance.ID] != "127.0.0.1:4096" {
 		t.Fatal("endpoint cache was not rebuilt")
+	}
+}
+
+type fakeKeys struct {
+	mu    sync.Mutex
+	keys  map[string]string
+	calls map[string]int
+	err   error
+}
+
+func (f *fakeKeys) KeyForUser(_ context.Context, userID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.calls == nil {
+		f.calls = make(map[string]int)
+	}
+	f.calls[userID]++
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.keys[userID], nil
+}
+
+func (f *fakeKeys) DisableUser(context.Context, string) error { return nil }
+func (f *fakeKeys) EnableUser(context.Context, string) error  { return nil }
+func (f *fakeKeys) DeleteUser(context.Context, string) error  { return nil }
+
+func TestPerUserKeyIsInjectedIntoSpec(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	m.cfg.LLMBaseURL = "http://llm.test/api/v1"
+	keys := &fakeKeys{keys: map[string]string{"first": "tk-first-user", "second": "tk-second-user"}}
+	m.keys = keys
+	first := createTestUser(t, db)
+	second, _ := ids.New("usr")
+	if _, err := db.CreateUser(context.Background(), store.User{ID: second, Username: "bob", Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	keys.keys = map[string]string{first: "tk-first-user", second: "tk-second-user"}
+
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, first, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if lease.LLMAPIKey != "tk-first-user" {
+		t.Fatalf("lease key = %q", lease.LLMAPIKey)
+	}
+	rt.mu.Lock()
+	spec := rt.lastSpec
+	rt.mu.Unlock()
+	if spec.LLMAPIKey != "tk-first-user" {
+		t.Fatalf("spec key = %q", spec.LLMAPIKey)
+	}
+	if spec.Env["NIWARI_LLM_API_KEY"] != "tk-first-user" {
+		t.Fatalf("env = %v", spec.Env)
+	}
+
+	other, err := m.Acquire(ctx, second, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Release()
+	rt.mu.Lock()
+	spec = rt.lastSpec
+	rt.mu.Unlock()
+	if spec.LLMAPIKey != "tk-second-user" {
+		t.Fatalf("second spec key = %q", spec.LLMAPIKey)
+	}
+
+	dshID, _ := ids.New("svc")
+	if err := db.SeedService(ctx, store.Service{ID: dshID, Name: "dsh", Image: "example/dsh:1", Port: 3080, IdleTimeoutSecond: 60, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	dsh, err := m.Acquire(ctx, first, "dsh", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dsh.Release()
+	rt.mu.Lock()
+	spec = rt.lastSpec
+	rt.mu.Unlock()
+	if spec.Env["NIWARI_LLM_API_KEY"] != "tk-first-user" {
+		t.Fatalf("dsh env = %v", spec.Env)
+	}
+}
+
+func TestPerUserKeyProvisioningFailureBlocksAcquire(t *testing.T) {
+	m, db, _, _ := newTestManager(t)
+	m.cfg.LLMBaseURL = "http://llm.test/api/v1"
+	m.keys = &fakeKeys{err: context.DeadlineExceeded}
+	userID := createTestUser(t, db)
+	if _, err := m.Acquire(context.Background(), userID, "opencode", false); err == nil {
+		t.Fatal("Acquire succeeded without a per-user key")
 	}
 }

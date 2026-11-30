@@ -225,7 +225,7 @@ func (p *Podman) Inspect(ctx context.Context, name string) (Status, string, erro
 }
 
 func (p *Podman) Delete(ctx context.Context, spec Spec) error {
-	if err := ValidateSpec(spec); err != nil {
+	if err := ValidateDeleteSpec(spec); err != nil {
 		return err
 	}
 	_ = p.Stop(ctx, spec.ContainerName)

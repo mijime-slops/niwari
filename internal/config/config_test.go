@@ -28,6 +28,7 @@ func TestBaseURLValidation(t *testing.T) {
 }
 
 func TestLLMValidation(t *testing.T) {
+	t.Setenv("NIWARI_LLM_KEY_MODE", "shared")
 	cfg := Default()
 	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
 	cfg.LLMAPIKey = "tk-test"
@@ -83,5 +84,58 @@ func TestTimeoutValidation(t *testing.T) {
 	cfg.SetupTTL = 25 * time.Hour
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("setup TTL above 24 hours accepted")
+	}
+}
+
+func TestPerUserKeyConfigDefaultsAndValidation(t *testing.T) {
+	t.Setenv("NIWARI_LLM_BASE_URL", "http://127.0.0.1:8000/api/v1")
+	t.Setenv("NIWARI_LLM_MODEL", "deepseek-v4.1-flash")
+	t.Setenv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash")
+	t.Setenv("NIWARI_OTARI_MASTER_KEY", "mk-test")
+	cfg := Default()
+	if cfg.LLMKeyMode != "per-user" {
+		t.Fatalf("mode = %q, want per-user (auto with a master key)", cfg.LLMKeyMode)
+	}
+	if cfg.LLMUserBudgetUSD != 5 {
+		t.Fatalf("budget = %v, want 5", cfg.LLMUserBudgetUSD)
+	}
+	if cfg.LLMUserBudgetReset != "calendar_month" {
+		t.Fatalf("reset = %q", cfg.LLMUserBudgetReset)
+	}
+	cfg.LLMAPIKey = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("per-user config without a shared key rejected: %v", err)
+	}
+
+	cfg.LLMUserBudgetReset = "weekly"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid budget reset accepted")
+	}
+	cfg.LLMUserBudgetReset = "calendar_month"
+
+	cfg.OtariTenant = "bad tenant"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid tenant accepted")
+	}
+	cfg.OtariTenant = "niwari"
+
+	cfg.OtariMasterKey = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("per-user mode without a master key accepted")
+	}
+}
+
+func TestSharedKeyModeStillRequiresAKey(t *testing.T) {
+	t.Setenv("NIWARI_LLM_BASE_URL", "http://127.0.0.1:8000/api/v1")
+	t.Setenv("NIWARI_LLM_MODEL", "deepseek-v4.1-flash")
+	t.Setenv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash")
+	t.Setenv("NIWARI_LLM_KEY_MODE", "shared")
+	t.Setenv("NIWARI_LLM_API_KEY", "")
+	cfg := Default()
+	if cfg.LLMKeyMode != "shared" {
+		t.Fatalf("mode = %q", cfg.LLMKeyMode)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("shared mode without a key accepted")
 	}
 }

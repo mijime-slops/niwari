@@ -46,6 +46,7 @@ workdir  = "/data"
 command  = ["/bin/sh", "-c", "mkdir -p /data/tmp /data/workspace; cd /data/workspace; ip=\"$(ip -4 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}')\"; [ -n \"$ip\" ] || exit 1; exec dsh --profile web --patch /config/dsh-provider.patch.yml --no-open --host \"$ip\" --port \"$NIWARI_PORT\" --public-url \"$NIWARI_PUBLIC_URL\" --trusted-host \"$NIWARI_TRUSTED_HOST\""]
 # NIWARI_LLM_API_KEY を Otari のキーに置き換えて env に加えてください
 # （内蔵既定では環境変数 NIWARI_LLM_API_KEY から自動的に挿入されます）。
+# per-user キーモードでは、Niwari がこの値をユーザー固有のキーで上書きします。
 env      = { DSH_HOME = "/data", TMPDIR = "/data/tmp", NIWARI_LLM_API_KEY = "tk-..." }
 # secret_env: これらの値がバックエンドのJSON応答にechoされていたら "***" に置換します。
 # ゲートウェイが注入するBasic認証パスワードとLLMキーは宣言なしで常に伏字対象です。
