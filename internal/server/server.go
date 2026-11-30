@@ -68,6 +68,9 @@ type Server struct {
 
 	connectionsMu sync.Mutex
 	connections   map[string]map[*connectionTracker]struct{}
+
+	// dummyHash equalizes login timing for unknown usernames.
+	dummyHash string
 }
 
 type rateEntry struct {
@@ -129,7 +132,11 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, store: db, manager: m, log: logger, tmpl: templates, rate: make(map[string]*rateEntry), connections: make(map[string]map[*connectionTracker]struct{})}
+	dummyHash, err := auth.HashPassword("niwari-dummy-password")
+	if err != nil {
+		return nil, fmt.Errorf("hash dummy password: %w", err)
+	}
+	s := &Server{cfg: cfg, store: db, manager: m, log: logger, tmpl: templates, rate: make(map[string]*rateEntry), connections: make(map[string]map[*connectionTracker]struct{}), dummyHash: dummyHash}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /niwari/healthz", s.handleHealth)
@@ -494,8 +501,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.render(w, http.StatusTooManyRequests, "login.html", viewData{Error: "試行回数が多すぎます。しばらく待ってください。"})
 		return
 	}
-	user, err := s.store.GetUserByUsername(r.Context(), username)
-	if err != nil || user.Status != auth.StatusActive || !auth.VerifyPassword(password, user.PasswordHash) {
+	user, lookupErr := s.store.GetUserByUsername(r.Context(), username)
+	hash := s.dummyHash
+	if lookupErr == nil && user.PasswordHash != "" {
+		hash = user.PasswordHash
+	}
+	verified := auth.VerifyPassword(password, hash)
+	if lookupErr != nil || user.Status != auth.StatusActive || !verified {
 		s.render(w, http.StatusUnauthorized, "login.html", viewData{Error: "ユーザー名またはパスワードが違います"})
 		return
 	}
