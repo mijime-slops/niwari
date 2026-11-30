@@ -28,7 +28,7 @@ type controlPanelData struct {
 var controlPanelTemplate = template.Must(template.New("control-panel").Parse(`
 <style>
 .niwari-panel{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;margin:0;font:12px/1.25 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#1f2937}
-.niwari-panel>summary{list-style:none;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:1px solid #d0d5dd;border-radius:999px;background:#fff;color:#15803d;box-shadow:0 6px 20px rgba(15,23,42,.18);cursor:pointer}
+.niwari-panel>summary{list-style:none;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:1px solid #d0d5dd;border-radius:999px;background:#fff;color:#15803d;box-shadow:0 6px 20px rgba(15,23,42,.18);cursor:grab;touch-action:none}
 .niwari-panel>summary::-webkit-details-marker{display:none}
 .niwari-panel[open]>summary{background:#f0fdf4}
 .niwari-menu{position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:4px;min-width:170px;padding:5px;background:#fff;border:1px solid #d0d5dd;border-radius:10px;box-shadow:0 10px 30px rgba(15,23,42,.2);white-space:nowrap}
@@ -53,7 +53,8 @@ var controlPanelTemplate = template.Must(template.New("control-panel").Parse(`
 {{if .ViewAs}}<form method="post" action="/niwari/admin/access/exit">{{.CSRF}}<button type="submit" class="niwari-end">{{.ViewAs}} を終了</button></form>{{end}}
 <form method="post" action="/niwari/logout">{{.CSRF}}<button type="submit">ログアウト</button></form>
 </div>
-</details>`))
+</details>
+<script src="/niwari/static/panel.js" defer></script>`))
 
 // controlPanel renders the panel for one session. Admin-only entries and the
 // view-as notice depend on the session, but every user gets the panel.

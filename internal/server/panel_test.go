@@ -56,6 +56,9 @@ func TestControlPanelInjection(t *testing.T) {
 	if !strings.Contains(body, `data-niwari-panel`) || !strings.Contains(body, `name="csrf"`) {
 		t.Fatalf("panel not injected: %s", body)
 	}
+	if !strings.Contains(body, `src="/niwari/static/panel.js"`) {
+		t.Fatalf("panel script not injected: %s", body)
+	}
 	if !strings.Contains(body, `href="/niwari/admin"`) {
 		t.Fatalf("admin link missing: %s", body)
 	}
@@ -82,6 +85,20 @@ func TestControlPanelHidesAdminLinkForMembers(t *testing.T) {
 	}
 	if strings.Contains(body, `href="/niwari/admin"`) {
 		t.Fatalf("member panel exposes the admin link: %s", body)
+	}
+}
+
+func TestControlPanelScriptIsServed(t *testing.T) {
+	e := newTestEnv(t, htmlBackend(nil))
+	resp, body := doRequest(t, e.client(t), http.MethodGet, e.server.URL+"/niwari/static/panel.js", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Fatalf("content-type = %q", ct)
+	}
+	if !strings.Contains(body, "niwari-panel-position") || !strings.Contains(body, "pointerdown") {
+		t.Fatalf("unexpected panel script: %s", body)
 	}
 }
 
