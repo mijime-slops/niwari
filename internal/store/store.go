@@ -415,14 +415,6 @@ func (db *DB) CountUsers(ctx context.Context) (int, error) {
 	return count, err
 }
 
-func (db *DB) SetPassword(ctx context.Context, userID, hash string, mustChange bool) error {
-	res, err := db.conn.ExecContext(ctx, `UPDATE users SET password_hash=?,must_change_password=? WHERE id=?`, hash, boolInt(mustChange), userID)
-	if err != nil {
-		return err
-	}
-	return requireAffected(res)
-}
-
 func (db *DB) SetUserStatus(ctx context.Context, userID, status string) error {
 	res, err := db.conn.ExecContext(ctx, `UPDATE users SET status=? WHERE id=?`, status, userID)
 	if err != nil {
@@ -464,11 +456,6 @@ FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`, tokenHash)
 		return s, ErrSessionExpired
 	}
 	return s, nil
-}
-
-func (db *DB) TouchSession(ctx context.Context, id string) error {
-	_, err := db.conn.ExecContext(ctx, `UPDATE sessions SET last_seen_at=? WHERE id=?`, now(), id)
-	return err
 }
 
 func (db *DB) DeleteSession(ctx context.Context, id string) error {
@@ -524,11 +511,6 @@ func (db *DB) CreateSetupToken(ctx context.Context, token SetupToken) error {
 		return err
 	}
 	return tx.Commit()
-}
-
-func (db *DB) InvalidateSetupTokens(ctx context.Context, userID string) error {
-	_, err := db.conn.ExecContext(ctx, `UPDATE setup_tokens SET used_at=? WHERE user_id=? AND used_at=0`, now(), userID)
-	return err
 }
 
 func (db *DB) DisableUser(ctx context.Context, userID string) error {
@@ -886,19 +868,7 @@ func requireAffected(res sql.Result) error {
 }
 
 func isUnique(err error) bool {
-	return err != nil && (contains(err.Error(), "UNIQUE constraint failed") || contains(err.Error(), "constraint failed"))
-}
-
-func contains(s, sub string) bool {
-	if len(sub) == 0 || len(s) < len(sub) {
-		return false
-	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
+	return err != nil && (strings.Contains(err.Error(), "UNIQUE constraint failed") || strings.Contains(err.Error(), "constraint failed"))
 }
 
 func boolInt(v bool) int {

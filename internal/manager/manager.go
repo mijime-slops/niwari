@@ -72,12 +72,6 @@ func (m *Manager) EnableLLMKey(ctx context.Context, userID string) error {
 	return m.keys.EnableUser(ctx, userID)
 }
 
-// DeleteLLMKey revokes the user's gateway credential and removes its remote
-// budget and owner.
-func (m *Manager) DeleteLLMKey(ctx context.Context, userID string) error {
-	return m.keys.DeleteUser(ctx, userID)
-}
-
 func (m *Manager) serviceDef(name string) (config.ServiceDef, bool) {
 	for _, def := range m.cfg.Services {
 		if def.Name == name {
@@ -539,31 +533,4 @@ func (m *Manager) reapOnce(ctx context.Context) {
 		}
 		m.log.Info("instance stopped after inactivity", "instance", instance.ID, "idle_seconds", now-instance.LastActivityAt)
 	}
-}
-
-func (m *Manager) Health(ctx context.Context, instanceID string) error {
-	instance, err := m.store.GetInstance(ctx, instanceID)
-	if err != nil {
-		return err
-	}
-	password, err := m.cipher.Decrypt(instance.BackendPasswordEnc)
-	if err != nil {
-		return err
-	}
-	service, err := m.store.GetService(ctx, instance.ServiceID)
-	if err != nil {
-		return err
-	}
-	status, endpoint, err := m.runtime.Inspect(ctx, instance.ContainerName)
-	if err != nil {
-		return err
-	}
-	if status != runtime.StatusRunning {
-		return fmt.Errorf("instance is %s", status)
-	}
-	spec, err := m.spec(ctx, instance, service, password)
-	if err != nil {
-		return err
-	}
-	return runtime.CheckHealth(ctx, spec, endpoint)
 }

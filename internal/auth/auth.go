@@ -112,13 +112,6 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func ConstantTimeEqual(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
-}
-
 type Cipher struct {
 	aead cipher.AEAD
 }
