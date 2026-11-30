@@ -147,7 +147,7 @@ export NIWARI_LLM_MODEL="longcat-2.5"
 Gatewayは各OpenCodeコンテナのOpenAI provider設定をLLMゲートウェイへ向け、`OTARI_API_KEY`を渡します。モデル参照は`openai/<モデルID>`です。OpenCode GoをOtariのOpenAI-compatible providerとして使う場合、OtariのClient options JSONで`x-opencode-session`を補完してください。
 
 ```json
-{"default_headers":{"x-opencode-session":"ses_otari_local_gateway"}}
+{"default_headers":{"x-opencode-session":"ses_niwari_local_gateway"}}
 ```
 
 `NIWARI_LLM_API_KEY`は各ユーザーコンテナ内から参照できるため、専用キーと予算上限を設定し、信頼できるtailnet内でのみ利用してください。
