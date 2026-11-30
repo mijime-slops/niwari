@@ -22,11 +22,26 @@ Tailnet内で、ユーザーごとに隔離されたOpenCode／DeepSeek Harness�
 | `/niwari/login` | ログイン |
 | `/niwari/admin` | 管理画面（管理者のみ） |
 | `/` | OpenCode |
+| `/opencode` | `/` へのリダイレクトエイリアス |
 | `/dsh/` | DeepSeek Harness（dsh） |
 
-Niwariの画面は `/niwari/*` に集約され、それ以外のパスはすべて背後のサービスへのProxyです。旧パス（`/login`、`/home`、`/admin`、`/setup?token=...`）は `/niwari/*` へリダイレクトするため、発行済みの初期設定URLもそのまま使えます。
+Niwariの画面は `/niwari/*` に集約され、それ以外のパスはプロキシです。旧パス（`/login`、`/home`、`/admin`、`/setup?token=...`）は `/niwari/*` へリダイレクトするため、発行済みの初期設定URLもそのまま使えます。
 
-OpenCode v2のHTTP APIは `/api/*` 配下（`/api/info`、`/api/session`、`/api/event` など）で、存在しないパスへのGETはOpenCode側のSPAフォールバックがindex.htmlを返します。セッションなしのアクセスは、ブラウザの画面遷移なら `/niwari/login` へリダイレクトし、fetch/XHR/curlにはHTMLではなく `401` JSONを返します。
+OpenCode v2のHTTP APIは `/api/*` 配下に集約されています。v1のスペル（`/session`、`/global/health`、`/config`）はv2には存在せず、**OpenCode自身が**SPAシェル（GET）や405（POST）を返します。これらが返ってきてもプロキシは正常に動作しています。ログイン後の動作確認は次のパスで行ってください（結合テスト `TestNiwariPodmanIntegration` が同じ内容を検証します）:
+
+| 用途 | パス | 応答 |
+|---|---|---|
+| サーバー情報 | `GET /api/info` | JSON |
+| セッション作成 | `POST /api/session` | JSON（`"id":"ses_..."`） |
+| イベントストリーム | `GET /api/event` | `text/event-stream`（SSE、バッファなし） |
+| 設定ファイル一覧 | `GET /api/config` | JSON |
+| プロジェクト一覧 | `GET /api/project` | JSON |
+
+セッションなしのアクセスは、ブラウザの画面遷移なら `/niwari/login` へリダイレクトし、fetch/XHR/curlにはHTMLではなく `401` JSONを返します。
+
+**ルートの共有と個人毎の既定**：`path = "/"` のサービス（rootサービス）は複数定義できます。各ユーザーはrootサービスのエイリアス（例：`/opencode`）を開いた時点で、そのサービスが自分の「既定のroot」に記録されます（`users.default_root_service`）。それ以降の `/` はそのユーザーの既定rootにルーティングされ、未設定のユーザーは `root_default = true` のサービスにフォールバックします。同じユーザーが2つのrootサービスを「同時」に開くことはできず、エイリアスで切り替える形になります（深掘りリンクは切り替え後の別アプリのシェルを開きうる点は既知の限界です）。
+
+**API/自動化向けヘッダールーティング**：`X-Niwari-Service: <name>` ヘッダーでrootへのリクエストを任意の有効なbasicサービスに振り替えられます（パスはそのまま転送、パスマウントが常に優先、`Vary: X-Niwari-Service, Cookie` 付き、ヘッダーはバックエンドに転送されません）。ブラウザの画面遷移では任意ヘッダーを付けられないため、UI側はエイリアス／マウントパスを使います。
 
 OpenCodeとdshは別のコンテナ・Volume・ネットワークです。あるユーザーのdshデータが別ユーザーやOpenCodeから見えることはありません。
 
@@ -175,8 +190,8 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_BASE_URL` | `http://127.0.0.1:8080` | 外部URL |
 | `NIWARI_COOKIE_SECURE` | `true` | セッションCookieのSecure属性 |
 | `NIWARI_PODMAN` | `podman` | Podmanバイナリ |
-| `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCodeイメージ |
-| `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harnessイメージ |
+| `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCodeイメージ（サービス定義ファイルがない場合の既定） |
+| `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harnessイメージ（同上） |
 | `NIWARI_SHARED_DIR` | 未設定 | `/mnt/shared:ro` のマウント元 |
 | `NIWARI_LLM_BASE_URL` | 未設定 | LLMゲートウェイのOpenAI-compatible Base URL |
 | `NIWARI_LLM_API_KEY` | 未設定 | LLMゲートウェイのAPIキー |
@@ -188,6 +203,57 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_MEMORY` | `4g` | コンテナ別メモリ上限 |
 | `NIWARI_CPUS` | `2` | コンテナ別CPU上限 |
 | `NIWARI_PIDS` | `512` | コンテナ別PID上限 |
+| `NIWARI_SERVICES_FILE` | `~/.config/niwari/services.toml` | サービス定義ファイル（TOML、省略時は内蔵既定） |
+
+## サービス定義ファイル
+
+`~/.config/niwari/services.toml` に各サービスのコンテナとURLを定義できます。ファイルがなければ内蔵の既定（OpenCodeを`/`に、dshを`/dsh/`に、`/opencode`を`/`へのエイリアスとして）を使います。書式は [`deploy/services.example.toml`](deploy/services.example.toml) を参照してください。
+
+- `path`：サービスのマウント先。`"/"`（rootサービス）か `"/prefix/"` 形式。rootサービスは複数可（1つだけ `root_default = true`、各ユーザーはエイリアス経由で自分の既定rootを選択）
+- `aliases`：エイリアス。rootサービスでは「そのサービスを自分の既定にして `/` を開く」切替入口（例：`/opencode`）、パスサービスではマウント先へのリダイレクト
+- `auth`：`basic`（ゲートウェイがインスタンスごとのパスワードでBasic認証を注入）か `token`（起動トークン交換。下記契約）
+- `health`：起動完了判定。basicの既定は `GET /api/info`（認証付き）、tokenでは宣言必須
+- `enabled`：`false` にすると `/niwari/home` から隠れ、起動もできなくなります
+- `idle_timeout`：サービスごとの自動停止時間（既定は `NIWARI_IDLE_TIMEOUT`）
+- `command` / `env` / `workdir`：コンテナの起動レシピ。未指定なら `serve --hostname 0.0.0.0 --port <port>`。tokenサービスには `NIWARI_PORT`、`NIWARI_PUBLIC_URL`（= BaseURL + path）、`NIWARI_TRUSTED_HOST` が注入されます
+- `config_file`：Go text/templateでレンダリングしてコンテナに読み込み専用マウントするファイル（`target`＝コンテナ内パス、`content`＝インライン、または `template`＝ホスト側ファイル）。テンプレ変数：`.InstanceID`、`.LLMBaseURL`、`.LLMAPIKey`、`.LLMModel`、`.LLMModels`
+- `secret_env`：`env` のうちレスポンスへ流出させてはならない変数名。該当値はプロキシするJSONボディ内で `***` に置換されます（バックエンドが設定をechoしてくる事故対策）。ゲートウェイが注入するインスタンスのBasic認証パスワードと LLM APIキーは宣言なしで常に伏字対象です
+- `mount`：ホストディレクトリをコンテナへ**書き込み可**でマウント（`[[service.mount]]`、`host`＝ホスト側絶対パス・実在必須、`target`＝コンテナ内絶対パス）。マウントを持つサービスはkeep-idユーザー名前空間で動き、**IDE内での編集がホストではゲートウェイ実行ユーザー自身のファイルとして現れます**（git作業ツリーの共有に最適）
+
+**secretの伏字**：ゲートウェイは自分がコンテナへ渡した秘密（LLM APIキー、インスタンスごとのBasic認証パスワード、`secret_env` 宣言値）を、プロキシするJSONレスポンスから自動的に `***` へ置換します。OpenCode v2.4.xの `/api/config` が `{env:...}` 参照を解決済みの平文キーで返す（v2.4.2/v2.4.3で確認済み）ため、ゲートウェイ側で防いでいます。SSE・WebSocket・1MiB超の大きなボディはバッファしないため対象外です（それらに秘密をechoするサービスは `secret_env` を使っても防げないので設計しないでください）。
+
+**token系の契約**（dshがリファレンス実装）：コンテナは起動ログにトークンを含む行を出力し（`token_pattern` のキャプチャグループ1がトークン）、`{path}?token=` を自分のCookie（`<auth_cookie_prefix>*`）に交換、期限切れは401を返します（ゲートウェイが再取得してリダイレクト）。LLM設定は不要なtokenサービスにも対応します。秘密を含む `env` を書けるため、services.tomlは0600推奨です。
+
+OpenCodeのWeb UIは資産もAPIもルート絶対パス（`/_assets/*`、`/api/*`）で配信されるため、`path = "/opencode/"` のような真のサブパス配置はできません。ルートに置き、`aliases = ["/opencode"]` を入口として使ってください。dshはNiwariが `--public-url` / `--trusted-host` を渡すためサブパス運用が可能です。設定を変更したら `systemctl --user restart niwari` で反映します（既存コンテナはspecハッシュが変わるため、次回アクセス時に再作成されます）。
+
+## niwariをniwari経由で開発する（セルフホスティング）
+
+OpenCodeインスタンスのワークスペースへniwariのソースを `mount` すると、ゲートウェイがspawnするWeb IDEからniwari本体を開発できます。管理者とmuseのように、同じサービスのインスタンスを持つ全ユーザーが**同一の作業ツリー**を共有します。
+
+```bash
+# 1. 開発ツール入りイメージ（upstreamのopencodeイメージにgo/gitが無いため）
+podman build -f deploy/opencode-dev.Containerfile -t localhost/opencode-dev:local .
+```
+
+```toml
+# 2. services.toml の opencode サービスでイメージを差し替え、マウントを宣言
+[[service]]
+name  = "opencode"
+image = "localhost/opencode-dev:local"
+# ...（既定どおり path = "/" / aliases = ["/opencode"] / root_default = true）
+
+[[service.mount]]
+host   = "/home/<user>/src/niwari"
+target = "/data/workspace/niwari"
+```
+
+3. `systemctl --user restart niwari`。既存インスタンスは次回アクセス時に再作成されます（ボリュームは保持。keep-id化に伴いボリューム内のファイル所有者がゲートウェイ実行ユーザーに揃います）。
+
+IDE内では `cd /data/workspace/niwari` で `go build ./...`・`go test ./...`・`git` がそのまま動き、編集・コミットは**ホストの作業ツリーに直接**入ります。gitの名前は `git -c user.name=muse -c user.email=muse@example commit` のように指定してください（イメージの既定は `niwari-dev`）。
+
+- ホストのターミナルとIDEが**同じチェックアウト**を触ります。同時編集には注意してください
+- コンテナ内にpodmanは無いため、Podman結合テスト（`NIWARI_*_INTEGRATION=1`）はホスト側で実行します
+- マウント先（`target`）は `/data`（インスタンスボリューム）や `/mnt/shared` と衝突しない絶対パスなら自由です
 
 ## OtariなどのLLMゲートウェイに接続
 
@@ -285,6 +351,28 @@ NIWARI_DSH_PODMAN_INTEGRATION=1 go test ./internal/runtime ./internal/server -ru
 ```
 
 dsh結合テストは起動・ヘルスチェック・起動トークン・共有マウントの読み取り専用・設定変更時の再作成・WebSocketアップグレード・ログアウト時の切断を確認します。
+
+### 稼働中インスタンスのE2E
+
+デプロイ済みのNiwariへ実際のURLでアクセスし、Tailscale証明書、認証、旧パスのリダイレクト、OpenCode、dshのトークン交換、ログアウト後のセッション失効を確認します。コンテナのビルドや起動は行いません。
+
+```bash
+NIWARI_E2E_BASE_URL=https://niwari.example.ts.net:8443 \
+NIWARI_E2E_ADMIN_PASSWORD="$(sed -n 's/^Password: //p' ~/.config/niwari/niwari-admin.txt)" \
+make e2e
+```
+
+| 変数 | 既定 | 内容 |
+|---|---|---|
+| `NIWARI_E2E_BASE_URL` | 未設定 | 対象URL。未設定ならE2Eはスキップ |
+| `NIWARI_E2E_ADMIN_USERNAME` | `admin` | 管理者ユーザー名 |
+| `NIWARI_E2E_ADMIN_PASSWORD` | 必須 | 管理者パスワード |
+| `NIWARI_E2E_MEMBER_USERNAME` | 未設定 | MemberでProxyを確認する場合のユーザー名 |
+| `NIWARI_E2E_MEMBER_PASSWORD` | 未設定 | 同上のパスワード |
+| `NIWARI_E2E_DESTRUCTIVE` | 未設定 | `1` でログアウト時にWebSocketが切断されることを確認 |
+| `NIWARI_E2E_INSECURE_TLS` | 未設定 | `1` で自己署名証明書を許可（Tailscale証明書では不要） |
+
+`NIWARI_E2E_DESTRUCTIVE=1` のテストは管理者のログアウトを実行するため、同じ管理者で開いている他のWebSocketも切断されます。
 
 ### Quint
 
