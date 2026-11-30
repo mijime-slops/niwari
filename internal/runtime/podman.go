@@ -344,19 +344,19 @@ func buildEnvData(spec Spec) (string, error) {
 		return strings.Join(lines, "\n") + "\n", nil
 	}
 	lines = append(lines, "OPENCODE_PASSWORD="+spec.BackendPassword)
-	if spec.LLMBaseURL != "" {
-		models := spec.LLMModels
-		if len(models) == 0 {
-			models = []string{spec.LLMModel}
-		}
-		modelConfig := make(map[string]any, len(models))
-		for _, model := range models {
-			modelConfig[model] = map[string]any{"name": model}
-		}
-		inlineConfig, err := json.Marshal(map[string]any{
-			"$schema": "https://opencode.ai/config.json",
-			"model":   "openai/" + spec.LLMModel,
-			"providers": map[string]any{
+	if spec.LLMBaseURL != "" || spec.OpenCodeWorktreeDir != "" {
+		config := map[string]any{"$schema": "https://opencode.ai/config.json"}
+		if spec.LLMBaseURL != "" {
+			models := spec.LLMModels
+			if len(models) == 0 {
+				models = []string{spec.LLMModel}
+			}
+			modelConfig := make(map[string]any, len(models))
+			for _, model := range models {
+				modelConfig[model] = map[string]any{"name": model}
+			}
+			config["model"] = "openai/" + spec.LLMModel
+			config["providers"] = map[string]any{
 				"openai": map[string]any{
 					"name": "Otari",
 					"settings": map[string]any{
@@ -365,12 +365,19 @@ func buildEnvData(spec Spec) (string, error) {
 					},
 					"models": modelConfig,
 				},
-			},
-		})
+			}
+		}
+		if spec.OpenCodeWorktreeDir != "" {
+			config["worktree"] = map[string]any{"directory": spec.OpenCodeWorktreeDir}
+		}
+		inlineConfig, err := json.Marshal(config)
 		if err != nil {
 			return "", fmt.Errorf("encode OpenCode LLM config: %w", err)
 		}
-		lines = append(lines, "OPENCODE_CONFIG_CONTENT="+string(inlineConfig), "OTARI_API_KEY="+spec.LLMAPIKey)
+		lines = append(lines, "OPENCODE_CONFIG_CONTENT="+string(inlineConfig))
+		if spec.LLMBaseURL != "" {
+			lines = append(lines, "OTARI_API_KEY="+spec.LLMAPIKey)
+		}
 	}
 	return strings.Join(lines, "\n") + "\n", nil
 }

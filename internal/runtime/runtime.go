@@ -49,12 +49,16 @@ type Spec struct {
 	LLMAPIKey       string
 	LLMModel        string
 	LLMModels       []string
-	BaseURL         string
-	ConfigDir       string
-	SharedDir       string
-	Memory          string
-	CPUs            string
-	PIDs            int
+	// OpenCodeWorktreeDir sets the config's worktree.directory: the parent
+	// directory for worktree sessions, an absolute path or one relative to
+	// the project's primary checkout. Empty leaves OpenCode's default.
+	OpenCodeWorktreeDir string
+	BaseURL             string
+	ConfigDir           string
+	SharedDir           string
+	Memory              string
+	CPUs                string
+	PIDs                int
 }
 
 // Auth kinds mirroring the config layer.

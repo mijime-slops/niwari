@@ -80,6 +80,64 @@ func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 	}
 }
 
+func TestBuildEnvDataWorktreeDir(t *testing.T) {
+	// An explicit worktree directory rides along in the generated config.
+	spec := Spec{
+		ServiceName: "opencode", BackendPassword: "pw", Port: 4096,
+		ServiceAuth: ServiceAuthBasic,
+		LLMBaseURL:  "http://100.64.0.1:8000/api/v1", LLMAPIKey: "tk-test", LLMModel: "longcat-2.5",
+		OpenCodeWorktreeDir: "/data/worktrees",
+	}
+	data, err := buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSpace(data), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("invalid env line %q", line)
+		}
+		values[key] = value
+	}
+	var cfg struct {
+		Worktree struct {
+			Directory string `json:"directory"`
+		} `json:"worktree"`
+	}
+	if err := json.Unmarshal([]byte(values["OPENCODE_CONFIG_CONTENT"]), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Worktree.Directory != "/data/worktrees" {
+		t.Fatalf("worktree.directory = %q", cfg.Worktree.Directory)
+	}
+
+	// Without an LLM gateway the config is still generated for the worktree
+	// setting alone, but no API key is handed out.
+	spec.LLMBaseURL = ""
+	spec.LLMAPIKey = ""
+	data, err = buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(data, "OPENCODE_CONFIG_CONTENT=") {
+		t.Fatal("worktree-only config was not generated")
+	}
+	if strings.Contains(data, "OTARI_API_KEY=") {
+		t.Fatal("worktree-only config handed out an API key")
+	}
+
+	// Nothing configured: no config content at all.
+	spec.OpenCodeWorktreeDir = ""
+	data, err = buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(data, "OPENCODE_CONFIG_CONTENT=") {
+		t.Fatal("empty configuration still generated a config")
+	}
+}
+
 func TestBuildEnvDataForDSH(t *testing.T) {
 	spec := Spec{
 		ServiceName: "dsh", BackendPassword: "unused", Port: 3080,

@@ -448,7 +448,8 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 		TokenPattern: def.TokenPattern, Command: def.Command, Env: env, Workdir: def.Workdir,
 		ConfigFiles: configFiles, Mounts: mounts,
 		LLMBaseURL: m.cfg.LLMBaseURL, LLMAPIKey: llmKey, LLMModel: m.cfg.LLMModel, LLMModels: m.cfg.LLMModels,
-		BaseURL: m.cfg.BaseURL, ConfigDir: filepath.Join(filepath.Dir(m.cfg.DBPath), "instances", instance.ID), SharedDir: m.cfg.SharedDir,
+		OpenCodeWorktreeDir: m.cfg.OpenCodeWorktreeDir,
+		BaseURL:             m.cfg.BaseURL, ConfigDir: filepath.Join(filepath.Dir(m.cfg.DBPath), "instances", instance.ID), SharedDir: m.cfg.SharedDir,
 		Memory: m.cfg.Memory, CPUs: m.cfg.CPUs, PIDs: m.cfg.PIDs,
 	}, nil
 }

@@ -214,6 +214,7 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_CONTROL_PANEL` | `true` | プロキシするHTMLページにNiwariのコントロールパネルを注入する |
 | `NIWARI_PODMAN` | `podman` | Podmanバイナリ |
 | `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCodeイメージ（サービス定義ファイルがない場合の既定） |
+| `NIWARI_OPENCODE_WORKTREE_DIR` | 未設定 | OpenCodeの `worktree.directory`。worktreeセッションの親ディレクトリ（絶対パス推奨。例: `/data/worktrees`）。未設定ならOpenCode既定 |
 | `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harnessイメージ（同上） |
 | `NIWARI_SHARED_DIR` | 未設定 | `/mnt/shared:ro` のマウント元 |
 | `NIWARI_LLM_BASE_URL` | 未設定 | LLMゲートウェイのOpenAI-compatible Base URL |
@@ -286,6 +287,7 @@ target = "/data/workspace/niwari"
 IDE内では `cd /data/workspace/niwari` で `go build ./...`・`go test ./...`・`git` がそのまま動き、編集・コミットは**ホストの作業ツリーに直接**入ります。gitの名前は `git -c user.name=muse -c user.email=muse@example commit` のように指定してください（イメージの既定は `niwari-dev`）。
 
 - ホストのターミナルとIDEが**同じチェックアウト**を触ります。同時編集には注意してください
+- OpenCodeのworktreeセッション（新規worktreeで始めるセッション）の作成先は `NIWARI_OPENCODE_WORKTREE_DIR` で制御できます（例: `/data/worktrees`）。設定しないとプロジェクトのプライマリチェックアウト相対の既定位置に作られます
 - コンテナ内にpodmanは無いため、Podman結合テスト（`NIWARI_*_INTEGRATION=1`）はホスト側で実行します
 - マウント先（`target`）は `/data`（インスタンスボリューム）や `/mnt/shared` と衝突しない絶対パスなら自由です
 
