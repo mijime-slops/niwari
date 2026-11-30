@@ -1123,6 +1123,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Header.Set("X-Forwarded-Host", r.Host)
 		req.Header.Set("X-Forwarded-Proto", forwardedProto(r))
+		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
+			// The panel is injected into HTML navigations, which needs the
+			// body uncompressed.
+			req.Header.Set("Accept-Encoding", "identity")
+		}
 	}
 	proxy.FlushInterval = -1
 	transport, tracker := s.trackedTransport(session.UserID)
@@ -1160,6 +1165,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			resp.Header.Set("Referrer-Policy", "no-referrer")
 		}
 		scrubSecrets(resp, secrets)
+		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
+			injectControlPanel(resp, s.controlPanel(session))
+		}
 		return nil
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {

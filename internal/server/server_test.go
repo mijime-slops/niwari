@@ -113,6 +113,7 @@ func newTestEnvWith(t *testing.T, backend http.HandlerFunc, mutate func(*config.
 	cfg := config.Default()
 	cfg.BaseURL = "http://gateway.test"
 	cfg.CookieSecure = false
+	cfg.ControlPanel = true
 	cfg.ListenAddr = "127.0.0.1:0"
 	// The built-in dsh default stays disabled without an LLM gateway; the
 	// test environment seeds the DB service as enabled, so mirror that.

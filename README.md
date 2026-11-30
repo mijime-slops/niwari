@@ -159,6 +159,16 @@ TailscaleのACLでアクセス可能なユーザー／デバイスを制限し�
 - 開始・終了は監査ログに `admin_instance_access` / `admin_instance_access_end` として残ります
 - view-as はセッション単位です。同じブラウザの他のタブも対象ユーザーのコンテナを見るため、終了してから自分の作業に戻ってください
 
+## コントロールパネル（プロキシHTMLへの注入）
+
+OpenCodeやdshの画面（HTMLの画面遷移）には、右下に小さな「Niwari」パネルを注入します。全ユーザー共通で、開くと「サービス選択」「管理画面（管理者のみ）」「ログアウト」、view-as中は「表示を終了」が使えます。
+
+- 対象は `200` かつ `Content-Type: text/html` のナビゲーションのみ。API/JSON/SSE/WebSocketはそのまま流します
+- 4MiBを超えるHTMLと圧縮されたレスポンスは注入せず素通しします
+- パネルはセッションのCSRFトークンを含むため、注入したページは `Cache-Control: no-store` になります
+- `NIWARI_CONTROL_PANEL=false` で無効化できます
+- サービスのCSPがインラインstyleを禁止している場合、パネルは素の見た目になります（リンク・ボタンは動作します）
+
 ## 自動起動・自動停止
 
 - 各サービスへのアクセス時に、既存Volumeを使ってコンテナを起動
@@ -201,6 +211,7 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_MASTER_KEY` | `~/.local/share/niwari/master.key` | バックエンド認証情報の暗号鍵 |
 | `NIWARI_BASE_URL` | `http://127.0.0.1:8080` | 外部URL |
 | `NIWARI_COOKIE_SECURE` | `true` | セッションCookieのSecure属性 |
+| `NIWARI_CONTROL_PANEL` | `true` | プロキシするHTMLページにNiwariのコントロールパネルを注入する |
 | `NIWARI_PODMAN` | `podman` | Podmanバイナリ |
 | `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCodeイメージ（サービス定義ファイルがない場合の既定） |
 | `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harnessイメージ（同上） |
