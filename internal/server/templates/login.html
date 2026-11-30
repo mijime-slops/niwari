@@ -2,11 +2,11 @@
 {{define "content"}}
 <section class="card narrow">
   <h1>ログイン</h1>
-  <form method="post" action="/login">
+  <form method="post" action="/niwari/login">
     <label>ユーザー名<input name="username" autocomplete="username" required autofocus></label>
     <label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
     <button type="submit">ログイン</button>
   </form>
-  <p class="muted">アカウントは管理者が作成します。初期設定URLをお持ちの場合は <a href="/setup">こちら</a> からパスワードを設定してください。</p>
+  <p class="muted">アカウントは管理者が作成します。初期設定URLをお持ちの場合は <a href="/niwari/setup">こちら</a> からパスワードを設定してください。</p>
 </section>
 {{end}}

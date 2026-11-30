@@ -3,7 +3,7 @@
 <section class="card narrow">
   <h1>パスワード設定</h1>
   <p><strong>{{.Username}}</strong> のパスワードを設定してください。このリンクは一度だけ使えます。</p>
-  <form method="post" action="/setup">
+  <form method="post" action="/niwari/setup">
     <input type="hidden" name="token" value="{{.Token}}">
     <label>新しいパスワード<input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
     <label>確認<input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>

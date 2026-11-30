@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{block "title" .}}Niwari{{end}}</title>
-  <link rel="stylesheet" href="/static/style.css">
-  <script src="/static/admin.js" defer></script>
+  <link rel="stylesheet" href="/niwari/static/style.css">
+  <script src="/niwari/static/admin.js" defer></script>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/">Niwari</a>
-    {{if .User}}<nav>{{if eq .User.Role "admin"}}<a href="/admin">管理画面</a>{{end}}<form method="post" action="/logout" class="inline">{{.CSRF}}<button class="link" type="submit">ログアウト</button></form></nav>{{end}}
+    <a class="brand" href="/niwari/home">Niwari</a>
+    {{if .User}}<nav><a href="/niwari/home">サービス選択</a>{{if eq .User.Role "admin"}}<a href="/niwari/admin">管理画面</a>{{end}}<form method="post" action="/niwari/logout" class="inline">{{.CSRF}}<button class="link" type="submit">ログアウト</button></form></nav>{{end}}
   </header>
   <main class="container">
     {{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}

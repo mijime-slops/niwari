@@ -32,6 +32,7 @@ func TestLLMValidation(t *testing.T) {
 	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
 	cfg.LLMAPIKey = "tk-test"
 	cfg.LLMModel = "longcat-2.5"
+	cfg.LLMModels = []string{"longcat-2.5"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid LLM config rejected: %v", err)
 	}
@@ -43,6 +44,27 @@ func TestLLMValidation(t *testing.T) {
 	cfg.LLMBaseURL = "ftp://example.com/api/v1"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("invalid LLM base URL accepted")
+	}
+	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
+	cfg.LLMModels = []string{"glm-5.3-flash"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("default model missing from model list accepted")
+	}
+}
+
+func TestModelListAndSharedDirValidation(t *testing.T) {
+	t.Setenv("NIWARI_LLM_MODELS", " deepseek-v4.1-flash, glm-5.3-flash,deepseek-v4.1-flash ")
+	cfg := Default()
+	if len(cfg.LLMModels) != 2 || cfg.LLMModels[0] != "deepseek-v4.1-flash" || cfg.LLMModels[1] != "glm-5.3-flash" {
+		t.Fatalf("models = %v", cfg.LLMModels)
+	}
+	cfg.SharedDir = "relative/path"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("relative shared directory accepted")
+	}
+	cfg.SharedDir = "/srv/niwari-shared"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("absolute shared directory rejected: %v", err)
 	}
 }
 

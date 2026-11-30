@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -30,6 +31,7 @@ type User struct {
 	Role               string
 	Status             string
 	MustChangePassword bool
+	DefaultRoot        string
 	CreatedAt          int64
 	LastLoginAt        int64
 }
@@ -87,6 +89,20 @@ type AuditLog struct {
 	CreatedAt int64
 }
 
+// UserLLMKey is the per-user gateway credential Niwari minted for a user.
+// SecretEnc holds the API key encrypted with the gateway master key.
+type UserLLMKey struct {
+	UserID       string
+	RemoteUserID string
+	RemoteKeyID  string
+	SecretEnc    string
+	KeyPrefix    string
+	BudgetID     string
+	State        string
+	CreatedAt    int64
+	RotatedAt    int64
+}
+
 func Open(path string) (*DB, error) {
 	if path == "" {
 		return nil, fmt.Errorf("database path is empty")
@@ -125,9 +141,24 @@ func Open(path string) (*DB, error) {
 func (db *DB) Close() error { return db.conn.Close() }
 
 func (db *DB) migrate() error {
-	_, err := db.conn.Exec(schema)
-	if err != nil {
+	if _, err := db.conn.Exec(schema); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
+	}
+	if err := db.addColumn("users", "default_root_service", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// addColumn applies an idempotent ALTER TABLE for databases created before
+// the column existed; SQLite fails with "duplicate column name" on re-runs.
+func (db *DB) addColumn(table, column, decl string) error {
+	_, err := db.conn.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, decl))
+	if err != nil {
+		if strings.Contains(err.Error(), "duplicate column") {
+			return nil
+		}
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
 	}
 	return nil
 }
@@ -194,6 +225,18 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   target TEXT NOT NULL DEFAULT '',
   detail TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_llm_keys (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  remote_user_id TEXT NOT NULL,
+  remote_key_id TEXT NOT NULL,
+  secret_enc TEXT NOT NULL,
+  key_prefix TEXT NOT NULL DEFAULT '',
+  budget_id TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'ready',
+  created_at INTEGER NOT NULL,
+  rotated_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_instances_user_service ON instances(user_id, service_id);
@@ -277,11 +320,27 @@ func (db *DB) CreateUser(ctx context.Context, user User) (User, error) {
 }
 
 func (db *DB) GetUser(ctx context.Context, id string) (User, error) {
-	return db.scanUser(db.conn.QueryRowContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,created_at,last_login_at FROM users WHERE id=?`, id))
+	return db.scanUser(db.conn.QueryRowContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,COALESCE(default_root_service,''),created_at,last_login_at FROM users WHERE id=?`, id))
 }
 
 func (db *DB) GetUserByUsername(ctx context.Context, username string) (User, error) {
-	return db.scanUser(db.conn.QueryRowContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,created_at,last_login_at FROM users WHERE username=? COLLATE NOCASE`, username))
+	return db.scanUser(db.conn.QueryRowContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,COALESCE(default_root_service,''),created_at,last_login_at FROM users WHERE username=? COLLATE NOCASE`, username))
+}
+
+// SetUserDefaultRoot records the root service a user is routed to at "/".
+func (db *DB) SetUserDefaultRoot(ctx context.Context, userID, service string) error {
+	result, err := db.conn.ExecContext(ctx, `UPDATE users SET default_root_service=? WHERE id=?`, service, userID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 type rowScanner interface{ Scan(...any) error }
@@ -289,7 +348,7 @@ type rowScanner interface{ Scan(...any) error }
 func (db *DB) scanUser(row rowScanner) (User, error) {
 	var u User
 	var mustChange int
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &mustChange, &u.CreatedAt, &u.LastLoginAt)
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &mustChange, &u.DefaultRoot, &u.CreatedAt, &u.LastLoginAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -301,7 +360,7 @@ func (db *DB) scanUser(row rowScanner) (User, error) {
 }
 
 func (db *DB) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := db.conn.QueryContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,created_at,last_login_at FROM users ORDER BY created_at DESC`)
+	rows, err := db.conn.QueryContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,COALESCE(default_root_service,''),created_at,last_login_at FROM users ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -355,10 +414,10 @@ func (db *DB) GetSessionByTokenHash(ctx context.Context, tokenHash string) (Sess
 	var mustChange int
 	err := db.conn.QueryRowContext(ctx, `
 SELECT s.id,s.user_id,s.token_hash,s.csrf_token,s.created_at,s.expires_at,s.last_seen_at,
-       u.id,u.username,u.password_hash,u.role,u.status,u.must_change_password,u.created_at,u.last_login_at
+       u.id,u.username,u.password_hash,u.role,u.status,u.must_change_password,COALESCE(u.default_root_service,''),u.created_at,u.last_login_at
 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`, tokenHash).
 		Scan(&s.ID, &s.UserID, &s.TokenHash, &s.CSRFToken, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt,
-			&s.User.ID, &s.User.Username, &s.User.PasswordHash, &s.User.Role, &s.User.Status, &mustChange, &s.User.CreatedAt, &s.User.LastLoginAt)
+			&s.User.ID, &s.User.Username, &s.User.PasswordHash, &s.User.Role, &s.User.Status, &mustChange, &s.User.DefaultRoot, &s.User.CreatedAt, &s.User.LastLoginAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -655,6 +714,87 @@ func (db *DB) DeleteInstance(ctx context.Context, id string) error {
 		return err
 	}
 	return requireAffected(res)
+}
+
+// GetUserLLMKey returns the stored credential for a user.
+func (db *DB) GetUserLLMKey(ctx context.Context, userID string) (UserLLMKey, error) {
+	var k UserLLMKey
+	err := db.conn.QueryRowContext(ctx, `
+SELECT user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,state,created_at,rotated_at
+FROM user_llm_keys WHERE user_id=?`, userID).
+		Scan(&k.UserID, &k.RemoteUserID, &k.RemoteKeyID, &k.SecretEnc, &k.KeyPrefix, &k.BudgetID, &k.State, &k.CreatedAt, &k.RotatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return k, ErrNotFound
+	}
+	if err != nil {
+		return k, err
+	}
+	return k, nil
+}
+
+// SaveUserLLMKey inserts or replaces a user's credential.
+func (db *DB) SaveUserLLMKey(ctx context.Context, key UserLLMKey) error {
+	if key.UserID == "" || key.RemoteUserID == "" || key.RemoteKeyID == "" || key.SecretEnc == "" {
+		return fmt.Errorf("invalid user LLM key")
+	}
+	if key.State == "" {
+		key.State = "ready"
+	}
+	if key.CreatedAt == 0 {
+		key.CreatedAt = now()
+	}
+	_, err := db.conn.ExecContext(ctx, `
+INSERT INTO user_llm_keys(user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,state,created_at,rotated_at)
+VALUES(?,?,?,?,?,?,?,?,?)
+ON CONFLICT(user_id) DO UPDATE SET
+  remote_user_id=excluded.remote_user_id,
+  remote_key_id=excluded.remote_key_id,
+  secret_enc=excluded.secret_enc,
+  key_prefix=excluded.key_prefix,
+  budget_id=excluded.budget_id,
+  state=excluded.state,
+  created_at=excluded.created_at,
+  rotated_at=excluded.rotated_at`,
+		key.UserID, key.RemoteUserID, key.RemoteKeyID, key.SecretEnc, key.KeyPrefix, key.BudgetID, key.State, key.CreatedAt, key.RotatedAt)
+	if err != nil {
+		return fmt.Errorf("save user LLM key: %w", err)
+	}
+	return nil
+}
+
+// DeleteUserLLMKey removes a user's stored credential.
+func (db *DB) DeleteUserLLMKey(ctx context.Context, userID string) error {
+	_, err := db.conn.ExecContext(ctx, `DELETE FROM user_llm_keys WHERE user_id=?`, userID)
+	return err
+}
+
+// SetUserLLMKeyState updates the local state marker (ready, disabled, ...).
+func (db *DB) SetUserLLMKeyState(ctx context.Context, userID, state string) error {
+	res, err := db.conn.ExecContext(ctx, `UPDATE user_llm_keys SET state=? WHERE user_id=?`, state, userID)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+// ListUserLLMKeys returns every stored per-user credential.
+func (db *DB) ListUserLLMKeys(ctx context.Context) ([]UserLLMKey, error) {
+	rows, err := db.conn.QueryContext(ctx, `
+SELECT user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,state,created_at,rotated_at
+FROM user_llm_keys ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []UserLLMKey
+	for rows.Next() {
+		var k UserLLMKey
+		if err := rows.Scan(&k.UserID, &k.RemoteUserID, &k.RemoteKeyID, &k.SecretEnc, &k.KeyPrefix, &k.BudgetID, &k.State, &k.CreatedAt, &k.RotatedAt); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
 }
 
 func (db *DB) AddAudit(ctx context.Context, log AuditLog) error {

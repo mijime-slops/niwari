@@ -29,8 +29,9 @@ Niwari runs as a user systemd service. The unit definition is
 [`niwari.service`](niwari.service), installed through a symlink at
 `~/.config/systemd/user/niwari.service`.
 
-Runtime configuration, including the database path, Tailscale URL, and LLM
-gateway credentials, is kept outside the repository at:
+Runtime configuration, including the database path, Tailscale URL, service
+images, optional shared directory, and LLM gateway credentials, is kept outside
+the repository at:
 
 ```text
 ~/.config/niwari/gateway.env
@@ -42,3 +43,17 @@ That file must be readable only by the user. Apply unit changes with:
 systemctl --user daemon-reload
 systemctl --user restart niwari.service
 ```
+
+## DeepSeek Harness image
+
+Niwari starts one dsh container per user. Build the local image before enabling
+the service:
+
+```bash
+cd ~/src/niwari
+podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
+```
+
+Set `NIWARI_DSH_IMAGE` in `gateway.env` if a different image is used. Set
+`NIWARI_SHARED_DIR` only after creating the host directory; it is mounted
+read-only at `/mnt/shared` in every user container.

@@ -1,0 +1,116 @@
+# Niwari services configuration (TOML).
+#
+# Copy to ~/.config/niwari/services.toml (or point NIWARI_SERVICES_FILE at
+# this file). When the file is absent, the built-in defaults below are used.
+#
+# Root rules:
+#   - Services with path = "/" are "root services". Users pick one as their
+#     default via its alias (the launcher cards do exactly that), so several
+#     root services may coexist. Exactly one must set root_default = true for
+#     users without a preference.
+#   - Gateway paths (/niwari/*, /healthz, /login, /home, /admin, /setup,
+#     /static) are reserved.
+
+# OpenCode: the default root service. Its alias /opencode both enters the app
+# and makes it the visiting user's default root.
+[[service]]
+name         = "opencode"
+title        = "OpenCode"
+description  = "ブラウザで使うコーディング環境。"
+image        = "ghcr.io/anomalyco/opencode:2.4.2"
+port         = 4096
+path         = "/"
+aliases      = ["/opencode"]
+root_default = true
+auth         = "basic"                     # gateway injects Basic auth
+health       = { method = "GET", path = "/api/info", auth = true }
+idle_timeout = "30m"
+enabled      = true
+
+# DeepSeek Harness: a token service. The contract: the container prints a
+# startup line whose capture group 1 is the launch token (token_pattern),
+# accepts {path}?token= exchange for its own <prefix>-auth-* cookie, and
+# answers 401 once that cookie expires. NIWARI_PORT, NIWARI_PUBLIC_URL
+# (= BaseURL + path) and NIWARI_TRUSTED_HOST are injected as environment
+# variables; command, env, workdir and config_file form the launch recipe.
+[[service]]
+name     = "dsh"
+title    = "DeepSeek Harness"
+image    = "localhost/dsh-web:local"
+port     = 3080
+path     = "/dsh/"
+auth     = "token"
+token_pattern = '(?m)^dsh web: https?://\S+\?token=([A-Za-z0-9_-]+)\r?$'
+auth_cookie_prefix = "dsh-auth-"
+workdir  = "/data"
+command  = ["/bin/sh", "-c", "mkdir -p /data/tmp /data/workspace; cd /data/workspace; ip=\"$(ip -4 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}')\"; [ -n \"$ip\" ] || exit 1; exec dsh --profile web --patch /config/dsh-provider.patch.yml --no-open --host \"$ip\" --port \"$NIWARI_PORT\" --public-url \"$NIWARI_PUBLIC_URL\" --trusted-host \"$NIWARI_TRUSTED_HOST\""]
+# NIWARI_LLM_API_KEY を Otari のキーに置き換えて env に加えてください
+# （内蔵既定では環境変数 NIWARI_LLM_API_KEY から自動的に挿入されます）。
+env      = { DSH_HOME = "/data", TMPDIR = "/data/tmp", NIWARI_LLM_API_KEY = "tk-..." }
+# secret_env: これらの値がバックエンドのJSON応答にechoされていたら "***" に置換します。
+# ゲートウェイが注入するBasic認証パスワードとLLMキーは宣言なしで常に伏字対象です。
+secret_env = ["NIWARI_LLM_API_KEY"]
+health   = { method = "HEAD", path = "/manifest.webmanifest" }
+idle_timeout = "30m"
+enabled  = true
+
+[[service.config_file]]
+target = "/config/dsh-provider.patch.yml"
+content = '''
+[
+  {
+    "id": "llm-pi-ai",
+    "config": {
+      "providers": {
+        "niwari": {
+          "displayName": "Niwari / Otari",
+          "api": "openai-completions",
+          "baseURL": "{{ .LLMBaseURL }}",
+          "apiKeyEnv": "NIWARI_LLM_API_KEY",
+          "headers": { "x-opencode-session": "ses_niwari_{{ .InstanceID }}" },
+          "models": [
+{{- range $i, $m := .LLMModels }}
+{{- if $i }},{{ end }}
+            { "id": "{{ $m }}", "name": "{{ $m }}", "contextWindow": 200000, "maxTokens": 32768 }
+{{- end }}
+          ]
+        }
+      }
+    }
+  },
+  { "id": "agent-default-model", "config": { "provider": "niwari", "model": "{{ .LLMModel }}" } },
+  { "id": "subagent-model-selection-settings", "config": { "enabled": true, "allowedModels": [
+{{- range $i, $m := .LLMModels }}
+{{- if $i }},{{ end }}
+    { "provider": "niwari", "model": "{{ $m }}" }
+{{- end }}
+  ] } }
+]
+'''
+
+# Adding a third service: the container must run
+#   <image> serve --hostname 0.0.0.0 --port <port>
+# and accept OPENCODE_PASSWORD-style Basic auth (username = service name),
+# or declare its own command. Path-mounted basic services are also reachable
+# with the X-Niwari-Service header (API/automation only; browsers cannot set
+# headers on navigation, use the alias or mount path instead).
+# A second root-only service is allowed: give it path = "/", an alias as its
+# entry point, and no root_default.
+#
+# [[service.mount]] gives every instance of the service a writable host
+# directory (development workspaces, shared checkouts). Edits inside the
+# service land on the host as the gateway user's own files (keep-id), so a
+# git checkout can be shared between the host and the IDE.
+#
+# [[service]]
+# name  = "some-tool"
+# image = "localhost/some-tool:latest"
+# port  = 5000
+# path  = "/tools/some/"
+# aliases = ["/some-tool"]
+# auth  = "basic"
+# health = { method = "GET", path = "/healthz" }
+#
+# [[service.mount]]
+# host   = "/home/you/src/some-tool"
+# target = "/data/workspace/some-tool"

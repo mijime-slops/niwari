@@ -1,16 +1,36 @@
 # Niwari
 
-Tailnet内で、ユーザーごとに隔離されたOpenCode環境を提供する小さなGo製ゲートウェイです。
+Tailnet内で、ユーザーごとに隔離されたOpenCode／DeepSeek Harness環境を提供する小さなGo製ゲートウェイです。
 
 - 管理者がユーザーを作成し、一度きりの初期設定URLを発行
 - ID／パスワード認証（Argon2id）
-- ユーザーごとに1つの永続OpenCodeインスタンス
+- ユーザー×サービスにつき永続インスタンスを1つ作成
 - rootless Podmanでコンテナを起動・停止
-- OpenCodeは`127.0.0.1`のランダムポートでのみ公開
+- バックエンドは`127.0.0.1`のランダムポートでのみ公開
 - 未アクセス時に自動停止
 - Tailscale Serveでtailnet内のみに公開
 - HTTP／WebSocket／SSEのReverse Proxy
 - Quintによる状態モデル、RapidによるGoプロパティテスト
+
+## サービス切り替え
+
+ログイン後は `/niwari/home` でサービスを選択できます。
+
+| URL | サービス |
+|---|---|
+| `/niwari/home` | サービス選択画面 |
+| `/niwari/login` | ログイン |
+| `/niwari/admin` | 管理画面（管理者のみ） |
+| `/` | OpenCode |
+| `/dsh/` | DeepSeek Harness（dsh） |
+
+Niwariの画面は `/niwari/*` に集約され、それ以外のパスはすべて背後のサービスへのProxyです。旧パス（`/login`、`/home`、`/admin`、`/setup?token=...`）は `/niwari/*` へリダイレクトするため、発行済みの初期設定URLもそのまま使えます。
+
+OpenCode v2のHTTP APIは `/api/*` 配下（`/api/info`、`/api/session`、`/api/event` など）で、存在しないパスへのGETはOpenCode側のSPAフォールバックがindex.htmlを返します。セッションなしのアクセスは、ブラウザの画面遷移なら `/niwari/login` へリダイレクトし、fetch/XHR/curlにはHTMLではなく `401` JSONを返します。
+
+OpenCodeとdshは別のコンテナ・Volume・ネットワークです。あるユーザーのdshデータが別ユーザーやOpenCodeから見えることはありません。
+
+dshはNiwariのログイン認証に加えて、dsh独自の起動時トークンと署名Cookieも使用します。起動トークンはdshプロセスの存続中に再利用され、Niwariがトークン交換を代行します。CookieのPathは `/dsh/` に隔離されます。
 
 ## 構成
 
@@ -18,18 +38,15 @@ Tailnet内で、ユーザーごとに隔離されたOpenCode環境を提供す�
 Browser
   ↓ HTTPS / Tailscale Serve
 Go Gateway (127.0.0.1:8080)
-  ├─ /admin      管理画面
-  ├─ /login      ログイン
-  ├─ /setup      初期パスワード設定
-  └─ /           OpenCodeへProxy
+  ├─ /niwari/*  Niwari本体（login / setup / admin / static）
+  ├─ /          OpenCodeへProxy（/api/* を含む全パス）
+  └─ /dsh/      DeepSeek HarnessへProxy
                       ↓
               rootless Podman
-              ユーザー別コンテナ＋Volume
+              ユーザー×サービス別コンテナ＋Volume
                       ↓
-                  LLMプロバイダ
+                  Otari / LLM Provider
 ```
-
-OpenCode標準のWeb UIをそのまま使い、ゲートウェイが認証と利用者の振り分けを担当します。
 
 ## 必要要件
 
@@ -37,9 +54,21 @@ OpenCode標準のWeb UIをそのまま使い、ゲートウェイが認証と利
 - Go 1.26+
 - Podman 6+
 - Tailscale
+- dsh用イメージ（後述）
 - systemd user service（常時起動する場合）
 
 Podmanはrootlessで動かしてください。ゲートウェイもPodmanを実行するのと同じUnixユーザーで実行します。
+
+### dshイメージ
+
+既定値は `localhost/dsh-web:local` です。Niwariリポジトリ内の [`deploy/dsh.Containerfile`](deploy/dsh.Containerfile) から作成できます。
+
+```bash
+cd ~/src/niwari
+podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
+```
+
+別のイメージを使う場合は `NIWARI_DSH_IMAGE` を指定してください。イメージはNode 24.9以上とLinux x64ネイティブアドオンに対応している必要があります。
 
 ## ビルド
 
@@ -62,23 +91,23 @@ mise use -g go@1.26.0
 tailscale status
 ```
 
-例として `https://niwari.example.ts.net` を使います。
+例として `https://niwari.example.ts.net:8443` を使います。
 
 ### 2. 管理者を作成
 
 ```bash
-export NIWARI_BASE_URL="https://niwari.example.ts.net"
+export NIWARI_BASE_URL="https://niwari.example.ts.net:8443"
 export NIWARI_COOKIE_SECURE=true
 
 ./bin/niwari bootstrap --username admin
 ```
 
-表示された `/setup?token=...` をブラウザで開き、管理者パスワードを設定します。URLは15分で失効し、一度だけ使えます。
+表示された `/niwari/setup?token=...` をブラウザで開き、管理者パスワードを設定します。URLは15分で失効し、一度だけ使えます。
 
 ### 3. ゲートウェイを起動
 
 ```bash
-export NIWARI_BASE_URL="https://niwari.example.ts.net"
+export NIWARI_BASE_URL="https://niwari.example.ts.net:8443"
 export NIWARI_COOKIE_SECURE=true
 ./bin/niwari serve
 ```
@@ -88,30 +117,53 @@ export NIWARI_COOKIE_SECURE=true
 ### 4. Tailscale Serveで公開
 
 ```bash
-tailscale serve --bg 127.0.0.1:8080
+tailscale serve --bg --https=8443 127.0.0.1:8080
 ```
 
-表示されるHTTPS URLをブラウザで開きます。TailscaleのACLでアクセス可能なユーザー／デバイスを制限してください。
+TailscaleのACLでアクセス可能なユーザー／デバイスを制限してください。
 
 ## ユーザー作成
 
-1. 管理者で `/admin` を開く
+1. 管理者で `/niwari/admin` を開く
 2. ユーザー名と権限を指定して作成
 3. 表示された初期設定URLを本人に渡す
 4. 本人がパスワードを設定
-5. 以後、`/` にアクセスすると専用OpenCodeが起動
+5. ログイン後、`/niwari/home` からOpenCodeまたはdshを開く
 
 メール送信はありません。設定URLは管理者が手渡しします。
 
 ## 自動起動・自動停止
 
-- ユーザーが `/` にアクセスすると、既存Volumeを使ってOpenCodeを起動
+- 各サービスへのアクセス時に、既存Volumeを使ってコンテナを起動
 - 30分以上アクセスがなければ停止
 - セッション、設定、ワークスペースはVolumeに保存
 - 管理画面から起動・停止・削除も可能
 - 削除時はVolumeも削除される
+- イメージ・モデル・共有ディレクトリ等の設定変更時は、Volumeを残してコンテナを再作成
 
-SSEの `/api/event` はアイドル判定の対象外です。接続中でも未操作なら停止できます。通常のHTTPリクエストやWebSocket接続中は停止を遅延します。
+OpenCodeのSSE `/api/event` はアイドル判定の対象外です。通常のHTTPリクエストやWebSocket接続中は停止を遅延します。
+
+## 全ユーザー向け読み取り専用共有
+
+`NIWARI_SHARED_DIR` を設定すると、全ユーザーの全サービスコンテナへ同じディレクトリが `/mnt/shared:ro` としてマウントされます。
+
+```dotenv
+NIWARI_SHARED_DIR=/home/you/niwari-shared
+```
+
+コンテナ側:
+
+```text
+/mnt/shared  read-only
+```
+
+注意点:
+
+- 未設定の場合はマウントされません
+- ホスト側ディレクトリは事前に作成してください
+- コンテナ内UID 1000から読める権限が必要です
+- 書き込みはできません
+- マウント元には秘密情報を置かないでください
 
 ## 環境変数
 
@@ -119,14 +171,17 @@ SSEの `/api/event` はアイドル判定の対象外です。接続中でも未
 |---|---|---|
 | `NIWARI_LISTEN_ADDR` | `127.0.0.1:8080` | 待ち受けアドレス |
 | `NIWARI_DB` | `~/.local/share/niwari/gateway.db` | SQLite DB |
-| `NIWARI_MASTER_KEY` | `~/.local/share/niwari/master.key` | OpenCodeバックエンド認証情報の暗号鍵 |
+| `NIWARI_MASTER_KEY` | `~/.local/share/niwari/master.key` | バックエンド認証情報の暗号鍵 |
 | `NIWARI_BASE_URL` | `http://127.0.0.1:8080` | 外部URL |
 | `NIWARI_COOKIE_SECURE` | `true` | セッションCookieのSecure属性 |
 | `NIWARI_PODMAN` | `podman` | Podmanバイナリ |
 | `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCodeイメージ |
+| `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harnessイメージ |
+| `NIWARI_SHARED_DIR` | 未設定 | `/mnt/shared:ro` のマウント元 |
 | `NIWARI_LLM_BASE_URL` | 未設定 | LLMゲートウェイのOpenAI-compatible Base URL |
 | `NIWARI_LLM_API_KEY` | 未設定 | LLMゲートウェイのAPIキー |
-| `NIWARI_LLM_MODEL` | `longcat-2.5` | ゲートウェイ経由で使うモデルID |
+| `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | 既定モデルID |
+| `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | UIで選択可能なモデルID |
 | `NIWARI_IDLE_TIMEOUT` | `30m` | 自動停止までの時間 |
 | `NIWARI_SESSION_TTL` | `168h` | ログインセッション有効時間 |
 | `NIWARI_SETUP_TTL` | `15m` | 初期設定URL有効時間 |
@@ -138,57 +193,72 @@ SSEの `/api/event` はアイドル判定の対象外です。接続中でも未
 
 Otari自体のPodman Quadlet定義は [`deploy/otari.container`](deploy/otari.container) にまとめています。ダッシュボードで管理するプロバイダー情報やAPIキーは、永続Volume `otari` 内のSQLiteに保存されます。
 
-OpenCodeコンテナからLLMゲートウェイを経由してモデルを利用できます。
+OpenCodeとdshの両方からLLMゲートウェイを経由してモデルを利用できます。
 
 ```bash
 export NIWARI_LLM_BASE_URL="http://100.64.0.1:8000/api/v1"
 export NIWARI_LLM_API_KEY="tk-..."
-export NIWARI_LLM_MODEL="longcat-2.5"
+export NIWARI_LLM_MODEL="deepseek-v4.1-flash"
+export NIWARI_LLM_MODELS="deepseek-v4.1-flash,glm-5.3-flash,glm-5.3"
 ```
 
-Gatewayは各OpenCodeコンテナのOpenAI provider設定をLLMゲートウェイへ向け、`OTARI_API_KEY`を渡します。モデル参照は`openai/<モデルID>`です。OpenCode GoをOtariのOpenAI-compatible providerとして使う場合、OtariのClient options JSONで`x-opencode-session`を補完してください。
+OpenCodeにはOpenAI provider設定を生成し、dshには専用patchを生成します。APIキーは環境変数としてのみ渡し、設定ファイルには書き込みません。
+
+OpenCode GoをOtariのOpenAI-compatible providerとして使う場合、OtariのClient options JSONで `x-opencode-session` を補完してください。
 
 ```json
 {"default_headers":{"x-opencode-session":"ses_niwari_local_gateway"}}
 ```
 
-`NIWARI_LLM_API_KEY`は各ユーザーコンテナ内から参照できるため、専用キーと予算上限を設定し、信頼できるtailnet内でのみ利用してください。
+`NIWARI_LLM_API_KEY` は各ユーザーコンテナ内から参照できるため、専用キーと予算上限を設定し、信頼できるtailnet内でのみ利用してください。
+
+### OtariでDeepSeek Flash／GLMだけを許可
+
+OtariダッシュボードのOpenCode Go Providerで、次を設定してください。
+
+- DeepSeek V4.1 Flashを有効
+- GLM 5.3／GLM 5.3 Flashを有効
+- 他ベンダーのモデルを無効
+- DeepSeek V4 Proを無効
+- `Serve unlisted models` を無効
+
+Niwari用APIキーは推論スコープだけを付与し、Provider側でも上記3モデルだけを配信します。価格はOtariのPricing画面で設定してください。
 
 ## systemdで常時起動
 
 `~/.config/niwari/gateway.env`:
 
 ```dotenv
-NIWARI_BASE_URL=https://niwari.example.ts.net
+NIWARI_BASE_URL=https://niwari.example.ts.net:8443
 NIWARI_COOKIE_SECURE=true
 NIWARI_OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.4.2
+NIWARI_DSH_IMAGE=localhost/dsh-web:local
+NIWARI_LLM_BASE_URL=http://100.64.0.1:8000/api/v1
+NIWARI_LLM_API_KEY=tk-...
+NIWARI_LLM_MODEL=deepseek-v4.1-flash
+NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3
 NIWARI_IDLE_TIMEOUT=30m
 ```
 
-`~/.config/systemd/user/niwari.service`:
-
-```ini
-[Unit]
-Description=Niwari
-After=network-online.target
-
-[Service]
-Type=simple
-EnvironmentFile=%h/.config/niwari/gateway.env
-WorkingDirectory=%h/src/niwari
-ExecStart=%h/src/niwari/bin/niwari serve
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-```
+実際の認証情報・接続情報はこのファイルにのみ保存し、Gitには含めないでください。
 
 ```bash
+chmod 600 ~/.config/niwari/gateway.env
 systemctl --user daemon-reload
-systemctl --user enable --now niwari
-loginctl enable-linger "$USER"
+systemctl --user restart niwari.service
 ```
+
+ログ:
+
+```bash
+journalctl --user -u niwari.service -f
+podman ps --filter name=niwari-
+podman logs -f <container-name>
+```
+
+CSRF失敗はユーザー名・User ID・IP・パスを記録し、監査ログにも `csrf_reject` を残します。トークン自体は記録しません。
+
+dshの起動URLにはプロセス起動時に発行されたトークンが含まれるため、`podman logs` の閲覧権限にも注意してください。
 
 ## テスト
 
@@ -200,13 +270,21 @@ go test -race ./...
 go vet ./...
 ```
 
-Rapidは認証、DB、インスタンスlifecycleのランダムな操作列を検証します。
-
 ### Podman結合テスト
+
+OpenCode:
 
 ```bash
 NIWARI_PODMAN_INTEGRATION=1 go test ./internal/runtime ./internal/server -run 'Test(Podman|NiwariPodman)Integration' -v
 ```
+
+DeepSeek Harness:
+
+```bash
+NIWARI_DSH_PODMAN_INTEGRATION=1 go test ./internal/runtime ./internal/server -run 'Test(DSH|NiwariDSH)PodmanIntegration' -v
+```
+
+dsh結合テストは起動・ヘルスチェック・起動トークン・共有マウントの読み取り専用・設定変更時の再作成・WebSocketアップグレード・ログアウト時の切断を確認します。
 
 ### Quint
 
@@ -219,35 +297,28 @@ npx @informalsystems/quint run spec/auth.qnt --max-samples=5000 --max-steps=15
 npx @informalsystems/quint run spec/instances.qnt --max-samples=5000 --max-steps=20
 ```
 
-JDK 21以上があればbounded model checkingも実行できます。
-
-```bash
-quint verify spec/auth.qnt --max-steps=8
-quint verify spec/instances.qnt --max-steps=10
-```
-
-Quintは抽象モデルの安全性を検証します。Go実装、Podman、HTTP、Tailscaleの設定まで自動的に証明するものではありません。
-
 ## セキュリティ上の前提
 
 - tailnet内限定で利用する
 - Tailscale ACLで公開範囲を制限する
 - ゲートウェイは外部へ直接ポート公開しない
 - Podman APIソケットをネットワークに公開しない
-- OpenCodeコンテナは`127.0.0.1`のランダムポートのみ公開する
+- バックエンドコンテナは`127.0.0.1`のランダムポートのみ公開する
 - ユーザーコンテナにホストのDocker/Podmanソケットを渡さない
-- ホストディレクトリをマウントしない
+- ホストディレクトリは設定した共有ディレクトリのみを読み取り専用でマウントする
 - rootless Podmanを使用する
 - `master.key` と `gateway.db` をバックアップする
 
 rootless Podmanはホストrootからは切り離されますが、コンテナ同士はホストカーネルを共有します。外部の敵対的なユーザーを扱う場合は、gVisor、Kata、マイクロVMなどへの移行を検討してください。
 
+dshはエージェントのコード実行・ネットワークアクセスが可能なオーナー権限のサービスです。Niwariの認証と読み取り専用ルートだけを境界として扱わないでください。ログアウト・ユーザー無効化・Niwariセッション期限では、確立済みのWebSocketも切断します。
+
 ## 制限事項
 
-- 初期対応はOpenCodeのみ
+- 対応サービスはOpenCodeとDeepSeek Harness
 - ユーザーごとの権限はMember／Adminの2種類
 - メール送信、SSO、SCIMは未対応
 - 単一ホストのSQLite／Podman構成
 - コンテナのディスク使用量はPodman Volumeに依存
-- 管理者は全ユーザーのOpenCodeを起動・停止・削除可能
-- 初期設定URLはクエリ文字列で表示されるため、履歴やログへの注意が必要
+- 管理者は全ユーザーの全サービスを起動・停止・削除可能
+- 初期設定URLとdsh起動URLはクエリ文字列で表示されるため、履歴やログへの注意が必要

@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 )
 
 type Status string
@@ -14,22 +16,68 @@ const (
 	StatusFailed  Status = "failed"
 )
 
+var serviceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+type ConfigFile struct {
+	Target  string // absolute path inside the container
+	Content string // rendered file body
+}
+
 type Spec struct {
 	InstanceID      string
 	UserID          string
 	ServiceID       string
+	ServiceName     string
 	ContainerName   string
 	VolumeName      string
 	NetworkName     string
 	Image           string
 	Port            int
 	BackendPassword string
+	ServicePath     string // mount path of the service ("/" or "/prefix/")
+	ServiceAuth     string // "basic" or "token"
+	HealthMethod    string
+	HealthPath      string
+	HealthAuth      bool
+	TokenPattern    string            // log pattern for the launch token (token services)
+	Command         []string          // container argv; empty = serve --hostname 0.0.0.0 --port N
+	Env             map[string]string // extra environment for the container
+	Workdir         string            // container working directory
+	ConfigFiles     []ConfigFile      // rendered files mounted read-only
+	Mounts          []Mount           // writable host bind mounts
 	LLMBaseURL      string
 	LLMAPIKey       string
 	LLMModel        string
+	LLMModels       []string
+	BaseURL         string
+	ConfigDir       string
+	SharedDir       string
 	Memory          string
 	CPUs            string
 	PIDs            int
+}
+
+// Auth kinds mirroring the config layer.
+const (
+	ServiceAuthBasic = "basic"
+	ServiceAuthToken = "token"
+)
+
+// Mount is a writable host directory bind-mounted into the container. With
+// the keep-id user namespace the host user's own files stay owned by that
+// user, so edits made inside the service land as regular user files on the
+// host — a git working tree can be shared this way.
+type Mount struct {
+	Host   string `json:"host"`
+	Target string `json:"target"`
+}
+
+// Auth returns the effective auth kind of the service (default: basic).
+func (s Spec) Auth() string {
+	if s.ServiceAuth == ServiceAuthToken {
+		return ServiceAuthToken
+	}
+	return ServiceAuthBasic
 }
 
 // Runtime returns a loopback host:port endpoint for a running container.
@@ -40,6 +88,8 @@ type Runtime interface {
 	Stop(context.Context, string) error
 	Inspect(context.Context, string) (Status, string, error)
 	Delete(context.Context, Spec) error
+	LaunchToken(context.Context, Spec) (string, error)
+	Matches(context.Context, Spec) (bool, error)
 }
 
 func NormalizeStatus(status string) Status {
@@ -55,18 +105,78 @@ func NormalizeStatus(status string) Status {
 	}
 }
 
-func ValidateSpec(spec Spec) error {
-	if spec.InstanceID == "" || spec.UserID == "" || spec.ServiceID == "" {
-		return fmt.Errorf("instance, user and service IDs are required")
+func ValidateDeleteSpec(spec Spec) error {
+	if spec.InstanceID == "" || spec.UserID == "" || spec.ServiceID == "" || spec.ServiceName == "" {
+		return fmt.Errorf("instance, user and service IDs and name are required")
 	}
 	if spec.ContainerName == "" || spec.VolumeName == "" || spec.NetworkName == "" {
 		return fmt.Errorf("container, volume and network names are required")
+	}
+	if !serviceNamePattern.MatchString(spec.ServiceName) {
+		return fmt.Errorf("invalid service name %q", spec.ServiceName)
+	}
+	return nil
+}
+
+func ValidateSpec(spec Spec) error {
+	if err := ValidateDeleteSpec(spec); err != nil {
+		return err
 	}
 	if spec.Image == "" || spec.Port <= 0 || spec.Port > 65535 {
 		return fmt.Errorf("invalid image or port")
 	}
 	if spec.BackendPassword == "" {
 		return fmt.Errorf("backend password is required")
+	}
+	if spec.ServiceAuth != "" && spec.ServiceAuth != "basic" && spec.ServiceAuth != "token" {
+		return fmt.Errorf("unsupported auth %q", spec.ServiceAuth)
+	}
+	if spec.HealthPath != "" && !strings.HasPrefix(spec.HealthPath, "/") {
+		return fmt.Errorf("health path must start with \"/\"")
+	}
+	if spec.TokenPattern != "" {
+		if _, err := regexp.Compile(spec.TokenPattern); err != nil {
+			return fmt.Errorf("token pattern: %w", err)
+		}
+	}
+	for _, arg := range spec.Command {
+		if strings.TrimSpace(arg) == "" {
+			return fmt.Errorf("command must not contain empty arguments")
+		}
+	}
+	for key, value := range spec.Env {
+		if strings.ContainsAny(key, "= \r\n") || strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("env %q is not a valid environment entry", key)
+		}
+	}
+	if spec.Workdir != "" && !strings.HasPrefix(spec.Workdir, "/") {
+		return fmt.Errorf("workdir must be an absolute container path")
+	}
+	for i, file := range spec.ConfigFiles {
+		if !strings.HasPrefix(file.Target, "/") || strings.TrimSpace(file.Content) == "" {
+			return fmt.Errorf("config file #%d needs an absolute target and rendered content", i+1)
+		}
+	}
+	// Token-auth services use the launch flow, which needs somewhere to
+	// write rendered config files and the public URL handed to the service.
+	if spec.Auth() == ServiceAuthToken && (spec.ConfigDir == "" || spec.BaseURL == "") {
+		return fmt.Errorf("token-auth service %q requires config directory and base URL", spec.ServiceName)
+	}
+	if spec.SharedDir != "" && !strings.HasPrefix(spec.SharedDir, "/") {
+		return fmt.Errorf("shared directory must be an absolute path")
+	}
+	seenTargets := make(map[string]bool, len(spec.Mounts))
+	for i, mount := range spec.Mounts {
+		if !strings.HasPrefix(mount.Host, "/") || !strings.HasPrefix(mount.Target, "/") {
+			return fmt.Errorf("mount #%d host and target must be absolute paths", i+1)
+		}
+		if mount.Target == "/data" || mount.Target == "/mnt/shared" {
+			return fmt.Errorf("mount #%d target %s is reserved", i+1, mount.Target)
+		}
+		if seenTargets[mount.Target] {
+			return fmt.Errorf("mount #%d target %s is declared twice", i+1, mount.Target)
+		}
+		seenTargets[mount.Target] = true
 	}
 	if spec.LLMBaseURL != "" && (spec.LLMAPIKey == "" || spec.LLMModel == "") {
 		return fmt.Errorf("LLM API key and model are required when LLM base URL is set")

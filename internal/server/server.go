@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -28,6 +29,14 @@ import (
 //go:embed templates/*.html static/*
 var assets embed.FS
 
+const sessionCookieName = "niwari_session"
+
+// serviceHeader selects the backend for root-fallback requests. It exists
+// for API/automation clients; browsers use the alias entries instead.
+const serviceHeader = "X-Niwari-Service"
+
+var legacySessionCookieNames = []string{"ocg_session"}
+
 type Server struct {
 	cfg     config.Config
 	store   *store.DB
@@ -38,11 +47,29 @@ type Server struct {
 	rateMu sync.Mutex
 	rate   map[string]*rateEntry
 	http   *http.Server
+
+	connectionsMu sync.Mutex
+	connections   map[string]map[*connectionTracker]struct{}
+}
+
+type connectionTracker struct {
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	server *Server
+	userID string
+	closed bool
 }
 
 type rateEntry struct {
 	Count int
 	Reset time.Time
+}
+
+type serviceLink struct {
+	Title       string
+	Description string
+	Path        string // entry URL: alias for root services, mount for path services
+	IsDefault   bool
 }
 
 type viewData struct {
@@ -56,6 +83,7 @@ type viewData struct {
 	Instances []store.InstanceView
 	Audit     []store.AuditLog
 	SetupURL  string
+	Services  []serviceLink
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -79,25 +107,62 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, store: db, manager: m, log: logger, tmpl: templates, rate: make(map[string]*rateEntry)}
+	s := &Server{cfg: cfg, store: db, manager: m, log: logger, tmpl: templates, rate: make(map[string]*rateEntry), connections: make(map[string]map[*connectionTracker]struct{})}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
-	mux.HandleFunc("GET /login", s.handleLoginPage)
-	mux.HandleFunc("POST /login", s.handleLogin)
-	mux.HandleFunc("POST /logout", s.handleLogout)
-	mux.HandleFunc("GET /setup", s.handleSetupPage)
-	mux.HandleFunc("POST /setup", s.handleSetup)
-	mux.HandleFunc("GET /admin", s.requireAdmin(s.handleAdmin))
-	mux.HandleFunc("GET /admin/", s.requireAdmin(s.handleAdmin))
-	mux.HandleFunc("POST /admin/users", s.requireAdmin(s.handleCreateUser))
-	mux.HandleFunc("POST /admin/users/{id}/setup", s.requireAdmin(s.handleUserSetup))
-	mux.HandleFunc("POST /admin/users/{id}/disable", s.requireAdmin(s.handleUserDisable))
-	mux.HandleFunc("POST /admin/users/{id}/enable", s.requireAdmin(s.handleUserEnable))
-	mux.HandleFunc("POST /admin/instances/{id}/start", s.requireAdmin(s.handleInstanceStart))
-	mux.HandleFunc("POST /admin/instances/{id}/stop", s.requireAdmin(s.handleInstanceStop))
-	mux.HandleFunc("POST /admin/instances/{id}/delete", s.requireAdmin(s.handleInstanceDelete))
-	mux.HandleFunc("/", s.requireUser(s.handleProxy))
+	mux.HandleFunc("GET /niwari/healthz", s.handleHealth)
+	mux.Handle("GET /niwari/static/", http.StripPrefix("/niwari/static/", http.FileServer(http.FS(static))))
+	mux.HandleFunc("GET /niwari", s.requireUser(s.handleGatewayIndex))
+	mux.HandleFunc("GET /niwari/{rest...}", s.requireUser(s.handleGatewayIndex))
+	mux.HandleFunc("GET /niwari/login", s.handleLoginPage)
+	mux.HandleFunc("POST /niwari/login", s.handleLogin)
+	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
+	mux.HandleFunc("GET /niwari/home", s.requireUser(s.handleHome))
+	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
+	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
+	mux.HandleFunc("GET /niwari/admin", s.requireAdmin(s.handleAdmin))
+	mux.HandleFunc("GET /niwari/admin/", s.requireAdmin(s.handleAdmin))
+	mux.HandleFunc("POST /niwari/admin/users", s.requireAdmin(s.handleCreateUser))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/setup", s.requireAdmin(s.handleUserSetup))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/disable", s.requireAdmin(s.handleUserDisable))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/enable", s.requireAdmin(s.handleUserEnable))
+	mux.HandleFunc("POST /niwari/admin/instances/{id}/start", s.requireAdmin(s.handleInstanceStart))
+	mux.HandleFunc("POST /niwari/admin/instances/{id}/stop", s.requireAdmin(s.handleInstanceStop))
+	mux.HandleFunc("POST /niwari/admin/instances/{id}/delete", s.requireAdmin(s.handleInstanceDelete))
+	// Legacy gateway paths keep working through redirects so existing
+	// bookmarks and already-handed-out setup links survive the move.
+	legacy := http.HandlerFunc(redirectLegacy)
+	mux.Handle("/login", legacy)
+	mux.Handle("/home", legacy)
+	mux.Handle("/setup", legacy)
+	mux.Handle("/admin", legacy)
+	mux.Handle("/admin/{rest...}", legacy)
+	mux.Handle("/static/{rest...}", legacy)
+	// Services from the configuration: root services share "/" and are
+	// resolved per session; path services get their own mount. Aliases of
+	// root services switch the user's default, aliases of path services
+	// redirect into the mount.
+	rootRegistered := false
+	for _, def := range s.cfg.Services {
+		def := def
+		if def.Path == "/" {
+			if !rootRegistered {
+				mux.HandleFunc("/", s.requireProxyUser(s.handleProxy))
+				rootRegistered = true
+			}
+			for _, alias := range def.Aliases {
+				mux.HandleFunc("GET "+alias, s.requireUser(s.handleRootSwitch(def)))
+				mux.HandleFunc("GET "+alias+"/{rest...}", s.requireUser(s.handleRootSwitch(def)))
+			}
+			continue
+		}
+		mux.HandleFunc("GET "+def.StripPrefix(), s.requireUser(s.handleServiceEntry(def.Path)))
+		mux.HandleFunc(def.Path, s.requireProxyUser(s.handleProxy))
+		for _, alias := range def.Aliases {
+			mux.HandleFunc("GET "+alias, s.requireUser(s.handleServiceAlias(def.Path)))
+			mux.HandleFunc("GET "+alias+"/{rest...}", s.requireUser(s.handleServiceAlias(def.Path)))
+		}
+	}
 	s.http = &http.Server{
 		Addr: cfg.ListenAddr, Handler: securityHeaders(mux),
 		ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second,
@@ -114,7 +179,124 @@ func (s *Server) ListenAndServe() error {
 	return err
 }
 
-func (s *Server) Shutdown(ctx context.Context) error { return s.http.Shutdown(ctx) }
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.closeUserConnections("*")
+	return s.http.Shutdown(ctx)
+}
+
+func (s *Server) trackConnections(userID string) *connectionTracker {
+	tracker := &connectionTracker{conns: make(map[net.Conn]struct{}), server: s, userID: userID}
+	s.connectionsMu.Lock()
+	if s.connections[userID] == nil {
+		s.connections[userID] = make(map[*connectionTracker]struct{})
+	}
+	s.connections[userID][tracker] = struct{}{}
+	s.connectionsMu.Unlock()
+	return tracker
+}
+
+func (t *connectionTracker) add(conn net.Conn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		_ = conn.Close()
+		return
+	}
+	t.conns[conn] = struct{}{}
+}
+
+func (t *connectionTracker) remove(conn net.Conn) {
+	t.mu.Lock()
+	delete(t.conns, conn)
+	empty := len(t.conns) == 0
+	t.mu.Unlock()
+	if empty {
+		t.close()
+	}
+}
+
+func (t *connectionTracker) setDeadline(deadline time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for conn := range t.conns {
+		_ = conn.SetDeadline(deadline)
+	}
+}
+
+func (t *connectionTracker) close() {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
+	t.closed = true
+	conns := make([]net.Conn, 0, len(t.conns))
+	for conn := range t.conns {
+		conns = append(conns, conn)
+	}
+	t.conns = make(map[net.Conn]struct{})
+	t.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+	t.server.connectionsMu.Lock()
+	delete(t.server.connections[t.userID], t)
+	if len(t.server.connections[t.userID]) == 0 {
+		delete(t.server.connections, t.userID)
+	}
+	t.server.connectionsMu.Unlock()
+}
+
+type trackedConn struct {
+	net.Conn
+	tracker *connectionTracker
+	once    sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	var err error
+	c.once.Do(func() {
+		err = c.Conn.Close()
+		c.tracker.remove(c)
+	})
+	return err
+}
+
+func (s *Server) closeUserConnections(userID string) {
+	s.connectionsMu.Lock()
+	trackers := make([]*connectionTracker, 0)
+	if userID == "*" {
+		for _, userTrackers := range s.connections {
+			for tracker := range userTrackers {
+				trackers = append(trackers, tracker)
+			}
+		}
+	} else {
+		for tracker := range s.connections[userID] {
+			trackers = append(trackers, tracker)
+		}
+	}
+	s.connectionsMu.Unlock()
+	for _, tracker := range trackers {
+		tracker.close()
+	}
+}
+
+func (s *Server) trackedTransport(userID string) (*http.Transport, *connectionTracker) {
+	transport := internalTransport()
+	tracker := s.trackConnections(userID)
+	baseDial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := baseDial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		tracked := &trackedConn{Conn: conn, tracker: tracker}
+		tracker.add(tracked)
+		return tracked, nil
+	}
+	return transport, tracker
+}
 
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +311,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func isGatewayPage(path string) bool {
-	return path == "/healthz" || path == "/login" || path == "/setup" || path == "/logout" || strings.HasPrefix(path, "/admin") || strings.HasPrefix(path, "/static/")
+	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/static/")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +333,14 @@ func csrfField(token string) template.HTML {
 }
 
 func (s *Server) currentSession(r *http.Request) (*store.Session, error) {
-	cookie, err := r.Cookie("ocg_session")
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		for _, name := range legacySessionCookieNames {
+			if cookie, err = r.Cookie(name); err == nil {
+				break
+			}
+		}
+	}
 	if err != nil {
 		return nil, store.ErrNotFound
 	}
@@ -167,25 +356,98 @@ func (s *Server) currentSession(r *http.Request) (*store.Session, error) {
 
 func (s *Server) setSession(w http.ResponseWriter, session store.Session, token string) {
 	http.SetCookie(w, &http.Cookie{
-		Name: "ocg_session", Value: token, Path: "/", HttpOnly: true, Secure: s.cfg.CookieSecure,
+		Name: sessionCookieName, Value: token, Path: "/", HttpOnly: true, Secure: s.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode, MaxAge: int(s.cfg.SessionTTL.Seconds()), Expires: time.Now().Add(s.cfg.SessionTTL),
 	})
+	for _, name := range legacySessionCookieNames {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, Expires: time.Unix(1, 0), HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode})
+	}
 }
 
 func (s *Server) clearSession(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: "ocg_session", Value: "", Path: "/", MaxAge: -1, Expires: time.Unix(1, 0), HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode})
+	for _, name := range append([]string{sessionCookieName}, legacySessionCookieNames...) {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, Expires: time.Unix(1, 0), HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode})
+	}
+}
+
+// clearServiceCookies invalidates the cookies of every token-auth service on
+// logout so a stale browser cannot keep using a stopped backend.
+func (s *Server) clearServiceCookies(w http.ResponseWriter, r *http.Request) {
+	for _, def := range s.cfg.Services {
+		if def.Auth != config.ServiceAuthToken {
+			continue
+		}
+		for _, cookie := range r.Cookies() {
+			if strings.HasPrefix(cookie.Name, def.AuthCookiePrefix()) {
+				http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: def.Path, MaxAge: -1, Expires: time.Unix(1, 0), HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteStrictMode})
+			}
+		}
+	}
 }
 
 func (s *Server) requireUser(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session, err := s.currentSession(r)
 		if err != nil {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			http.Redirect(w, r, "/niwari/login", http.StatusSeeOther)
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
 		next(w, r)
 	}
+}
+
+// requireProxyUser gates the reverse proxy to OpenCode and DSH. Browser
+// navigations without a session land on the login page, while API clients
+// (fetch/XHR/curl) get a JSON 401 instead of an HTML redirect.
+func (s *Server) requireProxyUser(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session, err := s.currentSession(r)
+		if err != nil {
+			if isNavigation(r) {
+				http.Redirect(w, r, "/niwari/login", http.StatusSeeOther)
+				return
+			}
+			writeUnauthorized(w)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+		next(w, r)
+	}
+}
+
+func writeUnauthorized(w http.ResponseWriter) {
+	writeJSONError(w, http.StatusUnauthorized, "authentication required")
+}
+
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+// isNavigation reports whether the request looks like a browser page load
+// rather than an API call. Modern browsers always send Sec-Fetch-Mode; for
+// clients without it the Accept header decides.
+func isNavigation(r *http.Request) bool {
+	if mode := strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")); mode != "" {
+		return strings.EqualFold(mode, "navigate")
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// redirectLegacy sends old gateway paths to their new home under /niwari.
+func redirectLegacy(w http.ResponseWriter, r *http.Request) {
+	target := "/niwari" + r.URL.Path
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	status := http.StatusTemporaryRedirect
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		status = http.StatusSeeOther
+	}
+	http.Redirect(w, r, target, status)
 }
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
@@ -196,7 +458,8 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost && !s.validCSRF(r, session.CSRFToken) {
-			s.log.Warn("csrf validation failed", "user", session.User.Username, "method", r.Method, "path", r.URL.Path, "has_csrf", r.FormValue("csrf") != "")
+			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", clientIP(r), "has_csrf", r.FormValue("csrf") != "")
+			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "")
 			s.render(w, http.StatusForbidden, "error.html", viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Error: "CSRFトークンが無効です"})
 			return
 		}
@@ -220,7 +483,7 @@ func (s *Server) validCSRF(r *http.Request, expected string) bool {
 
 func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.currentSession(r); err == nil {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
 		return
 	}
 	s.render(w, http.StatusOK, "login.html", viewData{})
@@ -267,7 +530,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.TouchLogin(r.Context(), user.ID)
 	_ = s.audit(r.Context(), user.ID, "login", user.Username, "")
 	s.setSession(w, session, token)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
 }
 
 func (s *Server) allowLogin(key string) bool {
@@ -307,11 +570,13 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid CSRF token", http.StatusForbidden)
 			return
 		}
+		s.closeUserConnections(session.UserID)
 		_ = s.store.DeleteSession(r.Context(), session.ID)
 		_ = s.audit(r.Context(), session.UserID, "logout", session.User.Username, "")
 	}
+	s.clearServiceCookies(w, r)
 	s.clearSession(w)
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/login", http.StatusSeeOther)
 }
 
 func (s *Server) handleSetupPage(w http.ResponseWriter, r *http.Request) {
@@ -350,7 +615,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit(r.Context(), userID, "password_setup", userID, "")
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/login", http.StatusSeeOther)
 }
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
@@ -429,7 +694,7 @@ func (s *Server) newSetupURL(ctx context.Context, user store.User) (string, erro
 	if err := s.store.CreateSetupToken(ctx, store.SetupToken{ID: id, UserID: user.ID, TokenHash: auth.HashToken(token), ExpiresAt: time.Now().Add(s.cfg.SetupTTL).Unix()}); err != nil {
 		return "", err
 	}
-	return strings.TrimRight(s.cfg.BaseURL, "/") + "/setup?token=" + url.QueryEscape(token), nil
+	return strings.TrimRight(s.cfg.BaseURL, "/") + "/niwari/setup?token=" + url.QueryEscape(token), nil
 }
 
 func (s *Server) handleUserDisable(w http.ResponseWriter, r *http.Request) {
@@ -443,9 +708,13 @@ func (s *Server) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		s.adminError(w, r, "ユーザーを無効化できませんでした")
 		return
 	}
+	s.closeUserConnections(userID)
 	instances, _ := s.store.ListInstancesByUser(r.Context(), userID)
 	for _, instance := range instances {
 		_ = s.manager.StopForced(r.Context(), instance.ID)
+	}
+	if err := s.manager.DisableLLMKey(r.Context(), userID); err != nil {
+		s.log.Warn("disable user LLM key failed", "user", userID, "error", err)
 	}
 	_ = s.audit(r.Context(), actor.UserID, "user_disable", userID, "")
 	s.renderAdmin(w, r, "ユーザーを無効化しました", "")
@@ -467,6 +736,9 @@ func (s *Server) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.SetUserStatus(r.Context(), userID, status); err != nil {
 		s.adminError(w, r, "ユーザーを有効化できませんでした")
 		return
+	}
+	if err := s.manager.EnableLLMKey(r.Context(), userID); err != nil {
+		s.log.Warn("enable user LLM key failed", "user", userID, "error", err)
 	}
 	actor := sessionFrom(r)
 	_ = s.audit(r.Context(), actor.UserID, "user_enable", userID, "")
@@ -524,39 +796,214 @@ func (s *Server) audit(ctx context.Context, userID, action, target, detail strin
 	return s.store.AddAudit(ctx, store.AuditLog{ID: id, UserID: userID, Action: action, Target: target, Detail: detail})
 }
 
+func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	data := viewData{User: &session.User, CSRF: csrfField(session.CSRFToken)}
+	current := session.User.DefaultRoot
+	if current == "" {
+		if def, ok := s.cfg.DefaultRoot(); ok {
+			current = def.Name
+		}
+	}
+	for _, def := range s.cfg.Services {
+		if !def.Enabled {
+			continue
+		}
+		if service, err := s.store.GetServiceByName(r.Context(), def.Name); err == nil && !service.Enabled {
+			continue
+		}
+		entry := def.Path
+		isDefault := false
+		if def.RootCapable {
+			if len(def.Aliases) == 0 {
+				continue
+			}
+			entry = def.Aliases[0]
+			isDefault = def.Name == current
+		}
+		data.Services = append(data.Services, serviceLink{Title: def.Title, Description: def.Description, Path: entry, IsDefault: isDefault})
+	}
+	s.render(w, http.StatusOK, "home.html", data)
+}
+
+func (s *Server) handleGatewayIndex(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
+}
+
+// handleServiceEntry redirects bare mount paths (/dsh) to their real form
+// (/dsh/), matching how browsers normalize directory URLs.
+func (s *Server) handleServiceEntry(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, path, http.StatusSeeOther)
+	}
+}
+
+// handleServiceAlias redirects alias paths (/mirror, /mirror/x) to the
+// service's real mount point (/mirror/, /mirror/x).
+func (s *Server) handleServiceAlias(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, path+r.PathValue("rest"), http.StatusSeeOther)
+	}
+}
+
+// handleRootSwitch makes a root service the user's default and drops the
+// browser at "/", which now routes there. Root-service aliases are the
+// entry points users click from the launcher.
+func (s *Server) handleRootSwitch(def config.ServiceDef) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session := sessionFrom(r)
+		if err := s.store.SetUserDefaultRoot(r.Context(), session.UserID, def.Name); err != nil {
+			s.log.Error("set default root failed", "user", session.UserID, "service", def.Name, "error", err)
+			s.render(w, http.StatusInternalServerError, "error.html", viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Error: "既定サービスを変更できませんでした"})
+			return
+		}
+		_ = s.audit(r.Context(), session.UserID, "root_switch", def.Name, "")
+		http.Redirect(w, r, "/"+r.PathValue("rest"), http.StatusSeeOther)
+	}
+}
+
+// resolveService maps a request to the service that should answer it.
+// Path mounts always win. At the root, an explicit X-Niwari-Service header
+// (API/automation) wins over the session user's default root, which falls
+// back to the global root_default service. matchedMount reports whether the
+// service was reached through its own path mount (and therefore expects its
+// prefix stripped before forwarding).
+func (s *Server) resolveService(r *http.Request, session *store.Session) (config.ServiceDef, string, bool, string) {
+	path := r.URL.Path
+	var best config.ServiceDef
+	bestLen := -1
+	trimmed := ""
+	for _, def := range s.cfg.Services {
+		if def.Path == "/" {
+			continue
+		}
+		if len(def.Path) > bestLen && strings.HasPrefix(path, def.Path) {
+			best, bestLen = def, len(def.Path)
+			trimmed = strings.TrimPrefix(path, def.StripPrefix())
+		}
+	}
+	if bestLen >= 0 {
+		return best, trimmed, true, ""
+	}
+	// Root fallback. The header selects any enabled basic-auth service and
+	// forwards the request path unchanged.
+	if name := strings.TrimSpace(r.Header.Get(serviceHeader)); name != "" {
+		def, ok := s.cfg.ServiceByName(name)
+		if !ok {
+			return config.ServiceDef{}, "", false, "unknown service " + name
+		}
+		if def.Auth != config.ServiceAuthBasic {
+			return config.ServiceDef{}, "", false, "service " + name + " does not support header routing"
+		}
+		if !def.Enabled {
+			return config.ServiceDef{}, "", false, "service " + name + " is disabled"
+		}
+		return def, path, false, ""
+	}
+	if session != nil && session.User.DefaultRoot != "" {
+		if def, ok := s.cfg.ServiceByName(session.User.DefaultRoot); ok && def.RootCapable && def.Enabled {
+			return def, path, false, ""
+		}
+	}
+	if def, ok := s.cfg.DefaultRoot(); ok {
+		return def, path, false, ""
+	}
+	return config.ServiceDef{}, "", false, ""
+}
+
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
-	trackActive := !isEventStream(r.URL.Path)
-	lease, err := s.manager.Acquire(r.Context(), session.UserID, "opencode", trackActive)
+	def, trimmed, matchedMount, reason := s.resolveService(r, session)
+	if reason != "" {
+		writeJSONError(w, http.StatusBadRequest, reason)
+		return
+	}
+	if def.Name == "" {
+		writeJSONError(w, http.StatusNotFound, "no service is mounted here")
+		return
+	}
+	trackActive := !isEventStream(trimmed)
+	lease, err := s.manager.Acquire(r.Context(), session.UserID, def.Name, trackActive)
 	if err != nil {
-		s.log.Warn("acquire instance failed", "user", session.UserID, "error", err)
-		s.render(w, http.StatusServiceUnavailable, "error.html", viewData{User: &session.User, Error: "OpenCodeを起動できませんでした。管理者にお問い合わせください。"})
+		s.log.Warn("acquire instance failed", "user", session.UserID, "service", def.Name, "error", err)
+		s.render(w, http.StatusServiceUnavailable, "error.html", viewData{User: &session.User, Error: def.Title + "を起動できませんでした。管理者にお問い合わせください。"})
 		return
 	}
 	defer lease.Release()
+	if def.Auth == config.ServiceAuthToken && r.Method == http.MethodGet && r.URL.Path == def.Path && r.URL.Query().Get("token") == "" && !hasLaunchCookie(r, def) {
+		token, tokenErr := lease.EnsureToken(r.Context())
+		if tokenErr != nil {
+			s.log.Warn("get launch token failed", "user", session.UserID, "instance", lease.Instance.ID, "error", tokenErr)
+			s.render(w, http.StatusServiceUnavailable, "error.html", viewData{User: &session.User, Error: def.Title + "を起動できませんでした。管理者にお問い合わせください。"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.Redirect(w, r, def.Path+"?token="+url.QueryEscape(token), http.StatusSeeOther)
+		return
+	}
 	target := &url.URL{Scheme: "http", Host: lease.Endpoint}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		originalDirector(req)
 		req.Host = r.Host
-		filterCookies(req.Header)
+		s.filterCookies(req.Header, def)
 		req.Header.Del("Authorization")
 		req.Header.Del("X-CSRF-Token")
-		req.SetBasicAuth("opencode", lease.Password)
+		req.Header.Del(serviceHeader)
+		if def.Auth == config.ServiceAuthBasic {
+			req.SetBasicAuth(def.Name, lease.Password)
+		}
 		req.Header.Set("X-Forwarded-Host", r.Host)
 		req.Header.Set("X-Forwarded-Proto", forwardedProto(r))
 	}
 	proxy.FlushInterval = -1
-	proxy.Transport = internalTransport()
+	transport, tracker := s.trackedTransport(session.UserID)
+	defer tracker.close()
+	proxy.Transport = transport
+	rootFallback := trimmed == r.URL.Path
+	secrets := s.responseSecrets(def, lease)
 	proxy.ModifyResponse = func(resp *http.Response) error {
-		filterSetCookie(resp.Header)
+		// The backend's own auth stays invisible to the outside.
+		resp.Header.Del("WWW-Authenticate")
+		// Root responses depend on the caller (header selection, per-user
+		// default root), so keep any cache honest about it.
+		if rootFallback {
+			resp.Header.Add("Vary", serviceHeader)
+			resp.Header.Add("Vary", "Cookie")
+		}
+		filterSetCookie(resp.Header, def, s.cfg.CookieSecure || forwardedProto(r) == "https")
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			tracker.setDeadline(time.Unix(session.ExpiresAt, 0))
+		}
+		if def.Auth == config.ServiceAuthToken && resp.StatusCode == http.StatusUnauthorized && r.Method == http.MethodGet && r.URL.Path == def.Path {
+			token, tokenErr := lease.RefreshToken(r.Context())
+			if tokenErr != nil {
+				return tokenErr
+			}
+			resp.Body.Close()
+			resp.Body = io.NopCloser(strings.NewReader(""))
+			resp.ContentLength = 0
+			resp.Header.Del("Content-Type")
+			resp.Header.Del("Content-Length")
+			resp.StatusCode = http.StatusSeeOther
+			resp.Status = "303 See Other"
+			resp.Header.Set("Location", def.Path+"?token="+url.QueryEscape(token))
+			resp.Header.Set("Cache-Control", "no-store")
+			resp.Header.Set("Referrer-Policy", "no-referrer")
+		}
+		scrubSecrets(resp, secrets)
 		return nil
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		s.log.Warn("proxy error", "user", session.UserID, "instance", lease.Instance.ID, "error", err)
+		s.log.Warn("proxy error", "user", session.UserID, "service", def.Name, "instance", lease.Instance.ID, "error", err)
 		s.manager.Invalidate(lease.Instance.ID)
-		http.Error(w, "OpenCode backend is unavailable", http.StatusBadGateway)
+		http.Error(w, def.Title+" backend is unavailable", http.StatusBadGateway)
+	}
+	if matchedMount {
+		http.StripPrefix(def.StripPrefix(), proxy).ServeHTTP(w, r)
+		return
 	}
 	proxy.ServeHTTP(w, r)
 }
@@ -567,7 +1014,11 @@ func internalTransport() *http.Transport {
 	return transport
 }
 
-func filterCookies(header http.Header) {
+// filterCookies decides which client cookies reach a service container. The
+// gateway session cookie never leaves, token-auth services only see their own
+// auth cookies, and basic-auth services never see another service's auth
+// cookies.
+func (s *Server) filterCookies(header http.Header, def config.ServiceDef) {
 	values := header.Values("Cookie")
 	if len(values) == 0 {
 		return
@@ -580,7 +1031,32 @@ func filterCookies(header http.Header) {
 				continue
 			}
 			name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
-			if name != "ocg_session" {
+			if name == sessionCookieName {
+				continue
+			}
+			if def.Auth == config.ServiceAuthToken {
+				if !strings.HasPrefix(name, def.AuthCookiePrefix()) {
+					continue
+				}
+			} else {
+				drop := false
+				for _, other := range s.cfg.Services {
+					if other.Auth == config.ServiceAuthToken && strings.HasPrefix(name, other.AuthCookiePrefix()) {
+						drop = true
+						break
+					}
+				}
+				if drop {
+					continue
+				}
+			}
+			for _, legacy := range legacySessionCookieNames {
+				if name == legacy {
+					name = ""
+					break
+				}
+			}
+			if name != "" {
 				kept = append(kept, part)
 			}
 		}
@@ -591,7 +1067,16 @@ func filterCookies(header http.Header) {
 	}
 }
 
-func filterSetCookie(header http.Header) {
+func hasLaunchCookie(r *http.Request, def config.ServiceDef) bool {
+	for _, cookie := range r.Cookies() {
+		if strings.HasPrefix(cookie.Name, def.AuthCookiePrefix()) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterSetCookie(header http.Header, def config.ServiceDef, secure bool) {
 	values := header.Values("Set-Cookie")
 	if len(values) == 0 {
 		return
@@ -599,9 +1084,40 @@ func filterSetCookie(header http.Header) {
 	kept := make([]string, 0, len(values))
 	for _, value := range values {
 		name := strings.TrimSpace(strings.SplitN(value, "=", 2)[0])
-		if name != "ocg_session" {
-			kept = append(kept, value)
+		if name == sessionCookieName || name == "ocg_session" {
+			continue
 		}
+		if def.Auth == config.ServiceAuthToken && strings.HasPrefix(name, def.AuthCookiePrefix()) {
+			parts := strings.Split(value, ";")
+			rewritten := make([]string, 0, len(parts)+1)
+			hasPath := false
+			hasSecure := false
+			for i, part := range parts {
+				trimmed := strings.TrimSpace(part)
+				lower := strings.ToLower(trimmed)
+				if i == 0 {
+					rewritten = append(rewritten, part)
+					continue
+				}
+				if strings.HasPrefix(lower, "path=") {
+					rewritten = append(rewritten, " Path="+def.Path)
+					hasPath = true
+				} else if strings.HasPrefix(lower, "secure=") || lower == "secure" {
+					hasSecure = true
+					rewritten = append(rewritten, part)
+				} else {
+					rewritten = append(rewritten, part)
+				}
+			}
+			if !hasPath {
+				rewritten = append(rewritten, " Path=/dsh/")
+			}
+			if secure && !hasSecure {
+				rewritten = append(rewritten, " Secure")
+			}
+			value = strings.Join(rewritten, ";")
+		}
+		kept = append(kept, value)
 	}
 	header.Del("Set-Cookie")
 	for _, value := range kept {

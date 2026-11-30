@@ -74,6 +74,14 @@ func (f *fakeRuntime) Delete(_ context.Context, spec runtime.Spec) error {
 	return nil
 }
 
+func (f *fakeRuntime) LaunchToken(context.Context, runtime.Spec) (string, error) {
+	return "test-launch-token", nil
+}
+
+func (f *fakeRuntime) Matches(context.Context, runtime.Spec) (bool, error) {
+	return true, nil
+}
+
 type testCleanup interface {
 	Fatalf(string, ...any)
 	Cleanup(func())
@@ -107,6 +115,13 @@ func newTestManager(t testCleanup) (*Manager, *store.DB, *fakeRuntime, string) {
 	cfg.Memory = "1g"
 	cfg.CPUs = "1"
 	cfg.PIDs = 128
+	// The built-in dsh default stays disabled without an LLM gateway; the
+	// dsh tests below seed the DB service as enabled, so mirror that.
+	for i := range cfg.Services {
+		if cfg.Services[i].Name == "dsh" {
+			cfg.Services[i].Enabled = true
+		}
+	}
 	m := New(db, rt, cipher, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	return m, db, rt, serviceID
 }
@@ -145,6 +160,45 @@ func TestAcquireCachesRunningEndpoint(t *testing.T) {
 	}
 	if len(instances) != 1 {
 		t.Fatalf("instance count = %d, want 1", len(instances))
+	}
+}
+
+func TestAcquireSeparateServiceInstances(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	dshID, _ := ids.New("svc")
+	if err := db.SeedService(context.Background(), store.Service{ID: dshID, Name: "dsh", Image: "example/dsh:1", Port: 3080, IdleTimeoutSecond: 60, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	opencode, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opencode.Release()
+	dsh, err := m.Acquire(ctx, userID, "dsh", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dsh.Release()
+	if opencode.Instance.ID == dsh.Instance.ID || opencode.Instance.ContainerName == dsh.Instance.ContainerName || opencode.Instance.VolumeName == dsh.Instance.VolumeName {
+		t.Fatalf("services shared an instance: opencode=%+v dsh=%+v", opencode.Instance, dsh.Instance)
+	}
+	token, err := dsh.EnsureToken(ctx)
+	if err != nil || token != "test-launch-token" {
+		t.Fatalf("dsh token = %q err=%v", token, err)
+	}
+	instances, err := db.ListInstancesByUser(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(instances) != 2 {
+		t.Fatalf("instance count = %d, want 2", len(instances))
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.ensureN != 2 {
+		t.Fatalf("Ensure called %d times, want 2", rt.ensureN)
 	}
 }
 

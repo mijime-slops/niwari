@@ -80,18 +80,84 @@ func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 	}
 }
 
+func TestBuildEnvDataForDSH(t *testing.T) {
+	spec := Spec{
+		ServiceName: "dsh", BackendPassword: "unused", Port: 3080,
+		ServicePath: "/dsh/", ServiceAuth: ServiceAuthToken,
+		BaseURL: "https://gateway.test:8443", LLMBaseURL: "http://100.64.0.1:8000/api/v1",
+		LLMAPIKey: "tk-test", LLMModel: "deepseek-v4.1-flash",
+		Env: map[string]string{"DSH_HOME": "/data", "TMPDIR": "/data/tmp", "NIWARI_LLM_API_KEY": "tk-test"},
+	}
+	data, err := buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"DSH_HOME=/data", "TMPDIR=/data/tmp", "NIWARI_LLM_API_KEY=tk-test", "NIWARI_PORT=3080",
+		"NIWARI_PUBLIC_URL=https://gateway.test:8443/dsh/", "NIWARI_TRUSTED_HOST=gateway.test:8443",
+	} {
+		if !strings.Contains(data, want) {
+			t.Fatalf("env missing %q: %s", want, data)
+		}
+	}
+	if strings.Contains(data, "OPENCODE_PASSWORD") {
+		t.Fatal("dsh received OpenCode credentials")
+	}
+	// A custom mount path flows into the public URL handed to the service.
+	spec.ServicePath = "/harness/"
+	data, err = buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(data, "NIWARI_PUBLIC_URL=https://gateway.test:8443/harness/") {
+		t.Fatalf("custom mount path missing: %s", data)
+	}
+}
+
+func TestDSHStartupURLPattern(t *testing.T) {
+	logs := "noise token=unrelated\n" +
+		"dsh web: https://gateway.test/dsh/?token=first_token\n" +
+		"dsh web: http://gateway.test/dsh/?token=second_token\n" +
+		"dsh web: https://gateway.test/dsh/?other=value\n"
+	matches := dshStartupURLPattern.FindAllSubmatch([]byte(logs), -1)
+	if len(matches) != 2 || string(matches[1][1]) != "second_token" {
+		t.Fatalf("matches = %v", matches)
+	}
+}
+
 func TestValidateSpec(t *testing.T) {
 	valid := Spec{
-		InstanceID: "ins_1", UserID: "usr_1", ServiceID: "svc_1",
+		InstanceID: "ins_1", UserID: "usr_1", ServiceID: "svc_1", ServiceName: "opencode",
 		ContainerName: "container", VolumeName: "volume", NetworkName: "network",
 		Image: "example/image:1", Port: 4096, BackendPassword: "secret",
 	}
 	if err := ValidateSpec(valid); err != nil {
 		t.Fatalf("valid spec: %v", err)
 	}
+	validMounts := valid
+	validMounts.Mounts = []Mount{{Host: "/home/user/src/niwari", Target: "/data/workspace/niwari"}}
+	if err := ValidateSpec(validMounts); err != nil {
+		t.Fatalf("valid mount spec: %v", err)
+	}
+	for name, mounts := range map[string][]Mount{
+		"relative host":   {{Host: "src/niwari", Target: "/x"}},
+		"relative target": {{Host: "/src", Target: "workspace/x"}},
+		"volume target":   {{Host: "/src", Target: "/data"}},
+		"shared target":   {{Host: "/src", Target: "/mnt/shared"}},
+		"duplicate": {
+			{Host: "/src", Target: "/x"},
+			{Host: "/src", Target: "/x"},
+		},
+	} {
+		spec := valid
+		spec.Mounts = mounts
+		if err := ValidateSpec(spec); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
 	rapid.Check(t, func(t *rapid.T) {
 		spec := valid
-		switch rapid.IntRange(0, 6).Draw(t, "invalid field") {
+		switch rapid.IntRange(0, 9).Draw(t, "invalid field") {
 		case 0:
 			spec.InstanceID = ""
 		case 1:
@@ -106,6 +172,12 @@ func TestValidateSpec(t *testing.T) {
 			spec.NetworkName = ""
 		case 6:
 			spec.BackendPassword = ""
+		case 7:
+			spec.ServiceName = ""
+		case 8:
+			spec.ServiceName = "Bad Name!"
+		case 9:
+			spec.ServiceAuth = "token"
 		}
 		if err := ValidateSpec(spec); err == nil {
 			t.Fatalf("invalid spec accepted: %+v", spec)

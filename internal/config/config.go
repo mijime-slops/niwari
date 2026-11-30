@@ -5,9 +5,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var tenantPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 type Config struct {
 	ListenAddr    string
@@ -16,38 +19,96 @@ type Config struct {
 	PodmanBin     string
 	BaseURL       string
 	OpenCodeImage string
+	DSHImage      string
+	SharedDir     string
 	LLMBaseURL    string
 	LLMAPIKey     string
 	LLMModel      string
-	IdleTimeout   time.Duration
-	SessionTTL    time.Duration
-	SetupTTL      time.Duration
-	CookieSecure  bool
-	Memory        string
-	CPUs          string
-	PIDs          int
+	LLMModels     []string
+
+	// Per-user Otari credentials. LLMKeyMode is "shared" (one key from
+	// LLMAPIKey for every container), "per-user" (one key per Niwari user,
+	// minted through the Otari management API) or "auto" (per-user when
+	// OtariMasterKey is set, shared otherwise).
+	LLMKeyMode         string
+	LLMKeyFallback     string  // "fail" (default) or "shared"
+	LLMUserBudgetUSD   float64 // spend ceiling per user, 0 disables the cap
+	LLMUserBudgetReset string  // calendar_day, calendar_week or calendar_month
+	OtariAdminURL      string  // management API base; defaults to LLMBaseURL
+	OtariMasterKey     string  // Otari master key; never handed to containers
+	OtariTenant        string  // prefixes remote user/budget ids
+
+	IdleTimeout  time.Duration
+	SessionTTL   time.Duration
+	SetupTTL     time.Duration
+	CookieSecure bool
+	Memory       string
+	CPUs         string
+	PIDs         int
+
+	ServicesFile string
+	Services     []ServiceDef
 }
 
 func Default() Config {
 	dataDir := DataDir()
-	return Config{
-		ListenAddr:    env("NIWARI_LISTEN_ADDR", "127.0.0.1:8080"),
-		DBPath:        env("NIWARI_DB", filepath.Join(dataDir, "gateway.db")),
-		MasterKeyPath: env("NIWARI_MASTER_KEY", filepath.Join(dataDir, "master.key")),
-		PodmanBin:     env("NIWARI_PODMAN", "podman"),
-		BaseURL:       env("NIWARI_BASE_URL", "http://127.0.0.1:8080"),
-		OpenCodeImage: env("NIWARI_OPENCODE_IMAGE", "ghcr.io/anomalyco/opencode:2.4.2"),
-		LLMBaseURL:    env("NIWARI_LLM_BASE_URL", ""),
-		LLMAPIKey:     env("NIWARI_LLM_API_KEY", ""),
-		LLMModel:      env("NIWARI_LLM_MODEL", "longcat-2.5"),
-		IdleTimeout:   durationEnv("NIWARI_IDLE_TIMEOUT", 30*time.Minute),
-		SessionTTL:    durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
-		SetupTTL:      durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
-		CookieSecure:  boolEnv("NIWARI_COOKIE_SECURE", true),
-		Memory:        env("NIWARI_MEMORY", "4g"),
-		CPUs:          env("NIWARI_CPUS", "2"),
-		PIDs:          intEnv("NIWARI_PIDS", 512),
+	cfg := Config{
+		ListenAddr:         env("NIWARI_LISTEN_ADDR", "127.0.0.1:8080"),
+		DBPath:             env("NIWARI_DB", filepath.Join(dataDir, "gateway.db")),
+		MasterKeyPath:      env("NIWARI_MASTER_KEY", filepath.Join(dataDir, "master.key")),
+		PodmanBin:          env("NIWARI_PODMAN", "podman"),
+		BaseURL:            env("NIWARI_BASE_URL", "http://127.0.0.1:8080"),
+		OpenCodeImage:      env("NIWARI_OPENCODE_IMAGE", "ghcr.io/anomalyco/opencode:2.4.2"),
+		DSHImage:           env("NIWARI_DSH_IMAGE", "localhost/dsh-web:local"),
+		SharedDir:          env("NIWARI_SHARED_DIR", ""),
+		LLMBaseURL:         env("NIWARI_LLM_BASE_URL", ""),
+		LLMAPIKey:          env("NIWARI_LLM_API_KEY", ""),
+		LLMModel:           env("NIWARI_LLM_MODEL", "deepseek-v4.1-flash"),
+		LLMModels:          splitEnv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash,glm-5.3-flash,glm-5.3"),
+		LLMKeyMode:         env("NIWARI_LLM_KEY_MODE", "auto"),
+		LLMKeyFallback:     env("NIWARI_LLM_KEY_FALLBACK", "fail"),
+		LLMUserBudgetUSD:   floatEnv("NIWARI_LLM_USER_BUDGET_USD", 5),
+		LLMUserBudgetReset: env("NIWARI_LLM_USER_BUDGET_RESET", "calendar_month"),
+		OtariAdminURL:      env("NIWARI_OTARI_ADMIN_URL", ""),
+		OtariMasterKey:     env("NIWARI_OTARI_MASTER_KEY", ""),
+		OtariTenant:        env("NIWARI_OTARI_TENANT", "niwari"),
+		IdleTimeout:        durationEnv("NIWARI_IDLE_TIMEOUT", 30*time.Minute),
+		SessionTTL:         durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
+		SetupTTL:           durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
+		CookieSecure:       boolEnv("NIWARI_COOKIE_SECURE", true),
+		Memory:             env("NIWARI_MEMORY", "4g"),
+		CPUs:               env("NIWARI_CPUS", "2"),
+		PIDs:               intEnv("NIWARI_PIDS", 512),
 	}
+	cfg.ServicesFile = env("NIWARI_SERVICES_FILE", filepath.Join(ConfigDir(), "services.toml"))
+	cfg.Services = DefaultServices(cfg)
+	cfg.LLMKeyMode = NormalizeKeyMode(cfg.LLMKeyMode, cfg.OtariMasterKey)
+	return cfg
+}
+
+// NormalizeKeyMode resolves "auto" into a concrete mode and lowercases the
+// value. An unknown value is returned unchanged so Validate can reject it.
+func NormalizeKeyMode(mode, masterKey string) string {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	switch mode {
+	case "auto":
+		if strings.TrimSpace(masterKey) != "" {
+			return "per-user"
+		}
+		return "shared"
+	default:
+		return mode
+	}
+}
+
+// EffectiveOtariAdminURL is the management API base the per-user
+// provisioner talks to. Otari serves inference and management under the same
+// /api/v1 base, so LLMBaseURL is the natural default.
+func (c Config) EffectiveOtariAdminURL() string {
+	if strings.TrimSpace(c.OtariAdminURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(c.OtariAdminURL), "/")
+	}
+	return strings.TrimRight(strings.TrimSpace(c.LLMBaseURL), "/")
 }
 
 func DataDir() string {
@@ -75,6 +136,11 @@ func (c Config) Validate() error {
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
 		return fmt.Errorf("base URL must not contain a query or fragment")
 	}
+	if c.SharedDir != "" {
+		if !filepath.IsAbs(c.SharedDir) || strings.ContainsAny(c.SharedDir, "\r\n") {
+			return fmt.Errorf("shared directory must be an absolute path without line breaks")
+		}
+	}
 	if c.LLMBaseURL != "" {
 		llmURL, err := url.Parse(c.LLMBaseURL)
 		if err != nil || llmURL.Host == "" || (llmURL.Scheme != "http" && llmURL.Scheme != "https") {
@@ -83,11 +149,62 @@ func (c Config) Validate() error {
 		if llmURL.RawQuery != "" || llmURL.Fragment != "" {
 			return fmt.Errorf("LLM base URL must not contain a query or fragment")
 		}
-		if strings.TrimSpace(c.LLMAPIKey) == "" || strings.ContainsAny(c.LLMAPIKey, "\r\n") {
-			return fmt.Errorf("LLM API key is required when LLM base URL is set")
+		if c.LLMKeyMode == "shared" && strings.TrimSpace(c.LLMAPIKey) == "" {
+			return fmt.Errorf("LLM API key is required when LLM base URL is set in shared mode")
 		}
 		if strings.TrimSpace(c.LLMModel) == "" || strings.ContainsAny(c.LLMModel, "\r\n") {
 			return fmt.Errorf("LLM model is required when LLM base URL is set")
+		}
+		if len(c.LLMModels) == 0 {
+			return fmt.Errorf("at least one LLM model is required when LLM base URL is set")
+		}
+		defaultIncluded := false
+		for _, model := range c.LLMModels {
+			if strings.TrimSpace(model) == "" || strings.ContainsAny(model, "\r\n") {
+				return fmt.Errorf("LLM model list contains an invalid model")
+			}
+			if model == c.LLMModel {
+				defaultIncluded = true
+			}
+		}
+		if !defaultIncluded {
+			return fmt.Errorf("default LLM model must be included in LLM model list")
+		}
+	}
+	switch c.LLMKeyMode {
+	case "shared", "per-user":
+	default:
+		return fmt.Errorf("LLM key mode must be \"shared\" or \"per-user\"")
+	}
+	switch c.LLMKeyFallback {
+	case "fail", "shared":
+	default:
+		return fmt.Errorf("LLM key fallback must be \"fail\" or \"shared\"")
+	}
+	if c.LLMUserBudgetUSD < 0 {
+		return fmt.Errorf("LLM user budget must not be negative")
+	}
+	switch c.LLMUserBudgetReset {
+	case "calendar_day", "calendar_week", "calendar_month":
+	default:
+		return fmt.Errorf("LLM user budget reset must be calendar_day, calendar_week or calendar_month")
+	}
+	if !tenantPattern.MatchString(c.OtariTenant) {
+		return fmt.Errorf("Otari tenant must match %s", tenantPattern.String())
+	}
+	if c.LLMKeyMode == "per-user" {
+		if c.LLMBaseURL == "" {
+			return fmt.Errorf("LLM base URL is required for per-user keys")
+		}
+		if strings.TrimSpace(c.OtariMasterKey) == "" || strings.ContainsAny(c.OtariMasterKey, "\r\n") {
+			return fmt.Errorf("Otari master key is required for per-user keys")
+		}
+		adminURL, err := url.Parse(c.EffectiveOtariAdminURL())
+		if err != nil || adminURL.Host == "" || (adminURL.Scheme != "http" && adminURL.Scheme != "https") {
+			return fmt.Errorf("Otari admin URL must be an absolute http or https URL")
+		}
+		if adminURL.RawQuery != "" || adminURL.Fragment != "" {
+			return fmt.Errorf("Otari admin URL must not contain a query or fragment")
 		}
 	}
 	if c.IdleTimeout < time.Minute {
@@ -105,7 +222,7 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Memory) == "" || strings.TrimSpace(c.CPUs) == "" {
 		return fmt.Errorf("memory and CPU limits are required")
 	}
-	return nil
+	return validateServices(c.Services)
 }
 
 func env(key, fallback string) string {
@@ -113,6 +230,24 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func splitEnv(key, fallback string) []string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		value = fallback
+	}
+	parts := strings.Split(value, ",")
+	models := make([]string, 0, len(parts))
+	seen := make(map[string]bool)
+	for _, part := range parts {
+		model := strings.TrimSpace(part)
+		if model != "" && !seen[model] {
+			models = append(models, model)
+			seen[model] = true
+		}
+	}
+	return models
 }
 
 func durationEnv(key string, fallback time.Duration) time.Duration {
@@ -152,4 +287,16 @@ func intEnv(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func floatEnv(key string, fallback float64) float64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	var f float64
+	if _, err := fmt.Sscan(v, &f); err != nil {
+		return fallback
+	}
+	return f
 }

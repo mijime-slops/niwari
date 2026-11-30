@@ -1,8 +1,14 @@
 {{define "title"}}Home - Niwari{{end}}
 {{define "content"}}
 <section class="card">
-  <h1>OpenCode</h1>
-  <p>あなたの専用OpenCode環境を開いています。初回起動には時間がかかる場合があります。</p>
-  <p><a class="button" href="/">OpenCodeを開く</a></p>
+  <h1>サービスを選択</h1>
+  <p>各サービスはあなた専用のコンテナとVolumeを使用します。初回起動には時間がかかる場合があります。</p>
+  <div class="grid">
+    {{range .Services}}<article class="card">
+      <h2>{{.Title}}{{if .IsDefault}} <span class="badge active">既定</span>{{end}}</h2>
+      {{if .Description}}<p>{{.Description}}</p>{{end}}
+      <p><a class="button" href="{{.Path}}">{{.Title}}を開く</a></p>
+    </article>{{else}}<p class="muted">利用できるサービスがありません。管理者に確認してください。</p>{{end}}
+  </div>
 </section>
 {{end}}

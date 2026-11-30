@@ -16,6 +16,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/config"
 	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/llmkey"
 	"github.com/mijime-slops/niwari/internal/manager"
 	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/server"
@@ -55,9 +56,15 @@ func serve(cfg config.Config) error {
 	fs.StringVar(&cfg.BaseURL, "base-url", cfg.BaseURL, "external base URL")
 	fs.StringVar(&cfg.PodmanBin, "podman", cfg.PodmanBin, "Podman binary")
 	fs.StringVar(&cfg.OpenCodeImage, "opencode-image", cfg.OpenCodeImage, "OpenCode image")
+	fs.StringVar(&cfg.DSHImage, "dsh-image", cfg.DSHImage, "DeepSeek Harness image")
+	fs.StringVar(&cfg.SharedDir, "shared-dir", cfg.SharedDir, "optional host directory mounted read-only at /mnt/shared")
 	fs.DurationVar(&cfg.IdleTimeout, "idle-timeout", cfg.IdleTimeout, "idle timeout")
 	fs.BoolVar(&cfg.CookieSecure, "cookie-secure", cfg.CookieSecure, "set Secure on session cookie")
+	fs.StringVar(&cfg.ServicesFile, "services", cfg.ServicesFile, "services config file (TOML)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
+		return err
+	}
+	if err := config.LoadServices(&cfg); err != nil {
 		return err
 	}
 	if err := cfg.Validate(); err != nil {
@@ -73,18 +80,29 @@ func serve(cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	serviceID, err := ids.New("svc")
-	if err != nil {
-		return err
-	}
-	if err := db.SeedService(context.Background(), store.Service{
-		ID: serviceID, Name: "opencode", Image: cfg.OpenCodeImage, Port: 4096,
-		IdleTimeoutSecond: int(cfg.IdleTimeout.Seconds()), Enabled: true,
-	}); err != nil {
-		return err
+	for _, svc := range cfg.Services {
+		serviceID, err := ids.New("svc")
+		if err != nil {
+			return err
+		}
+		if err := db.SeedService(context.Background(), store.Service{
+			ID: serviceID, Name: svc.Name, Image: svc.Image, Port: svc.Port,
+			IdleTimeoutSecond: int(svc.IdleTimeout.Seconds()), Enabled: svc.Enabled,
+		}); err != nil {
+			return err
+		}
 	}
 	rt := runtime.NewPodman(cfg.PodmanBin, "")
-	m := manager.New(db, rt, cipher, cfg, logger)
+	var keys llmkey.Provider = llmkey.Shared{Key: cfg.LLMAPIKey}
+	if cfg.LLMKeyMode == "per-user" {
+		provisioner := llmkey.NewOtari(cfg, db, cipher, logger)
+		if cfg.LLMKeyFallback == "shared" {
+			keys = llmkey.Fallback{Primary: provisioner, Fallback: llmkey.Shared{Key: cfg.LLMAPIKey}, Logger: logger}
+		} else {
+			keys = provisioner
+		}
+	}
+	m := manager.NewWithKeys(db, rt, cipher, cfg, keys, logger)
 	if err := m.Reconcile(context.Background()); err != nil {
 		logger.Warn("initial reconcile failed", "error", err)
 	}
@@ -168,7 +186,7 @@ func bootstrap(cfg config.Config) error {
 	if err := db.CreateSetupToken(context.Background(), store.SetupToken{ID: tokenID, UserID: user.ID, TokenHash: auth.HashToken(token), ExpiresAt: time.Now().Add(cfg.SetupTTL).Unix()}); err != nil {
 		return err
 	}
-	setupURL := strings.TrimRight(cfg.BaseURL, "/") + "/setup?token=" + url.QueryEscape(token)
+	setupURL := strings.TrimRight(cfg.BaseURL, "/") + "/niwari/setup?token=" + url.QueryEscape(token)
 	fmt.Println("Initial administrator created.")
 	fmt.Println("Open this one-time setup URL and choose a password:")
 	fmt.Println(setupURL)
@@ -176,7 +194,7 @@ func bootstrap(cfg config.Config) error {
 }
 
 func printHelp() {
-	fmt.Println(`Niwari - tailnet-only multi-user OpenCode gateway
+	fmt.Println(`Niwari - tailnet-only multi-user OpenCode and DeepSeek Harness gateway
 
 Commands:
   serve       Run the HTTP gateway (default)

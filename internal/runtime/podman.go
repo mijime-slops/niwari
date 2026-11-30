@@ -3,18 +3,28 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+const runtimeSpecVersion = "2"
+
+var dshStartupURLPattern = regexp.MustCompile(`(?m)^dsh web: https?://\S+\?token=([A-Za-z0-9_-]+)\r?$`)
 
 type Podman struct {
 	binary string
@@ -35,6 +45,18 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 	status, _, err := p.Inspect(ctx, spec.ContainerName)
 	if err != nil {
 		return "", err
+	}
+	if status != StatusMissing {
+		currentHash, hashErr := p.containerSpecHash(ctx, spec.ContainerName)
+		if hashErr != nil {
+			return "", hashErr
+		}
+		if currentHash != specHash(spec) {
+			if _, err := p.run(ctx, time.Minute, "rm", "--force", spec.ContainerName); err != nil {
+				return "", fmt.Errorf("recreate outdated container: %w", err)
+			}
+			status = StatusMissing
+		}
 	}
 	if status != StatusMissing {
 		if status == StatusRunning {
@@ -85,16 +107,21 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 		return "", fmt.Errorf("close environment file: %w", err)
 	}
 
+	workdir := spec.Workdir
+	if workdir == "" {
+		workdir = "/data/workspace"
+	}
 	args := []string{
 		"run", "-d",
 		"--name", spec.ContainerName,
 		"--label", "io.niwari.instance=" + spec.InstanceID,
 		"--label", "io.niwari.user=" + spec.UserID,
 		"--label", "io.niwari.service=" + spec.ServiceID,
+		"--label", "io.niwari.spec=" + specHash(spec),
 		"--network", spec.NetworkName,
 		"--publish", "127.0.0.1::" + strconv.Itoa(spec.Port),
 		"--volume", spec.VolumeName + ":/data:U",
-		"--workdir", "/data/workspace",
+		"--workdir", workdir,
 		"--env-file", envPath,
 		"--user", "1000:1000",
 		"--memory", spec.Memory,
@@ -104,9 +131,32 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 		"--security-opt", "no-new-privileges",
 		"--read-only",
 		"--tmpfs", "/tmp:rw,noexec,nosuid,size=1g",
-		spec.Image,
-		"serve", "--hostname", "0.0.0.0", "--port", strconv.Itoa(spec.Port),
 	}
+	if spec.SharedDir != "" {
+		args = append(args, "--volume", spec.SharedDir+":/mnt/shared:ro")
+	}
+	for _, mount := range spec.Mounts {
+		args = append(args, "--volume", mount.Host+":"+mount.Target)
+	}
+	for i, file := range spec.ConfigFiles {
+		hostPath := filepath.Join(spec.ConfigDir, fmt.Sprintf("config-%d", i))
+		if err := os.MkdirAll(spec.ConfigDir, 0o700); err != nil {
+			return "", fmt.Errorf("create config directory: %w", err)
+		}
+		if err := os.WriteFile(hostPath, []byte(file.Content), 0o600); err != nil {
+			return "", fmt.Errorf("write config file: %w", err)
+		}
+		args = append(args, "--volume", hostPath+":"+file.Target+":ro")
+	}
+	if spec.Auth() == ServiceAuthToken || spec.SharedDir != "" || len(spec.Mounts) > 0 {
+		args = append(args, "--userns=keep-id")
+	}
+	command := spec.Command
+	if len(command) == 0 {
+		command = []string{"serve", "--hostname", "0.0.0.0", "--port", strconv.Itoa(spec.Port)}
+	}
+	args = append(args, spec.Image)
+	args = append(args, command...)
 	if _, err := p.run(ctx, 2*time.Minute, args...); err != nil {
 		return "", fmt.Errorf("create container: %w", err)
 	}
@@ -197,6 +247,11 @@ func (p *Podman) Delete(ctx context.Context, spec Spec) error {
 			return fmt.Errorf("remove volume: %w", err)
 		}
 	}
+	if spec.Auth() == ServiceAuthToken && spec.ConfigDir != "" {
+		if err := os.RemoveAll(spec.ConfigDir); err != nil {
+			return fmt.Errorf("remove dsh config directory: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -229,28 +284,20 @@ func (p *Podman) waitReady(ctx context.Context, spec Spec) (string, error) {
 	for {
 		status, endpoint, err := p.Inspect(ctx, spec.ContainerName)
 		if err == nil && status == StatusRunning && endpoint != "" {
-			url := "http://" + endpoint + "/api/info"
-			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-			if reqErr == nil {
-				req.SetBasicAuth("opencode", spec.BackendPassword)
-				transport := http.DefaultTransport.(*http.Transport).Clone()
-				transport.Proxy = nil
-				client := &http.Client{Timeout: 3 * time.Second, Transport: transport}
-				resp, doErr := client.Do(req)
-				if doErr == nil {
-					resp.Body.Close()
-					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-						return endpoint, nil
-					}
-					lastErr = fmt.Errorf("health check returned %s", resp.Status)
-				} else {
-					lastErr = doErr
-				}
-			} else {
-				lastErr = reqErr
+			lastErr = CheckHealth(ctx, spec, endpoint)
+			if lastErr == nil {
+				return endpoint, nil
 			}
 		} else if err != nil {
 			lastErr = err
+		} else if status == StatusStopped || status == StatusFailed {
+			details, detailErr := p.run(ctx, 30*time.Second, "inspect", "--format", "exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}", spec.ContainerName)
+			if detailErr != nil {
+				lastErr = detailErr
+			} else {
+				lastErr = fmt.Errorf("container state is %s: %s", status, strings.TrimSpace(string(details)))
+			}
+			return "", lastErr
 		} else {
 			lastErr = fmt.Errorf("container state is %s", status)
 		}
@@ -271,9 +318,41 @@ func buildEnvData(spec Spec) (string, error) {
 		"XDG_DATA_HOME=/data/.local/share",
 		"XDG_STATE_HOME=/data/.local/state",
 		"XDG_CACHE_HOME=/data/.cache",
-		"OPENCODE_PASSWORD=" + spec.BackendPassword,
 	}
+	if spec.Auth() == ServiceAuthToken {
+		publicURL, err := url.Parse(spec.BaseURL)
+		if err != nil || publicURL.Host == "" {
+			return "", fmt.Errorf("invalid base URL for token-auth service")
+		}
+		servicePath := spec.ServicePath
+		if servicePath == "" {
+			servicePath = "/dsh/"
+		}
+		keys := make([]string, 0, len(spec.Env))
+		for key := range spec.Env {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			lines = append(lines, key+"="+spec.Env[key])
+		}
+		lines = append(lines,
+			"NIWARI_PORT="+strconv.Itoa(spec.Port),
+			"NIWARI_PUBLIC_URL="+strings.TrimRight(spec.BaseURL, "/")+servicePath,
+			"NIWARI_TRUSTED_HOST="+publicURL.Host,
+		)
+		return strings.Join(lines, "\n") + "\n", nil
+	}
+	lines = append(lines, "OPENCODE_PASSWORD="+spec.BackendPassword)
 	if spec.LLMBaseURL != "" {
+		models := spec.LLMModels
+		if len(models) == 0 {
+			models = []string{spec.LLMModel}
+		}
+		modelConfig := make(map[string]any, len(models))
+		for _, model := range models {
+			modelConfig[model] = map[string]any{"name": model}
+		}
 		inlineConfig, err := json.Marshal(map[string]any{
 			"$schema": "https://opencode.ai/config.json",
 			"model":   "openai/" + spec.LLMModel,
@@ -284,9 +363,7 @@ func buildEnvData(spec Spec) (string, error) {
 						"baseURL": strings.TrimRight(spec.LLMBaseURL, "/"),
 						"apiKey":  "{env:OTARI_API_KEY}",
 					},
-					"models": map[string]any{
-						spec.LLMModel: map[string]any{"name": spec.LLMModel},
-					},
+					"models": modelConfig,
 				},
 			},
 		})
@@ -296,6 +373,107 @@ func buildEnvData(spec Spec) (string, error) {
 		lines = append(lines, "OPENCODE_CONFIG_CONTENT="+string(inlineConfig), "OTARI_API_KEY="+spec.LLMAPIKey)
 	}
 	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func CheckHealth(ctx context.Context, spec Spec, endpoint string) error {
+	method := strings.ToUpper(strings.TrimSpace(spec.HealthMethod))
+	path := spec.HealthPath
+	if method == "" {
+		method = http.MethodGet
+	}
+	if path == "" {
+		path = "/api/info"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+endpoint+path, nil)
+	if err != nil {
+		return err
+	}
+	if spec.HealthAuth && spec.Auth() == ServiceAuthBasic {
+		req.SetBasicAuth(spec.ServiceName, spec.BackendPassword)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: transport}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("health check returned %s", resp.Status)
+	}
+	return nil
+}
+
+func specHash(spec Spec) string {
+	data, _ := json.Marshal(struct {
+		Version string `json:"version"`
+		Spec    Spec   `json:"spec"`
+	}{Version: runtimeSpecVersion, Spec: spec})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (p *Podman) containerSpecHash(ctx context.Context, name string) (string, error) {
+	out, err := p.run(ctx, 30*time.Second, "inspect", "--format", `{{index .Config.Labels "io.niwari.spec"}}`, name)
+	if err != nil {
+		return "", fmt.Errorf("inspect container spec: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (p *Podman) Matches(ctx context.Context, spec Spec) (bool, error) {
+	if err := ValidateSpec(spec); err != nil {
+		return false, err
+	}
+	status, _, err := p.Inspect(ctx, spec.ContainerName)
+	if err != nil {
+		return false, err
+	}
+	if status == StatusMissing {
+		return false, nil
+	}
+	currentHash, err := p.containerSpecHash(ctx, spec.ContainerName)
+	if err != nil {
+		return false, err
+	}
+	return currentHash == specHash(spec), nil
+}
+
+func (p *Podman) LaunchToken(ctx context.Context, spec Spec) (string, error) {
+	pattern := dshStartupURLPattern
+	if spec.TokenPattern != "" {
+		compiled, err := regexp.Compile(spec.TokenPattern)
+		if err != nil {
+			return "", fmt.Errorf("token pattern: %w", err)
+		}
+		pattern = compiled
+	}
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	var lastErr error
+	for {
+		out, err := p.run(ctx, 30*time.Second, "logs", "--tail", "500", spec.ContainerName)
+		if err != nil {
+			lastErr = err
+		} else if matches := pattern.FindAllSubmatch(out, -1); len(matches) > 0 {
+			last := matches[len(matches)-1]
+			if len(last) >= 2 && len(last[1]) > 0 {
+				return string(last[1]), nil
+			}
+			lastErr = fmt.Errorf("token pattern matched but captured no token")
+		} else {
+			lastErr = fmt.Errorf("launch token not printed yet")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-deadline.C:
+			return "", fmt.Errorf("read launch token: %v", lastErr)
+		case <-ticker.C:
+		}
+	}
 }
 
 func (p *Podman) run(ctx context.Context, timeout time.Duration, args ...string) ([]byte, error) {

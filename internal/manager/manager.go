@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/config"
 	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/llmkey"
 	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/store"
 )
@@ -21,42 +22,84 @@ type Manager struct {
 	runtime runtime.Runtime
 	cipher  *auth.Cipher
 	cfg     config.Config
+	keys    llmkey.Provider
 	log     *slog.Logger
 
 	lifecycle sync.Mutex
 	activeMu  sync.Mutex
 	active    map[string]int
 	endpoints map[string]string
+	tokens    map[string]string
 
 	touchMu   sync.Mutex
 	lastTouch map[string]time.Time
 }
 
 type Lease struct {
-	Instance store.Instance
-	Endpoint string
-	Password string
-	manager  *Manager
-	tracked  bool
-	once     sync.Once
+	Instance  store.Instance
+	Endpoint  string
+	Password  string
+	Token     string
+	LLMAPIKey string
+	manager   *Manager
+	tracked   bool
+	once      sync.Once
 }
 
 func New(db *store.DB, rt runtime.Runtime, cipher *auth.Cipher, cfg config.Config, logger *slog.Logger) *Manager {
-	return &Manager{
-		store: db, runtime: rt, cipher: cipher, cfg: cfg, log: logger,
-		active: make(map[string]int), endpoints: make(map[string]string), lastTouch: make(map[string]time.Time),
+	return NewWithKeys(db, rt, cipher, cfg, llmkey.Shared{Key: cfg.LLMAPIKey}, logger)
+}
+
+// NewWithKeys builds a manager that resolves each user's LLM credential
+// through the supplied provider.
+func NewWithKeys(db *store.DB, rt runtime.Runtime, cipher *auth.Cipher, cfg config.Config, keys llmkey.Provider, logger *slog.Logger) *Manager {
+	if keys == nil {
+		keys = llmkey.Shared{Key: cfg.LLMAPIKey}
 	}
+	return &Manager{
+		store: db, runtime: rt, cipher: cipher, cfg: cfg, keys: keys, log: logger,
+		active: make(map[string]int), endpoints: make(map[string]string), tokens: make(map[string]string), lastTouch: make(map[string]time.Time),
+	}
+}
+
+// DisableLLMKey switches the user's gateway credential off.
+func (m *Manager) DisableLLMKey(ctx context.Context, userID string) error {
+	return m.keys.DisableUser(ctx, userID)
+}
+
+// EnableLLMKey switches the user's gateway credential back on.
+func (m *Manager) EnableLLMKey(ctx context.Context, userID string) error {
+	return m.keys.EnableUser(ctx, userID)
+}
+
+// DeleteLLMKey revokes the user's gateway credential and removes its remote
+// budget and owner.
+func (m *Manager) DeleteLLMKey(ctx context.Context, userID string) error {
+	return m.keys.DeleteUser(ctx, userID)
+}
+
+func (m *Manager) serviceDef(name string) (config.ServiceDef, bool) {
+	for _, def := range m.cfg.Services {
+		if def.Name == name {
+			return def, true
+		}
+	}
+	return config.ServiceDef{}, false
 }
 
 func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, trackActive bool) (*Lease, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
 
+	def, ok := m.serviceDef(serviceName)
+	if !ok {
+		return nil, fmt.Errorf("service %q is not configured", serviceName)
+	}
 	service, err := m.store.GetServiceByName(ctx, serviceName)
 	if err != nil {
 		return nil, fmt.Errorf("get service: %w", err)
 	}
-	if !service.Enabled {
+	if !service.Enabled || !def.Enabled {
 		return nil, fmt.Errorf("service is disabled")
 	}
 	instance, err := m.store.GetInstanceByUserService(ctx, userID, service.ID)
@@ -70,20 +113,29 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 	if err != nil {
 		return nil, err
 	}
+	llmKey, err := m.llmKeyForUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve LLM key: %w", err)
+	}
 
 	endpoint := ""
 	if instance.State == string(runtime.StatusRunning) {
 		endpoint = m.endpoints[instance.ID]
 	}
 	if endpoint == "" {
-		spec := m.spec(instance, service, password)
+		spec, err := m.specWithKey(ctx, instance, service, password, llmKey)
+		if err != nil {
+			return nil, err
+		}
 		endpoint, err = m.runtime.Ensure(ctx, spec)
 		if err != nil {
 			delete(m.endpoints, instance.ID)
+			delete(m.tokens, instance.ID)
 			_ = m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusFailed))
 			return nil, fmt.Errorf("ensure instance: %w", err)
 		}
 		m.endpoints[instance.ID] = endpoint
+		delete(m.tokens, instance.ID)
 		if err := m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusRunning)); err != nil {
 			return nil, err
 		}
@@ -91,7 +143,7 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 	}
 	m.touchActivity(ctx, instance.ID, false)
 	instance.LastActivityAt = time.Now().Unix()
-	lease := &Lease{Instance: instance, Endpoint: endpoint, Password: password, manager: m, tracked: trackActive}
+	lease := &Lease{Instance: instance, Endpoint: endpoint, Password: password, Token: m.tokens[instance.ID], LLMAPIKey: llmKey, manager: m, tracked: trackActive}
 	if trackActive {
 		m.activeMu.Lock()
 		m.active[instance.ID]++
@@ -136,6 +188,53 @@ func (m *Manager) createInstance(ctx context.Context, userID string, service sto
 	return created, nil
 }
 
+func (l *Lease) EnsureToken(ctx context.Context) (string, error) {
+	if l == nil {
+		return "", fmt.Errorf("lease is nil")
+	}
+	if l.Token != "" {
+		return l.Token, nil
+	}
+	l.manager.lifecycle.Lock()
+	l.Token = l.manager.tokens[l.Instance.ID]
+	l.manager.lifecycle.Unlock()
+	if l.Token != "" {
+		return l.Token, nil
+	}
+	spec, err := l.manager.specForInstance(ctx, l.Instance)
+	if err != nil {
+		return "", err
+	}
+	token, err := l.manager.runtime.LaunchToken(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	l.manager.lifecycle.Lock()
+	l.manager.tokens[l.Instance.ID] = token
+	l.manager.lifecycle.Unlock()
+	l.Token = token
+	return token, nil
+}
+
+func (l *Lease) RefreshToken(ctx context.Context) (string, error) {
+	if l == nil {
+		return "", fmt.Errorf("lease is nil")
+	}
+	spec, err := l.manager.specForInstance(ctx, l.Instance)
+	if err != nil {
+		return "", err
+	}
+	token, err := l.manager.runtime.LaunchToken(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	l.manager.lifecycle.Lock()
+	l.manager.tokens[l.Instance.ID] = token
+	l.manager.lifecycle.Unlock()
+	l.Token = token
+	return token, nil
+}
+
 func (l *Lease) Release() {
 	if l == nil {
 		return
@@ -172,6 +271,7 @@ func (m *Manager) touchActivity(ctx context.Context, instanceID string, force bo
 func (m *Manager) Invalidate(instanceID string) {
 	m.lifecycle.Lock()
 	delete(m.endpoints, instanceID)
+	delete(m.tokens, instanceID)
 	m.lifecycle.Unlock()
 }
 
@@ -190,13 +290,19 @@ func (m *Manager) Start(ctx context.Context, instanceID string) error {
 	if err != nil {
 		return err
 	}
-	endpoint, err := m.runtime.Ensure(ctx, m.spec(instance, service, password))
+	spec, err := m.spec(ctx, instance, service, password)
+	if err != nil {
+		return err
+	}
+	endpoint, err := m.runtime.Ensure(ctx, spec)
 	if err != nil {
 		delete(m.endpoints, instance.ID)
+		delete(m.tokens, instance.ID)
 		_ = m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusFailed))
 		return err
 	}
 	m.endpoints[instance.ID] = endpoint
+	delete(m.tokens, instance.ID)
 	m.touchActivity(ctx, instance.ID, true)
 	return m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusRunning))
 }
@@ -218,6 +324,7 @@ func (m *Manager) Stop(ctx context.Context, instanceID string) error {
 		return err
 	}
 	delete(m.endpoints, instance.ID)
+	delete(m.tokens, instance.ID)
 	return m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusStopped))
 }
 
@@ -232,6 +339,7 @@ func (m *Manager) StopForced(ctx context.Context, instanceID string) error {
 		return err
 	}
 	delete(m.endpoints, instance.ID)
+	delete(m.tokens, instance.ID)
 	return m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusStopped))
 }
 
@@ -256,22 +364,90 @@ func (m *Manager) Delete(ctx context.Context, instanceID string) error {
 	if err != nil {
 		return err
 	}
-	if err := m.runtime.Delete(ctx, m.spec(instance, service, password)); err != nil {
+	spec, err := m.spec(ctx, instance, service, password)
+	if err != nil {
+		return err
+	}
+	if err := m.runtime.Delete(ctx, spec); err != nil {
 		return err
 	}
 	delete(m.endpoints, instance.ID)
+	delete(m.tokens, instance.ID)
 	delete(m.lastTouch, instance.ID)
 	return m.store.DeleteInstance(ctx, instance.ID)
 }
 
-func (m *Manager) spec(instance store.Instance, service store.Service, password string) runtime.Spec {
+func (m *Manager) llmKeyForUser(ctx context.Context, userID string) (string, error) {
+	if m.cfg.LLMBaseURL == "" {
+		return "", nil
+	}
+	return m.keys.KeyForUser(ctx, userID)
+}
+
+func (m *Manager) spec(ctx context.Context, instance store.Instance, service store.Service, password string) (runtime.Spec, error) {
+	llmKey, err := m.llmKeyForUser(ctx, instance.UserID)
+	if err != nil {
+		return runtime.Spec{}, fmt.Errorf("resolve LLM key for user %s: %w", instance.UserID, err)
+	}
+	return m.specWithKey(ctx, instance, service, password, llmKey)
+}
+
+func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, service store.Service, password, llmKey string) (runtime.Spec, error) {
+	def, ok := m.serviceDef(service.Name)
+	if !ok {
+		return runtime.Spec{}, fmt.Errorf("service %q is not configured", service.Name)
+	}
+	configFiles := make([]runtime.ConfigFile, 0, len(def.ConfigFiles))
+	data := config.ConfigFileData{
+		InstanceID: instance.ID,
+		LLMBaseURL: m.cfg.LLMBaseURL,
+		LLMAPIKey:  llmKey,
+		LLMModel:   m.cfg.LLMModel,
+		LLMModels:  m.cfg.LLMModels,
+	}
+	for _, file := range def.ConfigFiles {
+		content, err := file.Render(data)
+		if err != nil {
+			return runtime.Spec{}, fmt.Errorf("service %s: %w", service.Name, err)
+		}
+		configFiles = append(configFiles, runtime.ConfigFile{Target: file.Target, Content: content})
+	}
+	mounts := make([]runtime.Mount, 0, len(def.Mounts))
+	for _, mount := range def.Mounts {
+		mounts = append(mounts, runtime.Mount{Host: mount.Host, Target: mount.Target})
+	}
+	env := make(map[string]string, len(def.Env)+1)
+	for key, value := range def.Env {
+		env[key] = value
+	}
+	if llmKey != "" {
+		env["NIWARI_LLM_API_KEY"] = llmKey
+	}
 	return runtime.Spec{
-		InstanceID: instance.ID, UserID: instance.UserID, ServiceID: instance.ServiceID,
+		InstanceID: instance.ID, UserID: instance.UserID, ServiceID: instance.ServiceID, ServiceName: service.Name,
 		ContainerName: instance.ContainerName, VolumeName: instance.VolumeName, NetworkName: instance.NetworkName,
 		Image: service.Image, Port: service.Port, BackendPassword: password,
-		LLMBaseURL: m.cfg.LLMBaseURL, LLMAPIKey: m.cfg.LLMAPIKey, LLMModel: m.cfg.LLMModel,
+		ServicePath: def.Path, ServiceAuth: def.Auth,
+		HealthMethod: def.HealthMethod, HealthPath: def.HealthPath, HealthAuth: def.HealthAuth,
+		TokenPattern: def.TokenPattern, Command: def.Command, Env: env, Workdir: def.Workdir,
+		ConfigFiles: configFiles, Mounts: mounts,
+		LLMBaseURL: m.cfg.LLMBaseURL, LLMAPIKey: llmKey, LLMModel: m.cfg.LLMModel, LLMModels: m.cfg.LLMModels,
+		BaseURL: m.cfg.BaseURL, ConfigDir: filepath.Join(filepath.Dir(m.cfg.DBPath), "instances", instance.ID), SharedDir: m.cfg.SharedDir,
 		Memory: m.cfg.Memory, CPUs: m.cfg.CPUs, PIDs: m.cfg.PIDs,
+	}, nil
+}
+
+// specForInstance rebuilds the runtime spec for an existing instance.
+func (m *Manager) specForInstance(ctx context.Context, instance store.Instance) (runtime.Spec, error) {
+	password, err := m.cipher.Decrypt(instance.BackendPasswordEnc)
+	if err != nil {
+		return runtime.Spec{}, err
 	}
+	service, err := m.store.GetService(ctx, instance.ServiceID)
+	if err != nil {
+		return runtime.Spec{}, err
+	}
+	return m.spec(ctx, instance, service, password)
 }
 
 func (m *Manager) Reconcile(ctx context.Context) error {
@@ -288,10 +464,28 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			continue
 		}
 		if status == runtime.StatusRunning {
-			m.endpoints[instance.ID] = endpoint
+			password, decryptErr := m.cipher.Decrypt(instance.BackendPasswordEnc)
+			service, serviceErr := m.store.GetService(ctx, instance.ServiceID)
+			if decryptErr != nil || serviceErr != nil {
+				delete(m.endpoints, instance.ID)
+			} else if spec, specErr := m.spec(ctx, instance, service, password); specErr != nil {
+				m.log.Warn("reconcile spec check failed", "instance", instance.ID, "error", specErr)
+				delete(m.endpoints, instance.ID)
+			} else {
+				matches, matchErr := m.runtime.Matches(ctx, spec)
+				if matchErr != nil {
+					m.log.Warn("reconcile spec check failed", "instance", instance.ID, "error", matchErr)
+					delete(m.endpoints, instance.ID)
+				} else if matches {
+					m.endpoints[instance.ID] = endpoint
+				} else {
+					delete(m.endpoints, instance.ID)
+				}
+			}
 		} else {
 			delete(m.endpoints, instance.ID)
 		}
+		delete(m.tokens, instance.ID)
 		if err := m.store.UpdateInstanceState(ctx, instance.ID, string(status)); err != nil {
 			m.log.Warn("reconcile state update failed", "instance", instance.ID, "error", err)
 		}
@@ -350,6 +544,10 @@ func (m *Manager) Health(ctx context.Context, instanceID string) error {
 	if err != nil {
 		return err
 	}
+	service, err := m.store.GetService(ctx, instance.ServiceID)
+	if err != nil {
+		return err
+	}
 	status, endpoint, err := m.runtime.Inspect(ctx, instance.ContainerName)
 	if err != nil {
 		return err
@@ -357,21 +555,9 @@ func (m *Manager) Health(ctx context.Context, instanceID string) error {
 	if status != runtime.StatusRunning {
 		return fmt.Errorf("instance is %s", status)
 	}
-	target := "http://" + endpoint + "/api/info"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	spec, err := m.spec(ctx, instance, service, password)
 	if err != nil {
 		return err
 	}
-	req.SetBasicAuth("opencode", password)
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: transport}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("health check returned %s", resp.Status)
-	}
-	return nil
+	return runtime.CheckHealth(ctx, spec, endpoint)
 }
