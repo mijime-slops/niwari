@@ -3,6 +3,7 @@ module github.com/mijime-slops/niwari
 go 1.26.0
 
 require (
+	github.com/pelletier/go-toml/v2 v2.4.3
 	golang.org/x/crypto v0.48.0
 	modernc.org/sqlite v1.63.0
 	pgregory.net/rapid v1.3.0
