@@ -18,7 +18,7 @@ type Provider interface {
 }
 
 // Shared returns the same gateway key for every user. It is the historical
-// behaviour and remains the implementation for LLMKeyMode=shared.
+// behavior and remains the implementation for LLMKeyMode=shared.
 type Shared struct {
 	Key string
 }

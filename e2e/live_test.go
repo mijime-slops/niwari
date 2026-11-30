@@ -16,6 +16,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -386,7 +387,7 @@ func TestLiveDSHWebSocketLogout(t *testing.T) {
 	}
 
 	conn, reader := dialWebSocket(t, e, client, "/dsh/api/remote.mux")
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	logout(t, client, e)
 
@@ -398,7 +399,8 @@ func TestLiveDSHWebSocketLogout(t *testing.T) {
 		if err == nil {
 			continue
 		}
-		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
 			t.Fatal("dsh WebSocket stayed open after logout")
 		}
 		return
@@ -456,13 +458,13 @@ func dialWebSocket(t *testing.T, e *liveEnv, client *http.Client, path string) (
 		target.RequestURI(), target.Host, origin, strings.Join(parts, "; "),
 	)
 	if _, err := io.WriteString(conn, request); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		t.Fatalf("write upgrade request: %v", err)
 	}
 	reader := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		t.Fatalf("read upgrade response: %v", err)
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {

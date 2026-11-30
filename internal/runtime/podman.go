@@ -305,7 +305,7 @@ func (p *Podman) waitReady(ctx context.Context, spec Spec) (string, error) {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-deadline.C:
-			return "", fmt.Errorf("container did not become ready: %v", lastErr)
+			return "", fmt.Errorf("container did not become ready: %w", lastErr)
 		case <-ticker.C:
 		}
 	}
@@ -470,7 +470,7 @@ func (p *Podman) LaunchToken(ctx context.Context, spec Spec) (string, error) {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-deadline.C:
-			return "", fmt.Errorf("read launch token: %v", lastErr)
+			return "", fmt.Errorf("read launch token: %w", lastErr)
 		case <-ticker.C:
 		}
 	}

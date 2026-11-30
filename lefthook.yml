@@ -1,0 +1,18 @@
+# Git hooks for this repository. Install them once with `make hooks`.
+# See https://lefthook.dev/configuration/ for the full reference.
+min_version: 2.0.0
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: lint
+      glob: "*.go"
+      run: make lint
+    - name: mod-tidy
+      glob: "{go.mod,go.sum}"
+      run: make tidy-check
+
+pre-push:
+  jobs:
+    - name: test
+      run: make test

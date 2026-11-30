@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"pgregory.net/rapid"
+
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/config"
 	"github.com/mijime-slops/niwari/internal/ids"
 	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/store"
-	"pgregory.net/rapid"
 )
 
 type fakeRuntime struct {
@@ -357,7 +358,6 @@ func TestLifecycleProperty(t *testing.T) {
 		for _, lease := range leases {
 			lease.Release()
 		}
-		leases = nil
 		instances, err := db.ListInstancesByUser(ctx, userID)
 		if err != nil {
 			t.Fatal(err)

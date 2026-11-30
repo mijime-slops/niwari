@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -152,7 +153,8 @@ func TestNiwariDSHPodmanIntegration(t *testing.T) {
 		if readErr == nil {
 			continue
 		}
-		if netErr, ok := readErr.(net.Error); ok && netErr.Timeout() {
+		var netErr net.Error
+		if errors.As(readErr, &netErr) && netErr.Timeout() {
 			t.Fatal("dsh websocket remained open after logout")
 		}
 		break

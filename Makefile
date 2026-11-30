@@ -1,7 +1,9 @@
 GO ?= go
+GOLANGCI_LINT ?= golangci-lint
+LEFTHOOK ?= lefthook
 QUINT ?= npx --yes @informalsystems/quint
 
-.PHONY: build test test-race vet e2e spec-check spec-test spec-run spec-verify clean
+.PHONY: build test test-race vet lint fmt tidy tidy-check check hooks e2e spec-check spec-test spec-run spec-verify clean
 
 build:
 	$(GO) build -o bin/niwari ./cmd/niwari
@@ -14,6 +16,24 @@ test-race:
 
 vet:
 	$(GO) vet ./...
+
+lint:
+	$(GOLANGCI_LINT) run ./...
+
+fmt:
+	$(GOLANGCI_LINT) fmt ./...
+
+tidy:
+	$(GO) mod tidy
+
+tidy-check:
+	$(GO) mod tidy -diff
+
+check: lint test
+
+# Install the lefthook Git hooks configured in lefthook.yml.
+hooks:
+	$(LEFTHOOK) install
 
 # Live end-to-end checks against a deployed gateway. Skipped unless
 # NIWARI_E2E_BASE_URL is set; see README.md for the other variables.

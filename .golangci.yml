@@ -1,0 +1,68 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  # The standard set: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - misspell
+    - nilerr
+    - unconvert
+    - usestdlibvars
+    - wastedassign
+  settings:
+    errcheck:
+      # Cleanup calls whose error cannot be acted on. Everything else is
+      # still reported, so a checked error is never silently dropped.
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (*net/http.Response).Body.Close
+        - (*database/sql.DB).Close
+        - (*database/sql.Rows).Close
+        - (*database/sql.Tx).Rollback
+        - (*github.com/mijime-slops/niwari/internal/store.DB).Close
+        - (net.Conn).Close
+        - os.Remove
+    misspell:
+      # "signins" is a test counter name, not the word "signings".
+      ignore-rules:
+        - signins
+    staticcheck:
+      checks:
+        - all
+        # Product names such as "Otari" are intentionally capitalized.
+        - -ST1005
+        # Packages are documented in README and the main package; per-package
+        # comments add noise for this small internal-only module.
+        - -ST1000
+  exclusions:
+    generated: lax
+    rules:
+      # Response writers in httptest handlers cannot fail in a useful way.
+      - path: _test\.go
+        linters: [errcheck]
+        text: "fmt\\.Fprintf"
+      # The test helpers close bodies before returning.
+      - path: _test\.go
+        linters: [bodyclose]
+      # ReverseProxy.Director still works and is used on purpose; moving to
+      # Rewrite is a separate change with real semantics to preserve.
+      - linters: [staticcheck]
+        text: "SA1019: .*Director"
+      - linters: [staticcheck]
+        text: "QF1002:"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/mijime-slops/niwari
