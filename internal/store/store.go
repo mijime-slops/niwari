@@ -20,6 +20,9 @@ var (
 	ErrSessionExpired = errors.New("session expired")
 )
 
+// auditRetentionSeconds bounds audit-log growth by expiring old rows.
+const auditRetentionSeconds = 180 * 24 * 60 * 60
+
 type DB struct {
 	conn *sql.DB
 }
@@ -486,7 +489,10 @@ func (db *DB) Cleanup(ctx context.Context) error {
 	if _, err := db.conn.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at<=?`, nowTS); err != nil {
 		return err
 	}
-	_, err := db.conn.ExecContext(ctx, `DELETE FROM setup_tokens WHERE expires_at<=? OR used_at>0`, nowTS)
+	if _, err := db.conn.ExecContext(ctx, `DELETE FROM setup_tokens WHERE expires_at<=? OR used_at>0`, nowTS); err != nil {
+		return err
+	}
+	_, err := db.conn.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at<?`, nowTS-auditRetentionSeconds)
 	return err
 }
 
