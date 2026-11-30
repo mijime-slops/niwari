@@ -1,0 +1,726 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var (
+	ErrNotFound       = errors.New("not found")
+	ErrConflict       = errors.New("conflict")
+	ErrInvalidToken   = errors.New("invalid or expired token")
+	ErrSessionExpired = errors.New("session expired")
+)
+
+type DB struct {
+	conn *sql.DB
+}
+
+type User struct {
+	ID                 string
+	Username           string
+	PasswordHash       string
+	Role               string
+	Status             string
+	MustChangePassword bool
+	CreatedAt          int64
+	LastLoginAt        int64
+}
+
+type Service struct {
+	ID                string
+	Name              string
+	Image             string
+	Port              int
+	IdleTimeoutSecond int
+	Enabled           bool
+	CreatedAt         int64
+}
+
+type Instance struct {
+	ID                 string
+	UserID             string
+	ServiceID          string
+	ContainerName      string
+	VolumeName         string
+	NetworkName        string
+	BackendPasswordEnc string
+	State              string
+	LastActivityAt     int64
+	CreatedAt          int64
+	UpdatedAt          int64
+}
+
+type Session struct {
+	ID         string
+	UserID     string
+	TokenHash  string
+	CSRFToken  string
+	CreatedAt  int64
+	ExpiresAt  int64
+	LastSeenAt int64
+	User       User
+}
+
+type SetupToken struct {
+	ID        string
+	UserID    string
+	TokenHash string
+	ExpiresAt int64
+	UsedAt    int64
+	Username  string
+}
+
+type AuditLog struct {
+	ID        string
+	UserID    string
+	Action    string
+	Target    string
+	Detail    string
+	CreatedAt int64
+}
+
+func Open(path string) (*DB, error) {
+	if path == "" {
+		return nil, fmt.Errorf("database path is empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create data directory: %w", err)
+	}
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	conn.SetMaxOpenConns(1)
+	conn.SetMaxIdleConns(1)
+	for _, pragma := range []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA foreign_keys=ON",
+		"PRAGMA busy_timeout=5000",
+	} {
+		if _, err := conn.Exec(pragma); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("apply %s: %w", pragma, err)
+		}
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("secure database permissions: %w", err)
+	}
+	db := &DB{conn: conn}
+	if err := db.migrate(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func (db *DB) Close() error { return db.conn.Close() }
+
+func (db *DB) migrate() error {
+	_, err := db.conn.Exec(schema)
+	if err != nil {
+		return fmt.Errorf("migrate database: %w", err)
+	}
+	return nil
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL CHECK(role IN ('admin','member')),
+  status TEXT NOT NULL CHECK(status IN ('invited','active','disabled')),
+  must_change_password INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  last_login_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS services (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  image TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  idle_timeout_seconds INTEGER NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS instances (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  service_id TEXT NOT NULL REFERENCES services(id),
+  container_name TEXT NOT NULL UNIQUE,
+  volume_name TEXT NOT NULL UNIQUE,
+  network_name TEXT NOT NULL UNIQUE,
+  backend_password_enc TEXT NOT NULL,
+  state TEXT NOT NULL,
+  last_activity_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(user_id, service_id)
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  csrf_token TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS setup_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_instances_user_service ON instances(user_id, service_id);
+CREATE INDEX IF NOT EXISTS idx_instances_state ON instances(state);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_setup_user ON setup_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+`
+
+func (db *DB) SeedService(ctx context.Context, service Service) error {
+	if service.ID == "" || service.Name == "" || service.Image == "" || service.Port <= 0 || service.IdleTimeoutSecond <= 0 {
+		return fmt.Errorf("invalid service")
+	}
+	_, err := db.conn.ExecContext(ctx, `
+INSERT INTO services(id, name, image, port, idle_timeout_seconds, enabled, created_at)
+VALUES(?,?,?,?,?,?,?)
+ON CONFLICT(name) DO UPDATE SET
+  image=excluded.image,
+  port=excluded.port,
+  idle_timeout_seconds=excluded.idle_timeout_seconds,
+  enabled=excluded.enabled`,
+		service.ID, service.Name, service.Image, service.Port, service.IdleTimeoutSecond, boolInt(service.Enabled), now())
+	if err != nil {
+		return fmt.Errorf("seed service: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) GetServiceByName(ctx context.Context, name string) (Service, error) {
+	var s Service
+	var enabled int
+	err := db.conn.QueryRowContext(ctx, `SELECT id,name,image,port,idle_timeout_seconds,enabled,created_at FROM services WHERE name=?`, name).
+		Scan(&s.ID, &s.Name, &s.Image, &s.Port, &s.IdleTimeoutSecond, &enabled, &s.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, ErrNotFound
+	}
+	if err != nil {
+		return s, err
+	}
+	s.Enabled = enabled == 1
+	return s, nil
+}
+
+func (db *DB) GetService(ctx context.Context, id string) (Service, error) {
+	var s Service
+	var enabled int
+	err := db.conn.QueryRowContext(ctx, `SELECT id,name,image,port,idle_timeout_seconds,enabled,created_at FROM services WHERE id=?`, id).
+		Scan(&s.ID, &s.Name, &s.Image, &s.Port, &s.IdleTimeoutSecond, &enabled, &s.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, ErrNotFound
+	}
+	if err != nil {
+		return s, err
+	}
+	s.Enabled = enabled == 1
+	return s, nil
+}
+
+func (db *DB) CreateUser(ctx context.Context, user User) (User, error) {
+	if user.ID == "" || user.Username == "" {
+		return user, fmt.Errorf("user id and username are required")
+	}
+	if user.Role == "" {
+		user.Role = "member"
+	}
+	if user.Status == "" {
+		user.Status = "invited"
+	}
+	if user.CreatedAt == 0 {
+		user.CreatedAt = now()
+	}
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO users(id,username,password_hash,role,status,must_change_password,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?)`,
+		user.ID, user.Username, user.PasswordHash, user.Role, user.Status, boolInt(user.MustChangePassword), user.CreatedAt, user.LastLoginAt)
+	if isUnique(err) {
+		return user, ErrConflict
+	}
+	if err != nil {
+		return user, fmt.Errorf("create user: %w", err)
+	}
+	return user, nil
+}
+
+func (db *DB) GetUser(ctx context.Context, id string) (User, error) {
+	return db.scanUser(db.conn.QueryRowContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,created_at,last_login_at FROM users WHERE id=?`, id))
+}
+
+func (db *DB) GetUserByUsername(ctx context.Context, username string) (User, error) {
+	return db.scanUser(db.conn.QueryRowContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,created_at,last_login_at FROM users WHERE username=? COLLATE NOCASE`, username))
+}
+
+type rowScanner interface{ Scan(...any) error }
+
+func (db *DB) scanUser(row rowScanner) (User, error) {
+	var u User
+	var mustChange int
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &mustChange, &u.CreatedAt, &u.LastLoginAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	if err != nil {
+		return u, err
+	}
+	u.MustChangePassword = mustChange == 1
+	return u, nil
+}
+
+func (db *DB) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := db.conn.QueryContext(ctx, `SELECT id,username,password_hash,role,status,must_change_password,created_at,last_login_at FROM users ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var users []User
+	for rows.Next() {
+		u, err := db.scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	return users, rows.Err()
+}
+
+func (db *DB) CountUsers(ctx context.Context) (int, error) {
+	var count int
+	err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&count)
+	return count, err
+}
+
+func (db *DB) SetPassword(ctx context.Context, userID, hash string, mustChange bool) error {
+	res, err := db.conn.ExecContext(ctx, `UPDATE users SET password_hash=?,must_change_password=? WHERE id=?`, hash, boolInt(mustChange), userID)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+func (db *DB) SetUserStatus(ctx context.Context, userID, status string) error {
+	res, err := db.conn.ExecContext(ctx, `UPDATE users SET status=? WHERE id=?`, status, userID)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+func (db *DB) TouchLogin(ctx context.Context, userID string) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE users SET last_login_at=? WHERE id=?`, now(), userID)
+	return err
+}
+
+func (db *DB) CreateSession(ctx context.Context, session Session) error {
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO sessions(id,user_id,token_hash,csrf_token,created_at,expires_at,last_seen_at) VALUES(?,?,?,?,?,?,?)`,
+		session.ID, session.UserID, session.TokenHash, session.CSRFToken, session.CreatedAt, session.ExpiresAt, session.LastSeenAt)
+	return err
+}
+
+func (db *DB) GetSessionByTokenHash(ctx context.Context, tokenHash string) (Session, error) {
+	var s Session
+	var mustChange int
+	err := db.conn.QueryRowContext(ctx, `
+SELECT s.id,s.user_id,s.token_hash,s.csrf_token,s.created_at,s.expires_at,s.last_seen_at,
+       u.id,u.username,u.password_hash,u.role,u.status,u.must_change_password,u.created_at,u.last_login_at
+FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`, tokenHash).
+		Scan(&s.ID, &s.UserID, &s.TokenHash, &s.CSRFToken, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt,
+			&s.User.ID, &s.User.Username, &s.User.PasswordHash, &s.User.Role, &s.User.Status, &mustChange, &s.User.CreatedAt, &s.User.LastLoginAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, ErrNotFound
+	}
+	if err != nil {
+		return s, err
+	}
+	s.User.MustChangePassword = mustChange == 1
+	if s.ExpiresAt <= now() {
+		return s, ErrSessionExpired
+	}
+	return s, nil
+}
+
+func (db *DB) TouchSession(ctx context.Context, id string) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE sessions SET last_seen_at=? WHERE id=?`, now(), id)
+	return err
+}
+
+func (db *DB) DeleteSession(ctx context.Context, id string) error {
+	_, err := db.conn.ExecContext(ctx, `DELETE FROM sessions WHERE id=?`, id)
+	return err
+}
+
+func (db *DB) DeleteUserSessions(ctx context.Context, userID string) error {
+	_, err := db.conn.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=?`, userID)
+	return err
+}
+
+func (db *DB) Cleanup(ctx context.Context) error {
+	nowTS := now()
+	if _, err := db.conn.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at<=?`, nowTS); err != nil {
+		return err
+	}
+	_, err := db.conn.ExecContext(ctx, `DELETE FROM setup_tokens WHERE expires_at<=? OR used_at>0`, nowTS)
+	return err
+}
+
+func (db *DB) CreateSetupToken(ctx context.Context, token SetupToken) error {
+	if token.ID == "" || token.UserID == "" || token.TokenHash == "" || token.ExpiresAt == 0 {
+		return fmt.Errorf("invalid setup token")
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM users WHERE id=?`, token.UserID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if status == "disabled" {
+		return ErrInvalidToken
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE setup_tokens SET used_at=? WHERE user_id=? AND used_at=0`, now(), token.UserID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO setup_tokens(id,user_id,token_hash,expires_at,used_at) VALUES(?,?,?,?,0)`,
+		token.ID, token.UserID, token.TokenHash, token.ExpiresAt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *DB) InvalidateSetupTokens(ctx context.Context, userID string) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE setup_tokens SET used_at=? WHERE user_id=? AND used_at=0`, now(), userID)
+	return err
+}
+
+func (db *DB) DisableUser(ctx context.Context, userID string) error {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE users SET status='disabled' WHERE id=? AND status!='disabled'`, userID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		var status string
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM users WHERE id=?`, userID).Scan(&status); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if status != "disabled" {
+			return ErrNotFound
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE setup_tokens SET used_at=? WHERE user_id=? AND used_at=0`, now(), userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *DB) GetSetupToken(ctx context.Context, tokenHash string) (SetupToken, error) {
+	var t SetupToken
+	var status string
+	err := db.conn.QueryRowContext(ctx, `
+SELECT t.id,t.user_id,t.token_hash,t.expires_at,t.used_at,u.username,u.status
+FROM setup_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=?`, tokenHash).
+		Scan(&t.ID, &t.UserID, &t.TokenHash, &t.ExpiresAt, &t.UsedAt, &t.Username, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrInvalidToken
+	}
+	if err != nil {
+		return t, err
+	}
+	if status == "disabled" || t.UsedAt != 0 || t.ExpiresAt <= now() {
+		return t, ErrInvalidToken
+	}
+	return t, nil
+}
+
+func (db *DB) ConsumeSetupToken(ctx context.Context, tokenHash, passwordHash string) (string, error) {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	nowTS := now()
+	res, err := tx.ExecContext(ctx, `UPDATE setup_tokens SET used_at=? WHERE token_hash=? AND used_at=0 AND expires_at>?`, nowTS, tokenHash, nowTS)
+	if err != nil {
+		return "", err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if n != 1 {
+		return "", ErrInvalidToken
+	}
+	var userID string
+	if err := tx.QueryRowContext(ctx, `SELECT user_id FROM setup_tokens WHERE token_hash=?`, tokenHash).Scan(&userID); err != nil {
+		return "", err
+	}
+	userRes, err := tx.ExecContext(ctx, `UPDATE users SET password_hash=?,must_change_password=0,status='active' WHERE id=? AND status!='disabled'`, passwordHash, userID)
+	if err != nil {
+		return "", err
+	}
+	n, err = userRes.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if n != 1 {
+		return "", ErrInvalidToken
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=?`, userID); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return userID, nil
+}
+
+func (db *DB) CreateInstance(ctx context.Context, instance Instance) (Instance, error) {
+	if instance.ID == "" || instance.UserID == "" || instance.ServiceID == "" || instance.BackendPasswordEnc == "" {
+		return instance, fmt.Errorf("invalid instance")
+	}
+	if instance.State == "" {
+		instance.State = "provisioning"
+	}
+	if instance.CreatedAt == 0 {
+		instance.CreatedAt = now()
+	}
+	if instance.UpdatedAt == 0 {
+		instance.UpdatedAt = instance.CreatedAt
+	}
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO instances(id,user_id,service_id,container_name,volume_name,network_name,backend_password_enc,state,last_activity_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		instance.ID, instance.UserID, instance.ServiceID, instance.ContainerName, instance.VolumeName, instance.NetworkName, instance.BackendPasswordEnc, instance.State, instance.LastActivityAt, instance.CreatedAt, instance.UpdatedAt)
+	if isUnique(err) {
+		return instance, ErrConflict
+	}
+	if err != nil {
+		return instance, fmt.Errorf("create instance: %w", err)
+	}
+	return instance, nil
+}
+
+func (db *DB) GetInstance(ctx context.Context, id string) (Instance, error) {
+	return db.scanInstance(db.conn.QueryRowContext(ctx, instanceSelect+` WHERE id=?`, id))
+}
+
+func (db *DB) GetInstanceByUserService(ctx context.Context, userID, serviceID string) (Instance, error) {
+	return db.scanInstance(db.conn.QueryRowContext(ctx, instanceSelect+` WHERE user_id=? AND service_id=?`, userID, serviceID))
+}
+
+const instanceSelect = `SELECT id,user_id,service_id,container_name,volume_name,network_name,backend_password_enc,state,last_activity_at,created_at,updated_at FROM instances`
+
+func (db *DB) scanInstance(row rowScanner) (Instance, error) {
+	var i Instance
+	err := row.Scan(&i.ID, &i.UserID, &i.ServiceID, &i.ContainerName, &i.VolumeName, &i.NetworkName, &i.BackendPasswordEnc, &i.State, &i.LastActivityAt, &i.CreatedAt, &i.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return i, ErrNotFound
+	}
+	if err != nil {
+		return i, err
+	}
+	return i, nil
+}
+
+func (db *DB) ListInstances(ctx context.Context, state string) ([]Instance, error) {
+	query := instanceSelect
+	args := []any{}
+	if state != "" {
+		query += ` WHERE state=?`
+		args = append(args, state)
+	}
+	query += ` ORDER BY created_at DESC`
+	rows, err := db.conn.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var instances []Instance
+	for rows.Next() {
+		i, err := db.scanInstance(rows)
+		if err != nil {
+			return nil, err
+		}
+		instances = append(instances, i)
+	}
+	return instances, rows.Err()
+}
+
+func (db *DB) ListInstancesByUser(ctx context.Context, userID string) ([]Instance, error) {
+	rows, err := db.conn.QueryContext(ctx, instanceSelect+` WHERE user_id=? ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var instances []Instance
+	for rows.Next() {
+		i, err := db.scanInstance(rows)
+		if err != nil {
+			return nil, err
+		}
+		instances = append(instances, i)
+	}
+	return instances, rows.Err()
+}
+
+type InstanceView struct {
+	Instance
+	Username string
+	Service  string
+}
+
+func (db *DB) ListInstanceViews(ctx context.Context) ([]InstanceView, error) {
+	rows, err := db.conn.QueryContext(ctx, `
+SELECT i.id,i.user_id,i.service_id,i.container_name,i.volume_name,i.network_name,i.backend_password_enc,i.state,i.last_activity_at,i.created_at,i.updated_at,u.username,s.name
+FROM instances i JOIN users u ON u.id=i.user_id JOIN services s ON s.id=i.service_id
+ORDER BY i.created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var views []InstanceView
+	for rows.Next() {
+		var v InstanceView
+		if err := rows.Scan(&v.ID, &v.UserID, &v.ServiceID, &v.ContainerName, &v.VolumeName, &v.NetworkName, &v.BackendPasswordEnc, &v.State, &v.LastActivityAt, &v.CreatedAt, &v.UpdatedAt, &v.Username, &v.Service); err != nil {
+			return nil, err
+		}
+		views = append(views, v)
+	}
+	return views, rows.Err()
+}
+
+func (db *DB) UpdateInstanceState(ctx context.Context, id, state string) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE instances SET state=?,updated_at=? WHERE id=?`, state, now(), id)
+	return err
+}
+
+func (db *DB) TouchInstanceActivity(ctx context.Context, id string, unix int64) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE instances SET last_activity_at=?,updated_at=? WHERE id=?`, unix, now(), id)
+	return err
+}
+
+func (db *DB) DeleteInstance(ctx context.Context, id string) error {
+	res, err := db.conn.ExecContext(ctx, `DELETE FROM instances WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+func (db *DB) AddAudit(ctx context.Context, log AuditLog) error {
+	if log.ID == "" || log.Action == "" {
+		return fmt.Errorf("invalid audit log")
+	}
+	if log.CreatedAt == 0 {
+		log.CreatedAt = now()
+	}
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO audit_logs(id,user_id,action,target,detail,created_at) VALUES(?,?,?,?,?,?)`,
+		log.ID, log.UserID, log.Action, log.Target, log.Detail, log.CreatedAt)
+	return err
+}
+
+func (db *DB) ListAudit(ctx context.Context, limit int) ([]AuditLog, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := db.conn.QueryContext(ctx, `SELECT id,user_id,action,target,detail,created_at FROM audit_logs ORDER BY created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var logs []AuditLog
+	for rows.Next() {
+		var l AuditLog
+		if err := rows.Scan(&l.ID, &l.UserID, &l.Action, &l.Target, &l.Detail, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		logs = append(logs, l)
+	}
+	return logs, rows.Err()
+}
+
+func requireAffected(res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func isUnique(err error) bool {
+	return err != nil && (contains(err.Error(), "UNIQUE constraint failed") || contains(err.Error(), "constraint failed"))
+}
+
+func contains(s, sub string) bool {
+	if len(sub) == 0 || len(s) < len(sub) {
+		return false
+	}
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func now() int64 { return time.Now().Unix() }

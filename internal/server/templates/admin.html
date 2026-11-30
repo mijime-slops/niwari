@@ -1,0 +1,48 @@
+{{define "title"}}管理画面 - Niwari{{end}}
+{{define "content"}}
+<div class="toolbar"><h1>管理画面</h1><span class="muted">{{len .Users}} users</span></div>
+<section class="card">
+  <h2>ユーザー作成</h2>
+  <form method="post" action="/admin/users" class="row">
+    <input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required>
+    <select name="role"><option value="member">Member</option><option value="admin">Admin</option></select>
+    <button type="submit">作成</button>
+  </form>
+</section>
+<section class="card">
+  <h2>ユーザー</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>ユーザー名</th><th>権限</th><th>状態</th><th>最終ログイン</th><th>操作</th></tr></thead>
+    <tbody>{{range .Users}}<tr>
+      <td>{{.Username}}</td><td>{{.Role}}</td><td><span class="badge {{.Status}}">{{.Status}}</span></td>
+      <td>{{if .LastLoginAt}}{{time .LastLoginAt}}{{else}}—{{end}}</td>
+      <td class="actions">
+        <form method="post" action="/admin/users/{{.ID}}/setup" class="inline">{{$.CSRF}}<button class="link" type="submit">設定URL</button></form>
+        {{if eq .Status "disabled"}}<form method="post" action="/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="link" type="submit">有効化</button></form>{{else}}<form method="post" action="/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="link danger" type="submit">無効化</button></form>{{end}}
+      </td>
+    </tr>{{else}}<tr><td colspan="5" class="muted">ユーザーはいません</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{if .SetupURL}}<section class="card"><h2>初期設定URL</h2><p class="warning">このURLはパスワード同等です。コピーして本人に渡し、再表示はできません。</p><input class="mono" value="{{.SetupURL}}" readonly onclick="this.select()"></section>{{end}}
+<section class="card">
+  <h2>インスタンス</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>ユーザー</th><th>サービス</th><th>状態</th><th>最終アクセス</th><th>操作</th></tr></thead>
+    <tbody>{{range .Instances}}<tr>
+      <td>{{.Username}}</td><td>{{.Service}}</td><td><span class="badge {{.State}}">{{.State}}</span></td><td>{{if .LastActivityAt}}{{time .LastActivityAt}}{{else}}—{{end}}</td>
+      <td class="actions">
+        <form method="post" action="/admin/instances/{{.ID}}/start" class="inline">{{$.CSRF}}<button class="link" type="submit">起動</button></form>
+        <form method="post" action="/admin/instances/{{.ID}}/stop" class="inline">{{$.CSRF}}<button class="link" type="submit">停止</button></form>
+        <form method="post" action="/admin/instances/{{.ID}}/delete" class="inline" data-confirm="Volumeも削除されます。よろしいですか？">{{$.CSRF}}<button class="link danger" type="submit">削除</button></form>
+      </td>
+    </tr>{{else}}<tr><td colspan="5" class="muted">インスタンスはまだありません</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+<section class="card">
+  <h2>監査ログ</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>日時</th><th>実行者</th><th>操作</th><th>対象</th><th>詳細</th></tr></thead>
+    <tbody>{{range .Audit}}<tr><td>{{time .CreatedAt}}</td><td>{{.UserID}}</td><td>{{.Action}}</td><td>{{.Target}}</td><td>{{.Detail}}</td></tr>{{else}}<tr><td colspan="5" class="muted">ログはありません</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}

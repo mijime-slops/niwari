@@ -1,0 +1,8 @@
+/bin/
+/_apalache-out/
+**/testdata/rapid/
+*.db
+*.db-shm
+*.db-wal
+master.key
+.env

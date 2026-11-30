@@ -1,0 +1,65 @@
+package config
+
+import (
+	"net/url"
+	"testing"
+	"time"
+
+	"pgregory.net/rapid"
+)
+
+func TestBaseURLValidation(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		scheme := rapid.SampledFrom([]string{"http", "https", "ftp", "javascript", ""}).Draw(t, "scheme")
+		host := rapid.SampledFrom([]string{"example.com", "127.0.0.1:8080", "", "bad host"}).Draw(t, "host")
+		suffix := rapid.SampledFrom([]string{"", "?token=x", "#fragment"}).Draw(t, "suffix")
+		cfg := Default()
+		cfg.BaseURL = scheme + "://" + host + suffix
+		err := cfg.Validate()
+		parsed, parseErr := url.Parse(cfg.BaseURL)
+		valid := parseErr == nil && parsed.Host != "" && (scheme == "http" || scheme == "https") && parsed.RawQuery == "" && parsed.Fragment == ""
+		if valid && err != nil {
+			t.Fatalf("valid URL %q rejected: %v", cfg.BaseURL, err)
+		}
+		if !valid && err == nil {
+			t.Fatalf("invalid URL %q accepted", cfg.BaseURL)
+		}
+	})
+}
+
+func TestLLMValidation(t *testing.T) {
+	cfg := Default()
+	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
+	cfg.LLMAPIKey = "tk-test"
+	cfg.LLMModel = "longcat-2.5"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid LLM config rejected: %v", err)
+	}
+	cfg.LLMAPIKey = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("missing LLM API key accepted")
+	}
+	cfg.LLMAPIKey = "tk-test"
+	cfg.LLMBaseURL = "ftp://example.com/api/v1"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid LLM base URL accepted")
+	}
+}
+
+func TestTimeoutValidation(t *testing.T) {
+	cfg := Default()
+	cfg.IdleTimeout = 30 * time.Second
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("idle timeout below one minute accepted")
+	}
+	cfg = Default()
+	cfg.SessionTTL = 30 * time.Minute
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("session TTL below one hour accepted")
+	}
+	cfg = Default()
+	cfg.SetupTTL = 25 * time.Hour
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("setup TTL above 24 hours accepted")
+	}
+}

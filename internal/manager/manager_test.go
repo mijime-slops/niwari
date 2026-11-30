@@ -1,0 +1,364 @@
+package manager
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mijime-slops/niwari/internal/auth"
+	"github.com/mijime-slops/niwari/internal/config"
+	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/runtime"
+	"github.com/mijime-slops/niwari/internal/store"
+	"pgregory.net/rapid"
+)
+
+type fakeRuntime struct {
+	mu        sync.Mutex
+	states    map[string]runtime.Status
+	endpoints map[string]string
+	ensureN   int
+	stopN     int
+	deleteN   int
+}
+
+func newFakeRuntime() *fakeRuntime {
+	return &fakeRuntime{states: make(map[string]runtime.Status), endpoints: make(map[string]string)}
+}
+
+func (f *fakeRuntime) Ensure(_ context.Context, spec runtime.Spec) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ensureN++
+	f.states[spec.ContainerName] = runtime.StatusRunning
+	f.endpoints[spec.ContainerName] = "127.0.0.1:4096"
+	return "127.0.0.1:4096", nil
+}
+
+func (f *fakeRuntime) Start(_ context.Context, name string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.states[name] = runtime.StatusRunning
+	return f.endpoints[name], nil
+}
+
+func (f *fakeRuntime) Stop(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopN++
+	f.states[name] = runtime.StatusStopped
+	return nil
+}
+
+func (f *fakeRuntime) Inspect(_ context.Context, name string) (runtime.Status, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	status, ok := f.states[name]
+	if !ok {
+		return runtime.StatusMissing, "", nil
+	}
+	return status, f.endpoints[name], nil
+}
+
+func (f *fakeRuntime) Delete(_ context.Context, spec runtime.Spec) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteN++
+	delete(f.states, spec.ContainerName)
+	delete(f.endpoints, spec.ContainerName)
+	return nil
+}
+
+type testCleanup interface {
+	Fatalf(string, ...any)
+	Cleanup(func())
+}
+
+func tempDir(t testCleanup) string {
+	dir, err := os.MkdirTemp("", "niwari-manager-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func newTestManager(t testCleanup) (*Manager, *store.DB, *fakeRuntime, string) {
+	db, err := store.Open(filepath.Join(tempDir(t), "gateway.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cipher, err := auth.LoadCipher(filepath.Join(tempDir(t), "master.key"))
+	if err != nil {
+		t.Fatalf("LoadCipher: %v", err)
+	}
+	serviceID, _ := ids.New("svc")
+	if err := db.SeedService(context.Background(), store.Service{ID: serviceID, Name: "opencode", Image: "example/image:1", Port: 4096, IdleTimeoutSecond: 60, Enabled: true}); err != nil {
+		t.Fatalf("SeedService: %v", err)
+	}
+	rt := newFakeRuntime()
+	cfg := config.Default()
+	cfg.Memory = "1g"
+	cfg.CPUs = "1"
+	cfg.PIDs = 128
+	m := New(db, rt, cipher, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return m, db, rt, serviceID
+}
+
+func createTestUser(t testCleanup, db *store.DB) string {
+	id, _ := ids.New("usr")
+	if _, err := db.CreateUser(context.Background(), store.User{ID: id, Username: "alice", Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	return id
+}
+
+func TestAcquireCachesRunningEndpoint(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	first, err := m.Acquire(ctx, userID, "opencode", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Acquire(ctx, userID, "opencode", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Release()
+	second.Release()
+	rt.mu.Lock()
+	ensureN := rt.ensureN
+	rt.mu.Unlock()
+	if ensureN != 1 {
+		t.Fatalf("Ensure called %d times, want 1", ensureN)
+	}
+	instances, err := db.ListInstancesByUser(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(instances) != 1 {
+		t.Fatalf("instance count = %d, want 1", len(instances))
+	}
+}
+
+func TestActiveConnectionBlocksStopAndDelete(t *testing.T) {
+	m, db, _, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if err := m.Stop(ctx, lease.Instance.ID); err == nil {
+		t.Fatal("Stop succeeded with an active connection")
+	}
+	if err := m.Delete(ctx, lease.Instance.ID); err == nil {
+		t.Fatal("Delete succeeded with an active connection")
+	}
+	lease.Release()
+	if err := m.Stop(ctx, lease.Instance.ID); err != nil {
+		t.Fatalf("Stop after release: %v", err)
+	}
+	if err := m.Delete(ctx, lease.Instance.ID); err != nil {
+		t.Fatalf("Delete after stop: %v", err)
+	}
+}
+
+func TestForcedStopIgnoresActiveConnections(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if err := m.StopForced(ctx, lease.Instance.ID); err != nil {
+		t.Fatalf("StopForced: %v", err)
+	}
+	instance, err := db.GetInstance(ctx, lease.Instance.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.State != string(runtime.StatusStopped) {
+		t.Fatalf("state = %q, want stopped", instance.State)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.states[lease.Instance.ContainerName] != runtime.StatusStopped {
+		t.Fatal("runtime container was not stopped")
+	}
+}
+
+func TestIdleReaperStopsOnlyIdleInstances(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	instanceID := lease.Instance.ID
+	if err := db.TouchInstanceActivity(ctx, instanceID, time.Now().Add(-2*time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	m.reapOnce(ctx)
+	instance, err := db.GetInstance(ctx, instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.State != string(runtime.StatusStopped) {
+		t.Fatalf("state = %q, want stopped", instance.State)
+	}
+	rt.mu.Lock()
+	stopN := rt.stopN
+	rt.mu.Unlock()
+	if stopN != 1 {
+		t.Fatalf("Stop called %d times, want 1", stopN)
+	}
+}
+
+func TestIdleReaperSkipsActiveInstance(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if err := db.TouchInstanceActivity(ctx, lease.Instance.ID, time.Now().Add(-2*time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	m.reapOnce(ctx)
+	instance, err := db.GetInstance(ctx, lease.Instance.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.State != string(runtime.StatusRunning) {
+		t.Fatalf("state = %q, want running", instance.State)
+	}
+	rt.mu.Lock()
+	stopN := rt.stopN
+	rt.mu.Unlock()
+	if stopN != 0 {
+		t.Fatalf("Stop called %d times, want 0", stopN)
+	}
+}
+
+func TestLifecycleProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		m, db, _, _ := newTestManager(t)
+		userID := createTestUser(t, db)
+		ctx := context.Background()
+		var leases []*Lease
+		for i := 0; i < 20; i++ {
+			switch rapid.IntRange(0, 3).Draw(t, "operation") {
+			case 0:
+				lease, err := m.Acquire(ctx, userID, "opencode", true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				leases = append(leases, lease)
+			case 1:
+				if len(leases) > 0 {
+					leases[0].Release()
+					leases = leases[1:]
+				}
+			case 2:
+				instances, _ := db.ListInstancesByUser(ctx, userID)
+				if len(instances) > 0 {
+					err := m.Stop(ctx, instances[0].ID)
+					if len(leases) > 0 && err == nil {
+						t.Fatal("Stop succeeded while leases were active")
+					}
+					if len(leases) == 0 && err != nil {
+						t.Fatalf("Stop failed without active leases: %v", err)
+					}
+				}
+			case 3:
+				instances, _ := db.ListInstancesByUser(ctx, userID)
+				if len(instances) > 0 {
+					err := m.Delete(ctx, instances[0].ID)
+					if len(leases) > 0 && err == nil {
+						t.Fatal("Delete succeeded while leases were active")
+					}
+					if len(leases) == 0 && err != nil {
+						t.Fatalf("Delete failed without active leases: %v", err)
+					}
+				}
+			}
+		}
+		for _, lease := range leases {
+			lease.Release()
+		}
+		leases = nil
+		instances, err := db.ListInstancesByUser(ctx, userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(instances) > 1 {
+			t.Fatalf("instance count = %d, want at most 1", len(instances))
+		}
+		m.activeMu.Lock()
+		for id, count := range m.active {
+			if count != 0 {
+				t.Fatalf("instance %q still has %d active leases", id, count)
+			}
+		}
+		m.activeMu.Unlock()
+	})
+}
+
+func TestInvalidateForcesRuntimeEnsure(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	m.Invalidate(lease.Instance.ID)
+	lease, err = m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.ensureN != 2 {
+		t.Fatalf("Ensure called %d times, want 2", rt.ensureN)
+	}
+}
+
+func TestReconcileRebuildsEndpointCache(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	rt.mu.Lock()
+	rt.states[lease.Instance.ContainerName] = runtime.StatusRunning
+	rt.endpoints[lease.Instance.ContainerName] = "127.0.0.1:4096"
+	rt.mu.Unlock()
+	m.endpoints = make(map[string]string)
+	if err := m.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m.endpoints[lease.Instance.ID] != "127.0.0.1:4096" {
+		t.Fatal("endpoint cache was not rebuilt")
+	}
+}
