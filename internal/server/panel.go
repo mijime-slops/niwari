@@ -27,32 +27,24 @@ type controlPanelData struct {
 // works under the services' own CSP; forms use the session's CSRF token.
 var controlPanelTemplate = template.Must(template.New("control-panel").Parse(`
 <style>
-.niwari-panel{position:fixed;right:16px;bottom:16px;z-index:2147483647;margin:0;font:13px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#1f2937;background:#fff;border:1px solid #d0d5dd;border-radius:10px;box-shadow:0 10px 30px rgba(15,23,42,.22);overflow:hidden}
-.niwari-panel>summary{list-style:none;cursor:pointer;padding:8px 14px;font-weight:600;user-select:none}
-.niwari-panel>summary::-webkit-details-marker{display:none}
-.niwari-panel>summary::before{content:"\2261";margin-right:8px}
-.niwari-panel[open]>summary{border-bottom:1px solid #e5e7eb}
-.niwari-panel-menu{display:flex;flex-direction:column;min-width:190px;padding:6px}
-.niwari-panel-menu a,.niwari-panel-menu button{display:block;width:100%;box-sizing:border-box;padding:8px 10px;border:0;border-radius:6px;background:none;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer}
-.niwari-panel-menu a:hover,.niwari-panel-menu button:hover{background:#f2f4f7}
-.niwari-panel-menu form{margin:0}
-.niwari-panel-note{padding:6px 10px;color:#667085;font-size:12px}
+.niwari-panel{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;gap:6px;align-items:center;margin:0;padding:5px 6px;font:12px/1.25 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#1f2937;background:#fff;border:1px solid #d0d5dd;border-radius:999px;box-shadow:0 6px 20px rgba(15,23,42,.18);white-space:nowrap}
+.niwari-panel form{display:flex;margin:0}
+.niwari-panel a,.niwari-panel button{display:inline-block;margin:0;padding:5px 11px;border:0;border-radius:999px;background:#f2f4f7;color:inherit;font:inherit;line-height:1.2;text-decoration:none;cursor:pointer}
+.niwari-panel a:hover,.niwari-panel button:hover{background:#e4e7ec}
+.niwari-panel .niwari-end{color:#b42318}
 @media (prefers-color-scheme:dark){
-.niwari-panel{color:#e4e7ec;background:#1d2939;border-color:#344054;box-shadow:0 10px 30px rgba(0,0,0,.5)}
-.niwari-panel[open]>summary{border-bottom-color:#344054}
-.niwari-panel-menu a:hover,.niwari-panel-menu button:hover{background:#344054}
-.niwari-panel-note{color:#98a2b3}
+.niwari-panel{color:#e4e7ec;background:#1d2939;border-color:#344054;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+.niwari-panel a,.niwari-panel button{background:#344054}
+.niwari-panel a:hover,.niwari-panel button:hover{background:#475467}
+.niwari-panel .niwari-end{color:#fda29b}
 }
 </style>
-<details class="niwari-panel" data-niwari-panel>
-<summary>Niwari</summary>
-<div class="niwari-panel-menu">
+<div class="niwari-panel" data-niwari-panel>
 <a href="/niwari/home">サービス選択</a>
 {{if .Admin}}<a href="/niwari/admin">管理画面</a>{{end}}
-{{if .ViewAs}}<div class="niwari-panel-note">{{.ViewAs}} を表示中</div><form method="post" action="/niwari/admin/access/exit">{{.CSRF}}<button type="submit">表示を終了</button></form>{{end}}
+{{if .ViewAs}}<form method="post" action="/niwari/admin/access/exit">{{.CSRF}}<button type="submit" class="niwari-end">{{.ViewAs}} を終了</button></form>{{end}}
 <form method="post" action="/niwari/logout">{{.CSRF}}<button type="submit">ログアウト</button></form>
-</div>
-</details>`))
+</div>`))
 
 // controlPanel renders the panel for one session. Admin-only entries and the
 // view-as notice depend on the session, but every user gets the panel.

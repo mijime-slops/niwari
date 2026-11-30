@@ -139,7 +139,7 @@ func TestControlPanelShowsViewAsTarget(t *testing.T) {
 		t.Fatalf("access status = %d", resp.StatusCode)
 	}
 	_, body := getHTML(t, client, e.server.URL+"/")
-	if !strings.Contains(body, "muse を表示中") || !strings.Contains(body, `/niwari/admin/access/exit`) {
+	if !strings.Contains(body, "muse を終了") || !strings.Contains(body, `/niwari/admin/access/exit`) {
 		t.Fatalf("view-as notice missing: %s", body)
 	}
 }
