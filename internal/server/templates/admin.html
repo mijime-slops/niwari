@@ -1,50 +1,146 @@
 {{define "title"}}管理画面 - Niwari{{end}}
 {{define "content"}}
-<div class="toolbar"><h1>管理画面</h1><span class="muted">{{len .Users}} users</span></div>
+<div class="page-head">
+  <div>
+    <p class="eyebrow"><span class="eyebrow-dot"></span>Control Center</p>
+    <h1>管理画面</h1>
+    <p class="page-sub">ユーザー、インスタンス、監査ログをひとつの画面から管理できます。</p>
+  </div>
+  <div class="page-actions">
+    <span class="pill"><span class="pulse"></span>{{len .Users}} users</span>
+    <a class="button ghost" href="/niwari/admin">再読み込み</a>
+  </div>
+</div>
+
+<div class="stats">
+  <article class="stat stat-users">
+    <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+    <div class="stat-body">
+      <span class="stat-label">ユーザー</span>
+      <strong class="stat-value">{{len .Users}}</strong>
+      <span class="stat-note">有効 {{countUsers .Users "active"}} · 招待 {{countUsers .Users "invited"}}</span>
+    </div>
+  </article>
+  <article class="stat stat-running">
+    <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span>
+    <div class="stat-body">
+      <span class="stat-label">稼働中</span>
+      <strong class="stat-value">{{countInstances .Instances "running"}}</strong>
+      <span class="stat-note">全 {{len .Instances}} インスタンス</span>
+    </div>
+  </article>
+  <article class="stat stat-stopped">
+    <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></svg></span>
+    <div class="stat-body">
+      <span class="stat-label">停止中</span>
+      <strong class="stat-value">{{countInstances .Instances "stopped"}}</strong>
+      <span class="stat-note">失敗 {{countInstances .Instances "failed"}}</span>
+    </div>
+  </article>
+  <article class="stat stat-audit">
+    <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-7 5 14 2.5-7H21"/></svg></span>
+    <div class="stat-body">
+      <span class="stat-label">監査ログ</span>
+      <strong class="stat-value">{{len .Audit}}</strong>
+      <span class="stat-note">直近の記録</span>
+    </div>
+  </article>
+</div>
+
 <section class="card">
-  <h2>ユーザー作成</h2>
-  <form method="post" action="/niwari/admin/users" class="row">
+  <div class="section-head">
+    <div>
+      <h2>ユーザー作成</h2>
+      <p class="section-sub">初期設定URLを発行して、本人にパスワードを設定してもらいます。</p>
+    </div>
+  </div>
+  <form method="post" action="/niwari/admin/users" class="create-form">
     {{.CSRF}}
-    <input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required>
-    <select name="role"><option value="member">Member</option><option value="admin">Admin</option></select>
+    <label class="field"><span>ユーザー名</span><input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
+    <label class="field"><span>権限</span><select name="role"><option value="member">Member</option><option value="admin">Admin</option></select></label>
     <button type="submit">作成</button>
   </form>
 </section>
+
+{{if .SetupURL}}<section class="card secret-card">
+  <div class="section-head">
+    <div>
+      <h2>初期設定URL</h2>
+      <p class="section-sub">このURLはパスワード同等です。コピーして本人に渡してください。再表示はできません。</p>
+    </div>
+    <span class="badge warn">1回限り</span>
+  </div>
+  <div class="secret-row">
+    <input class="mono" value="{{.SetupURL}}" readonly onclick="this.select()">
+    <button type="button" class="button ghost" data-copy="{{.SetupURL}}">コピー</button>
+  </div>
+</section>{{end}}
+
 <section class="card">
-  <h2>ユーザー</h2>
-  <div class="table-wrap"><table>
+  <div class="section-head">
+    <div>
+      <h2>ユーザー</h2>
+      <p class="section-sub">アカウント、権限、状態、最終ログインを確認できます。</p>
+    </div>
+    <span class="count-chip">{{len .Users}} users</span>
+  </div>
+  <div class="table-wrap"><table class="data-table">
     <thead><tr><th>ユーザー名</th><th>権限</th><th>状態</th><th>最終ログイン</th><th>操作</th></tr></thead>
     <tbody>{{range .Users}}<tr>
-      <td>{{.Username}}</td><td>{{.Role}}</td><td><span class="badge {{.Status}}">{{.Status}}</span></td>
-      <td>{{if .LastLoginAt}}{{time .LastLoginAt}}{{else}}—{{end}}</td>
+      <td><span class="identity"><span class="avatar" aria-hidden="true">{{initial .Username}}</span><span class="identity-name">{{.Username}}</span></span></td>
+      <td><span class="role role-{{.Role}}">{{.Role}}</span></td>
+      <td><span class="badge {{.Status}}">{{.Status}}</span></td>
+      <td>{{if .LastLoginAt}}<span class="ts">{{time .LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
       <td class="actions">
-        <form method="post" action="/niwari/admin/users/{{.ID}}/setup" class="inline">{{$.CSRF}}<button class="link" type="submit">設定URL</button></form>
-        {{if eq .Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="link" type="submit">有効化</button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="link danger" type="submit">無効化</button></form>{{end}}
+        <form method="post" action="/niwari/admin/users/{{.ID}}/setup" class="inline">{{$.CSRF}}<button class="act" type="submit">設定URL</button></form>
+        {{if eq .Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit">有効化</button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="act danger" type="submit">無効化</button></form>{{end}}
       </td>
-    </tr>{{else}}<tr><td colspan="5" class="muted">ユーザーはいません</td></tr>{{end}}</tbody>
+    </tr>{{else}}<tr><td colspan="5"><div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13l2-8h12l2 8v5H4z"/><path d="M4 13h4l2 3h4l2-3h4"/></svg><span>ユーザーはいません</span></div></td></tr>{{end}}</tbody>
   </table></div>
 </section>
-{{if .SetupURL}}<section class="card"><h2>初期設定URL</h2><p class="warning">このURLはパスワード同等です。コピーして本人に渡し、再表示はできません。</p><input class="mono" value="{{.SetupURL}}" readonly onclick="this.select()"></section>{{end}}
+
 <section class="card">
-  <h2>インスタンス</h2>
-  <div class="table-wrap"><table>
+  <div class="section-head">
+    <div>
+      <h2>インスタンス</h2>
+      <p class="section-sub">各ユーザーのコンテナを起動・停止・閲覧できます。</p>
+    </div>
+    <span class="count-chip">{{len .Instances}} instances</span>
+  </div>
+  <div class="table-wrap"><table class="data-table">
     <thead><tr><th>ユーザー</th><th>サービス</th><th>状態</th><th>最終アクセス</th><th>操作</th></tr></thead>
     <tbody>{{range .Instances}}<tr>
-      <td>{{.Username}}{{if $.ViewAs}}{{if eq $.ViewAs.ID .UserID}} <span class="badge active">表示中</span>{{end}}{{end}}</td><td>{{.Service}}</td><td><span class="badge {{.State}}">{{.State}}</span></td><td>{{if .LastActivityAt}}{{time .LastActivityAt}}{{else}}—{{end}}</td>
+      <td><span class="identity"><span class="avatar" aria-hidden="true">{{initial .Username}}</span><span class="identity-name">{{.Username}}</span></span>{{if $.ViewAs}}{{if eq $.ViewAs.ID .UserID}} <span class="badge active">表示中</span>{{end}}{{end}}</td>
+      <td><span class="mono-sm">{{.Service}}</span></td>
+      <td><span class="badge {{.State}}">{{.State}}</span></td>
+      <td>{{if .LastActivityAt}}<span class="ts">{{time .LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
       <td class="actions">
-        <form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank">{{$.CSRF}}<button class="link" type="submit">開く</button></form>
-        <form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline">{{$.CSRF}}<button class="link" type="submit">起動</button></form>
-        <form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline">{{$.CSRF}}<button class="link" type="submit">停止</button></form>
-        <form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline" data-confirm="Volumeも削除されます。よろしいですか？">{{$.CSRF}}<button class="link danger" type="submit">削除</button></form>
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank">{{$.CSRF}}<button class="act primary" type="submit">開く</button></form>
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline">{{$.CSRF}}<button class="act" type="submit">起動</button></form>
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline">{{$.CSRF}}<button class="act" type="submit">停止</button></form>
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline" data-confirm="Volumeも削除されます。よろしいですか？">{{$.CSRF}}<button class="act danger" type="submit">削除</button></form>
       </td>
-    </tr>{{else}}<tr><td colspan="5" class="muted">インスタンスはまだありません</td></tr>{{end}}</tbody>
+    </tr>{{else}}<tr><td colspan="5"><div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span>インスタンスはまだありません</span></div></td></tr>{{end}}</tbody>
   </table></div>
 </section>
+
 <section class="card">
-  <h2>監査ログ</h2>
-  <div class="table-wrap"><table>
+  <div class="section-head">
+    <div>
+      <h2>監査ログ</h2>
+      <p class="section-sub">管理操作の履歴を新しい順に表示します。</p>
+    </div>
+    <span class="count-chip">直近 {{len .Audit}} 件</span>
+  </div>
+  <div class="table-wrap scroll-y"><table class="data-table">
     <thead><tr><th>日時</th><th>実行者</th><th>操作</th><th>対象</th><th>詳細</th></tr></thead>
-    <tbody>{{range .Audit}}<tr><td>{{time .CreatedAt}}</td><td>{{.UserID}}</td><td>{{.Action}}</td><td>{{.Target}}</td><td>{{.Detail}}</td></tr>{{else}}<tr><td colspan="5" class="muted">ログはありません</td></tr>{{end}}</tbody>
+    <tbody>{{range .Audit}}<tr>
+      <td><span class="ts">{{time .CreatedAt}}</span></td>
+      <td><span class="mono-sm">{{.UserID}}</span></td>
+      <td><span class="tag">{{.Action}}</span></td>
+      <td>{{if .Target}}<span class="mono-sm">{{.Target}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td class="detail" title="{{.Detail}}">{{if .Detail}}{{.Detail}}{{else}}<span class="muted">—</span>{{end}}</td>
+    </tr>{{else}}<tr><td colspan="5"><div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg><span>ログはありません</span></div></td></tr>{{end}}</tbody>
   </table></div>
 </section>
 {{end}}
