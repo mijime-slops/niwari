@@ -108,9 +108,12 @@ type UserLLMKey struct {
 	BudgetID     string
 	BudgetUSD    float64
 	BudgetReset  string
-	State        string
-	CreatedAt    int64
-	RotatedAt    int64
+	// AllowedModels is the comma-joined model allow-list Niwari last applied
+	// to the remote user and key; empty means none was applied.
+	AllowedModels string
+	State         string
+	CreatedAt     int64
+	RotatedAt     int64
 }
 
 func Open(path string) (*DB, error) {
@@ -161,6 +164,9 @@ func (db *DB) migrate() error {
 		return err
 	}
 	if err := db.addColumn("user_llm_keys", "budget_reset", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := db.addColumn("user_llm_keys", "allowed_models", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := db.addColumn("sessions", "view_as_user_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
@@ -260,6 +266,7 @@ CREATE TABLE IF NOT EXISTS user_llm_keys (
   budget_id TEXT NOT NULL DEFAULT '',
   budget_usd REAL NOT NULL DEFAULT 0,
   budget_reset TEXT NOT NULL DEFAULT '',
+  allowed_models TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'ready',
   created_at INTEGER NOT NULL,
   rotated_at INTEGER NOT NULL DEFAULT 0
@@ -755,9 +762,9 @@ func (db *DB) DeleteInstance(ctx context.Context, id string) error {
 func (db *DB) GetUserLLMKey(ctx context.Context, userID string) (UserLLMKey, error) {
 	var k UserLLMKey
 	err := db.conn.QueryRowContext(ctx, `
-SELECT user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,budget_usd,budget_reset,state,created_at,rotated_at
+SELECT user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,budget_usd,budget_reset,allowed_models,state,created_at,rotated_at
 FROM user_llm_keys WHERE user_id=?`, userID).
-		Scan(&k.UserID, &k.RemoteUserID, &k.RemoteKeyID, &k.SecretEnc, &k.KeyPrefix, &k.BudgetID, &k.BudgetUSD, &k.BudgetReset, &k.State, &k.CreatedAt, &k.RotatedAt)
+		Scan(&k.UserID, &k.RemoteUserID, &k.RemoteKeyID, &k.SecretEnc, &k.KeyPrefix, &k.BudgetID, &k.BudgetUSD, &k.BudgetReset, &k.AllowedModels, &k.State, &k.CreatedAt, &k.RotatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return k, ErrNotFound
 	}
@@ -779,8 +786,8 @@ func (db *DB) SaveUserLLMKey(ctx context.Context, key UserLLMKey) error {
 		key.CreatedAt = now()
 	}
 	_, err := db.conn.ExecContext(ctx, `
-INSERT INTO user_llm_keys(user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,budget_usd,budget_reset,state,created_at,rotated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?)
+INSERT INTO user_llm_keys(user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,budget_usd,budget_reset,allowed_models,state,created_at,rotated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(user_id) DO UPDATE SET
   remote_user_id=excluded.remote_user_id,
   remote_key_id=excluded.remote_key_id,
@@ -789,10 +796,11 @@ ON CONFLICT(user_id) DO UPDATE SET
   budget_id=excluded.budget_id,
   budget_usd=excluded.budget_usd,
   budget_reset=excluded.budget_reset,
+  allowed_models=excluded.allowed_models,
   state=excluded.state,
   created_at=excluded.created_at,
   rotated_at=excluded.rotated_at`,
-		key.UserID, key.RemoteUserID, key.RemoteKeyID, key.SecretEnc, key.KeyPrefix, key.BudgetID, key.BudgetUSD, key.BudgetReset, key.State, key.CreatedAt, key.RotatedAt)
+		key.UserID, key.RemoteUserID, key.RemoteKeyID, key.SecretEnc, key.KeyPrefix, key.BudgetID, key.BudgetUSD, key.BudgetReset, key.AllowedModels, key.State, key.CreatedAt, key.RotatedAt)
 	if err != nil {
 		return fmt.Errorf("save user LLM key: %w", err)
 	}
@@ -817,7 +825,7 @@ func (db *DB) SetUserLLMKeyState(ctx context.Context, userID, state string) erro
 // ListUserLLMKeys returns every stored per-user credential.
 func (db *DB) ListUserLLMKeys(ctx context.Context) ([]UserLLMKey, error) {
 	rows, err := db.conn.QueryContext(ctx, `
-SELECT user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,budget_usd,budget_reset,state,created_at,rotated_at
+SELECT user_id,remote_user_id,remote_key_id,secret_enc,key_prefix,budget_id,budget_usd,budget_reset,allowed_models,state,created_at,rotated_at
 FROM user_llm_keys ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -826,7 +834,7 @@ FROM user_llm_keys ORDER BY created_at DESC`)
 	var keys []UserLLMKey
 	for rows.Next() {
 		var k UserLLMKey
-		if err := rows.Scan(&k.UserID, &k.RemoteUserID, &k.RemoteKeyID, &k.SecretEnc, &k.KeyPrefix, &k.BudgetID, &k.BudgetUSD, &k.BudgetReset, &k.State, &k.CreatedAt, &k.RotatedAt); err != nil {
+		if err := rows.Scan(&k.UserID, &k.RemoteUserID, &k.RemoteKeyID, &k.SecretEnc, &k.KeyPrefix, &k.BudgetID, &k.BudgetUSD, &k.BudgetReset, &k.AllowedModels, &k.State, &k.CreatedAt, &k.RotatedAt); err != nil {
 			return nil, err
 		}
 		keys = append(keys, k)

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -31,12 +32,16 @@ type Config struct {
 	// minted through the Otari management API) or "auto" (per-user when
 	// OtariMasterKey is set, shared otherwise).
 	LLMKeyMode         string
-	LLMKeyFallback     string  // "fail" (default) or "shared"
-	LLMUserBudgetUSD   float64 // spend ceiling per user, 0 disables the cap
-	LLMUserBudgetReset string  // calendar_day, calendar_week or calendar_month
-	OtariAdminURL      string  // management API base; defaults to LLMBaseURL
-	OtariMasterKey     string  // Otari master key; never handed to containers
-	OtariTenant        string  // prefixes remote user/budget ids
+	LLMKeyFallback     string   // "fail" (default) or "shared"
+	LLMUserBudgetUSD   float64  // spend ceiling per user, 0 disables the cap
+	LLMUserBudgetReset string   // calendar_day, calendar_week or calendar_month
+	OtariAdminURL      string   // management API base; defaults to LLMBaseURL
+	OtariMasterKey     string   // Otari master key; never handed to containers
+	OtariTenant        string   // prefixes remote user/budget ids
+	OtariProxyAddr     string   // optional admin-only dashboard proxy listener
+	OtariSigninEmail   string   // operator account for the dashboard proxy's auto sign-in
+	OtariSigninPass    string   // operator password for the dashboard proxy's auto sign-in
+	OtariAllowedModels []string // optional per-key model allow-list pushed to Otari verbatim
 
 	IdleTimeout  time.Duration
 	SessionTTL   time.Duration
@@ -73,6 +78,10 @@ func Default() Config {
 		OtariAdminURL:      env("NIWARI_OTARI_ADMIN_URL", ""),
 		OtariMasterKey:     env("NIWARI_OTARI_MASTER_KEY", ""),
 		OtariTenant:        env("NIWARI_OTARI_TENANT", "niwari"),
+		OtariProxyAddr:     env("NIWARI_OTARI_PROXY_ADDR", ""),
+		OtariSigninEmail:   env("NIWARI_OTARI_SIGNIN_EMAIL", ""),
+		OtariSigninPass:    env("NIWARI_OTARI_SIGNIN_PASSWORD", ""),
+		OtariAllowedModels: splitEnv("NIWARI_OTARI_ALLOWED_MODELS", ""),
 		IdleTimeout:        durationEnv("NIWARI_IDLE_TIMEOUT", 30*time.Minute),
 		SessionTTL:         durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
 		SetupTTL:           durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
@@ -111,6 +120,22 @@ func (c Config) EffectiveOtariAdminURL() string {
 		return strings.TrimRight(strings.TrimSpace(c.OtariAdminURL), "/")
 	}
 	return strings.TrimRight(strings.TrimSpace(c.LLMBaseURL), "/")
+}
+
+// EffectiveOtariOriginURL is where the Otari dashboard itself is served: the
+// scheme and host of the management URL with no path. The dashboard is a SPA
+// that fetches /assets and /api/v1 as same-origin absolute paths, so it can
+// only ever be proxied at the root of its own origin, never under a sub-path.
+func (c Config) EffectiveOtariOriginURL() (string, error) {
+	raw := c.EffectiveOtariAdminURL()
+	if raw == "" {
+		return "", fmt.Errorf("Otari admin URL is not configured")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", fmt.Errorf("Otari admin URL must be an absolute http or https URL")
+	}
+	return parsed.Scheme + "://" + parsed.Host, nil
 }
 
 func DataDir() string {
@@ -210,6 +235,31 @@ func (c Config) Validate() error {
 		}
 		if adminURL.RawQuery != "" || adminURL.Fragment != "" {
 			return fmt.Errorf("Otari admin URL must not contain a query or fragment")
+		}
+	}
+	if strings.TrimSpace(c.OtariProxyAddr) != "" {
+		if strings.ContainsAny(c.OtariProxyAddr, "\r\n") {
+			return fmt.Errorf("Otari proxy address must not contain line breaks")
+		}
+		if _, _, err := net.SplitHostPort(c.OtariProxyAddr); err != nil {
+			return fmt.Errorf("Otari proxy address must be in host:port form")
+		}
+		if c.OtariProxyAddr == c.ListenAddr {
+			return fmt.Errorf("Otari proxy address must differ from the listen address")
+		}
+		if _, err := c.EffectiveOtariOriginURL(); err != nil {
+			return fmt.Errorf("Otari proxy requires the LLM gateway URL: %w", err)
+		}
+	}
+	if (strings.TrimSpace(c.OtariSigninEmail) == "") != (strings.TrimSpace(c.OtariSigninPass) == "") {
+		return fmt.Errorf("Otari sign-in email and password must be set together")
+	}
+	if strings.ContainsAny(c.OtariSigninEmail, "\r\n") || strings.ContainsAny(c.OtariSigninPass, "\r\n") {
+		return fmt.Errorf("Otari sign-in credentials must not contain line breaks")
+	}
+	for _, model := range c.OtariAllowedModels {
+		if strings.ContainsAny(model, "\r\n") {
+			return fmt.Errorf("Otari allowed model list contains an invalid entry")
 		}
 	}
 	if c.IdleTimeout < time.Minute {

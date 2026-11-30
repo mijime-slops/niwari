@@ -22,15 +22,16 @@ import (
 // Otari provisions one Otari user, budget and API key per Niwari user
 // through the Otari management API. The master key never leaves the gateway.
 type Otari struct {
-	baseURL     string
-	masterKey   string
-	tenant      string
-	budgetUSD   float64
-	budgetReset string
-	db          *store.DB
-	cipher      *auth.Cipher
-	log         *slog.Logger
-	client      *http.Client
+	baseURL       string
+	masterKey     string
+	tenant        string
+	budgetUSD     float64
+	budgetReset   string
+	allowedModels []string
+	db            *store.DB
+	cipher        *auth.Cipher
+	log           *slog.Logger
+	client        *http.Client
 
 	mu sync.Mutex
 }
@@ -38,15 +39,16 @@ type Otari struct {
 // NewOtari builds a provisioner from the gateway configuration.
 func NewOtari(cfg config.Config, db *store.DB, cipher *auth.Cipher, logger *slog.Logger) *Otari {
 	return &Otari{
-		baseURL:     cfg.EffectiveOtariAdminURL(),
-		masterKey:   cfg.OtariMasterKey,
-		tenant:      cfg.OtariTenant,
-		budgetUSD:   cfg.LLMUserBudgetUSD,
-		budgetReset: cfg.LLMUserBudgetReset,
-		db:          db,
-		cipher:      cipher,
-		log:         logger,
-		client:      &http.Client{Timeout: 20 * time.Second},
+		baseURL:       cfg.EffectiveOtariAdminURL(),
+		masterKey:     cfg.OtariMasterKey,
+		tenant:        cfg.OtariTenant,
+		budgetUSD:     cfg.LLMUserBudgetUSD,
+		budgetReset:   cfg.LLMUserBudgetReset,
+		allowedModels: cfg.OtariAllowedModels,
+		db:            db,
+		cipher:        cipher,
+		log:           logger,
+		client:        &http.Client{Timeout: 20 * time.Second},
 	}
 }
 
@@ -109,6 +111,14 @@ func (o *Otari) cachedKey(ctx context.Context, userID string) (string, bool) {
 			record = updated
 		}
 	}
+	if !o.modelsMatch(record) {
+		updated, modelsErr := o.syncModels(ctx, record)
+		if modelsErr != nil {
+			o.log.Warn("sync user LLM model allow-list failed", "user", userID, "error", modelsErr)
+		} else {
+			record = updated
+		}
+	}
 	if record.SecretEnc == "" {
 		return "", false
 	}
@@ -160,21 +170,27 @@ func (o *Otari) provision(ctx context.Context, user store.User) (store.UserLLMKe
 	if minted.Key == "" {
 		return store.UserLLMKey{}, fmt.Errorf("otari returned an empty API key")
 	}
+	if len(o.allowedModels) > 0 {
+		if err := o.applyAllowedModels(ctx, remoteUser, minted.ID); err != nil {
+			return store.UserLLMKey{}, err
+		}
+	}
 	encrypted, err := o.cipher.Encrypt(minted.Key)
 	if err != nil {
 		return store.UserLLMKey{}, fmt.Errorf("encrypt user LLM key: %w", err)
 	}
 	record := store.UserLLMKey{
-		UserID:       user.ID,
-		RemoteUserID: remoteUser,
-		RemoteKeyID:  minted.ID,
-		SecretEnc:    encrypted,
-		KeyPrefix:    minted.KeyPrefix,
-		BudgetID:     budgetID,
-		BudgetUSD:    o.budgetUSD,
-		BudgetReset:  o.budgetReset,
-		State:        "ready",
-		CreatedAt:    time.Now().Unix(),
+		UserID:        user.ID,
+		RemoteUserID:  remoteUser,
+		RemoteKeyID:   minted.ID,
+		SecretEnc:     encrypted,
+		KeyPrefix:     minted.KeyPrefix,
+		BudgetID:      budgetID,
+		BudgetUSD:     o.budgetUSD,
+		BudgetReset:   o.budgetReset,
+		AllowedModels: strings.Join(o.allowedModels, ","),
+		State:         "ready",
+		CreatedAt:     time.Now().Unix(),
 	}
 	if err := o.db.SaveUserLLMKey(ctx, record); err != nil {
 		return store.UserLLMKey{}, err
@@ -219,6 +235,51 @@ func (o *Otari) syncBudget(ctx context.Context, record store.UserLLMKey) (store.
 	}
 	o.log.Info("synced per-user LLM budget", "user", record.UserID, "budget_usd", o.budgetUSD, "reset", o.budgetReset)
 	return record, nil
+}
+
+// modelsMatch reports whether the stored record already reflects the
+// configured model allow-list. The remote state is deliberately not compared:
+// Otari normalizes catalog-id entries into instance:model selectors, so a
+// text comparison against the raw configuration would never converge.
+func (o *Otari) modelsMatch(record store.UserLLMKey) bool {
+	return record.AllowedModels == strings.Join(o.allowedModels, ",")
+}
+
+// syncModels applies a model allow-list changed in the gateway configuration
+// without rotating the API key. A failure leaves the old list in place; the
+// next access retries.
+func (o *Otari) syncModels(ctx context.Context, record store.UserLLMKey) (store.UserLLMKey, error) {
+	if err := o.applyAllowedModels(ctx, record.RemoteUserID, record.RemoteKeyID); err != nil {
+		return record, err
+	}
+	record.AllowedModels = strings.Join(o.allowedModels, ",")
+	if err := o.db.SaveUserLLMKey(ctx, record); err != nil {
+		return record, err
+	}
+	o.log.Info("synced per-user LLM model allow-list", "user", record.UserID, "models", len(o.allowedModels))
+	return record, nil
+}
+
+// applyAllowedModels pushes the configured model list onto the remote user
+// (the ceiling new keys inherit) and onto one key. The remote state is never
+// compared first: Otari normalizes catalog-id entries into instance:model
+// selectors, so Niwari treats its own configuration as the source of truth
+// and re-applies it on every provisioning pass. An empty list is sent as null
+// to explicitly clear a previously applied restriction; provisioning skips the
+// call entirely when nothing was ever configured.
+func (o *Otari) applyAllowedModels(ctx context.Context, remoteUser, keyID string) error {
+	var models any
+	if len(o.allowedModels) > 0 {
+		models = o.allowedModels
+	}
+	body := map[string]any{"allowed_models": models}
+	if _, err := o.do(ctx, http.MethodPatch, "/users/"+url.PathEscape(remoteUser), body, nil); err != nil {
+		return err
+	}
+	if _, err := o.do(ctx, http.MethodPatch, "/keys/"+url.PathEscape(keyID), body, nil); err != nil {
+		return err
+	}
+	return nil
 }
 
 // DisableUser switches the Otari key off. It is idempotent.

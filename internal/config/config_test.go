@@ -139,3 +139,68 @@ func TestSharedKeyModeStillRequiresAKey(t *testing.T) {
 		t.Fatal("shared mode without a key accepted")
 	}
 }
+
+func TestOtariOriginDerivation(t *testing.T) {
+	cfg := Default()
+	cfg.LLMBaseURL = "http://100.64.0.1:8000/api/v1"
+	if got := cfg.EffectiveOtariAdminURL(); got != "http://100.64.0.1:8000/api/v1" {
+		t.Fatalf("admin URL = %q", got)
+	}
+	origin, err := cfg.EffectiveOtariOriginURL()
+	if err != nil {
+		t.Fatalf("origin derivation failed: %v", err)
+	}
+	if origin != "http://100.64.0.1:8000" {
+		t.Fatalf("origin = %q, want the management base without its path", origin)
+	}
+	cfg.OtariAdminURL = "https://otari.example.com/api"
+	origin, err = cfg.EffectiveOtariOriginURL()
+	if err != nil {
+		t.Fatalf("origin derivation failed: %v", err)
+	}
+	if origin != "https://otari.example.com" {
+		t.Fatalf("origin = %q, want an explicit admin URL to win over the LLM base", origin)
+	}
+	cfg.OtariAdminURL = ""
+	cfg.LLMBaseURL = ""
+	if _, err := cfg.EffectiveOtariOriginURL(); err == nil {
+		t.Fatal("missing LLM gateway URL accepted")
+	}
+}
+
+func TestOtariProxyAddrValidation(t *testing.T) {
+	cfg := Default()
+	cfg.LLMAPIKey = "tk-test"
+	cfg.OtariProxyAddr = "127.0.0.1:8081"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("proxy address without an LLM gateway URL accepted")
+	}
+	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
+	cfg.LLMAPIKey = "tk-test"
+	cfg.OtariProxyAddr = "not an address"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("malformed proxy address accepted")
+	}
+	cfg.OtariProxyAddr = cfg.ListenAddr
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("proxy address equal to the listen address accepted")
+	}
+	cfg.OtariProxyAddr = "127.0.0.1:8081"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid proxy address rejected: %v", err)
+	}
+
+	cfg.OtariSigninEmail = "operator@example.com"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("sign-in email without a password accepted")
+	}
+	cfg.OtariSigninEmail = ""
+	cfg.OtariSigninPass = "secret"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("sign-in password without an email accepted")
+	}
+	cfg.OtariSigninEmail = "operator@example.com"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("sign-in pair rejected: %v", err)
+	}
+}

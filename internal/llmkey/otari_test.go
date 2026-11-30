@@ -3,6 +3,7 @@ package llmkey
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -55,6 +56,20 @@ func (f *otariFake) count(method, path string) int {
 		}
 	}
 	return n
+}
+
+// lastBody returns the body of the most recent recorded call for a method
+// and path, or nil when none happened.
+func (f *otariFake) lastBody(method, path string) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var body map[string]any
+	for _, call := range f.calls {
+		if call.Method == method && call.Path == path {
+			body = call.Body
+		}
+	}
+	return body
 }
 
 func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
@@ -170,6 +185,7 @@ func newFixture(t *testing.T) (*Otari, *store.DB, *otariFake, string) {
 	cfg.LLMKeyMode = "per-user"
 	cfg.LLMUserBudgetUSD = 5
 	cfg.LLMUserBudgetReset = "calendar_month"
+	cfg.OtariAllowedModels = []string{"model-a", "model-b"}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return NewOtari(cfg, db, cipher, logger), db, fake, userID
 }
@@ -316,5 +332,108 @@ func TestKeyForUserSyncsChangedBudget(t *testing.T) {
 	}
 	if got := fake.count(http.MethodPut, "/budgets/niwari-"+userID+"-budget"); got != 2 {
 		t.Fatalf("budget PUT count = %d, want 2", got)
+	}
+}
+
+func TestKeyForUserAppliesModelAllowList(t *testing.T) {
+	provider, db, fake, userID := newFixture(t)
+	ctx := context.Background()
+
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatalf("KeyForUser: %v", err)
+	}
+	userPatch := fake.lastBody(http.MethodPatch, "/users/niwari-"+userID)
+	if userPatch == nil {
+		t.Fatal("provisioning did not push the model allow-list to the remote user")
+	}
+	if fmt.Sprint(userPatch["allowed_models"]) != "[model-a model-b]" {
+		t.Fatalf("remote user allowed_models = %v", userPatch["allowed_models"])
+	}
+	record, err := db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.AllowedModels != "model-a,model-b" {
+		t.Fatalf("record allowed models = %q", record.AllowedModels)
+	}
+	if keyPatch := fake.lastBody(http.MethodPatch, "/keys/key_new"); keyPatch == nil {
+		t.Fatal("provisioning did not push the model allow-list to the minted key")
+	} else if fmt.Sprint(keyPatch["allowed_models"]) != "[model-a model-b]" {
+		t.Fatalf("remote key allowed_models = %v", keyPatch["allowed_models"])
+	}
+
+	// A matching cached record makes no further remote calls.
+	before := len(fake.calls)
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != before {
+		t.Fatalf("matching allow-list still made %d remote calls", len(fake.calls)-before)
+	}
+}
+
+func TestKeyForUserSyncsChangedModelAllowList(t *testing.T) {
+	provider, db, fake, userID := newFixture(t)
+	ctx := context.Background()
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	provider.allowedModels = []string{"model-c"}
+
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatalf("KeyForUser after model change: %v", err)
+	}
+	userPatch := fake.lastBody(http.MethodPatch, "/users/niwari-"+userID)
+	if userPatch == nil || fmt.Sprint(userPatch["allowed_models"]) != "[model-c]" {
+		t.Fatalf("remote user allowed_models = %v", userPatch["allowed_models"])
+	}
+	if keyPatch := fake.lastBody(http.MethodPatch, "/keys/key_new"); keyPatch == nil || fmt.Sprint(keyPatch["allowed_models"]) != "[model-c]" {
+		t.Fatalf("remote key allowed_models = %v", keyPatch["allowed_models"])
+	}
+	record, err := db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.AllowedModels != "model-c" {
+		t.Fatalf("record allowed models = %q", record.AllowedModels)
+	}
+	if fake.count(http.MethodPost, "/keys") != 1 {
+		t.Fatal("model sync rotated the key")
+	}
+
+	// Clearing the configuration lifts the remote restriction again: the
+	// next access pushes null (not "deny all") and clears the record.
+	provider.allowedModels = nil
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatalf("KeyForUser after model clear: %v", err)
+	}
+	clearPatch := fake.lastBody(http.MethodPatch, "/keys/key_new")
+	if clearPatch == nil {
+		t.Fatal("clearing the list made no remote call")
+	}
+	if models, present := clearPatch["allowed_models"]; present && models != nil {
+		t.Fatalf("clear sent allowed_models = %v, want null", models)
+	}
+	record, err = db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.AllowedModels != "" {
+		t.Fatalf("record allowed models after clear = %q", record.AllowedModels)
+	}
+}
+
+func TestKeyForUserWithoutModelsLeavesRemoteAccessAlone(t *testing.T) {
+	provider, _, fake, userID := newFixture(t)
+	ctx := context.Background()
+	provider.allowedModels = nil
+
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range fake.calls {
+		if models, ok := call.Body["allowed_models"]; ok {
+			t.Fatalf("no configured list still sent allowed_models on %s %s: %v", call.Method, call.Path, models)
+		}
 	}
 }

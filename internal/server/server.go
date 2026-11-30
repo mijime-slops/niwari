@@ -61,6 +61,12 @@ type Server struct {
 	rate   map[string]*rateEntry
 	http   *http.Server
 
+	// otariProxy serves the Otari dashboard on its own listener so the
+	// dashboard's absolute /assets and /api/v1 paths keep working; nil when
+	// NIWARI_OTARI_PROXY_ADDR is unset.
+	otariOrigin *url.URL
+	otariProxy  *http.Server
+
 	connectionsMu sync.Mutex
 	connections   map[string]map[*connectionTracker]struct{}
 }
@@ -181,6 +187,25 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 			mux.HandleFunc("GET "+alias+"/{rest...}", s.requireUser(s.handleServiceAlias(def.Path)))
 		}
 	}
+	if cfg.OtariProxyAddr != "" {
+		originRaw, err := cfg.EffectiveOtariOriginURL()
+		if err != nil {
+			return nil, err
+		}
+		origin, err := parseOtariOrigin(originRaw)
+		if err != nil {
+			return nil, err
+		}
+		s.otariOrigin = origin
+		otariMux := http.NewServeMux()
+		otariMux.HandleFunc("/", s.requireOtariAdmin(s.handleOtariProxy))
+		s.otariProxy = &http.Server{
+			Addr:              cfg.OtariProxyAddr,
+			Handler:           otariMux,
+			ReadHeaderTimeout: 15 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+	}
 	s.http = &http.Server{
 		Addr: cfg.ListenAddr, Handler: securityHeaders(mux),
 		ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second,
@@ -190,6 +215,18 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 
 func (s *Server) ListenAndServe() error {
 	s.log.Info("gateway listening", "address", s.cfg.ListenAddr, "base_url", s.cfg.BaseURL)
+	if s.otariProxy != nil {
+		listener, err := net.Listen("tcp", s.otariProxy.Addr)
+		if err != nil {
+			return fmt.Errorf("listen otari dashboard proxy: %w", err)
+		}
+		s.log.Info("otari dashboard proxy listening", "address", s.otariProxy.Addr, "upstream", s.otariOrigin.String(), "note", "Niwari administrator access only")
+		go func() {
+			if err := s.otariProxy.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.log.Error("otari dashboard proxy stopped", "error", err)
+			}
+		}()
+	}
 	err := s.http.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -199,6 +236,11 @@ func (s *Server) ListenAndServe() error {
 
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.closeUserConnections("*")
+	if s.otariProxy != nil {
+		if err := s.otariProxy.Shutdown(ctx); err != nil {
+			s.log.Warn("otari dashboard proxy shutdown failed", "error", err)
+		}
+	}
 	return s.http.Shutdown(ctx)
 }
 
@@ -1191,7 +1233,9 @@ func internalTransport() *http.Transport {
 // filterCookies decides which client cookies reach a service container. The
 // gateway session cookie never leaves, token-auth services only see their own
 // auth cookies, and basic-auth services never see another service's auth
-// cookies.
+// cookies. Cookies of the Otari dashboard (acquired through the dashboard
+// proxy listener on the same host) are gateway-internal and never reach a
+// container either.
 func (s *Server) filterCookies(header http.Header, def config.ServiceDef) {
 	values := header.Values("Cookie")
 	if len(values) == 0 {
@@ -1206,6 +1250,9 @@ func (s *Server) filterCookies(header http.Header, def config.ServiceDef) {
 			}
 			name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
 			if name == sessionCookieName {
+				continue
+			}
+			if strings.HasPrefix(name, "otari_") {
 				continue
 			}
 			if def.Auth == config.ServiceAuthToken {
@@ -1284,7 +1331,7 @@ func filterSetCookie(header http.Header, def config.ServiceDef, secure bool) {
 				}
 			}
 			if !hasPath {
-				rewritten = append(rewritten, " Path=/dsh/")
+				rewritten = append(rewritten, " Path="+def.Path)
 			}
 			if secure && !hasSecure {
 				rewritten = append(rewritten, " Secure")

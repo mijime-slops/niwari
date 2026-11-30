@@ -27,7 +27,25 @@ When `NIWARI_OTARI_MASTER_KEY` is set (the default `auto` key mode), Niwari
 mints a separate Otari user, budget, and API key for every Niwari user on first
 use, and stores the encrypted key in the gateway database. The master key stays
 in `gateway.env`; it is never handed to a container. `NIWARI_LLM_API_KEY` is
-only needed for the shared mode or the explicit shared fallback.
+only needed for the shared mode or the explicit shared fallback. Restrict the
+models users may call on the Otari dashboard's Hosted providers page; the
+optional `NIWARI_OTARI_ALLOWED_MODELS` pushes a key-level allow-list instead,
+which does not apply to models served only through a hosted provider instance.
+
+To reach the Otari dashboard itself through Niwari, set
+`NIWARI_OTARI_PROXY_ADDR=127.0.0.1:8081` in `gateway.env` and expose it with a
+second serve port:
+
+```bash
+tailscale serve --bg --https=8444 127.0.0.1:8081
+```
+
+Only Niwari administrators get through. With `NIWARI_OTARI_SIGNIN_EMAIL`
+and `NIWARI_OTARI_SIGNIN_PASSWORD` set to the operator account, Niwari also
+signs the administrator in server-side and hands the dashboard session over on
+the same response, so no Otari login form appears; without them the dashboard
+keeps its own sign-in. The dashboard is a SPA with absolute paths, so it is
+proxied on a dedicated port instead of a sub-path.
 
 ## Niwari
 

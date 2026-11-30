@@ -225,6 +225,10 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_OTARI_ADMIN_URL` | `NIWARI_LLM_BASE_URL` | Otari管理APIのBase URL |
 | `NIWARI_OTARI_MASTER_KEY` | 未設定 | Otari管理API用master key（コンテナには渡さない） |
 | `NIWARI_OTARI_TENANT` | `niwari` | Otari上のユーザー／予算IDの接頭辞 |
+| `NIWARI_OTARI_PROXY_ADDR` | 未設定 | Otariダッシュボード転送用の追加待ち受けアドレス（例: `127.0.0.1:8081`）。Niwari管理者のみアクセス可 |
+| `NIWARI_OTARI_SIGNIN_EMAIL` | 未設定 | ダッシュボード自動ログイン用のoperatorメールアドレス（`_PASSWORD`とセットで設定） |
+| `NIWARI_OTARI_SIGNIN_PASSWORD` | 未設定 | ダッシュボード自動ログイン用のoperatorパスワード |
+| `NIWARI_OTARI_ALLOWED_MODELS` | 未設定 | 発行キーへ押し込むモデルallow-list（`instance:model`セレクターをそのままOtariへ送る。未設定なら適用しない） |
 | `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | 既定モデルID |
 | `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | UIで選択可能なモデルID |
 | `NIWARI_IDLE_TIMEOUT` | `30m` | 自動停止までの時間 |
@@ -307,6 +311,7 @@ OpenCodeにはOpenAI provider設定を生成し、dshには専用patchを生成�
 - Otari側にユーザー `niwari-<userID>`、予算 `niwari-<userID>-budget`、キー `niwari/<username>` を作成
 - 予算は既定で `$5`／`calendar_month`。`NIWARI_LLM_USER_BUDGET_USD` と `NIWARI_LLM_USER_BUDGET_RESET` で変更
 - キーのスコープは `inference:run` のみ
+- `NIWARI_OTARI_ALLOWED_MODELS` を設定した場合のみ、そのエントリーをそのままリモートユーザーとキーの `allowed_models` へ適用し、Otariがリクエストを拒否します。設定変更時は次回アクセスにキーをローテーションせず同期します
 - 発行したキーは `master.key` で暗号化して `gateway.db` に保存し、そのユーザーのコンテナにだけ `OTARI_API_KEY` / `NIWARI_LLM_API_KEY` として注入
 - ユーザー無効化でOtariキーも無効化、有効化で再開
 - 設定した予算を変更すると、次回アクセス時にOtari側の予算へ同期（キーはローテーションしない）
@@ -333,17 +338,46 @@ OpenCode GoをOtariのOpenAI-compatible providerとして使う場合、Otariの
 
 `NIWARI_LLM_API_KEY` は各ユーザーコンテナ内から参照できます。per-userモードではユーザー毎のキーと予算上限が適用されるため、`shared` モードを使う場合だけ専用キーと予算上限を設定し、信頼できるtailnet内でのみ利用してください。
 
+### Otariダッシュボードを開く（管理者のみ）
+
+Otariの設定画面（Provider・価格・予算・アカウントなど）は、Niwariが専用ポートでそのまま転送できます。ダッシュボードはSPAで絶対パス（`/assets`、`/api/v1`）を使うため、Niwariのパスの下に置くと壊れます。そのため**別ポートでoriginごと**転送します。
+
+```dotenv
+# gateway.env
+NIWARI_OTARI_PROXY_ADDR=127.0.0.1:8081
+```
+
+Tailscale Serveで2つ目のHTTPSポートを公開します:
+
+```bash
+tailscale serve --bg --https=8444 127.0.0.1:8081
+```
+
+- `https://<ホスト>.ts.net:8444/` を開くと、Niwariの**管理者セッションでのみ**Otariダッシュボードに届きます。未ログインなら通常のログインページへ、管理者以外は403です
+- NiwariのセッションCookieはOtariへ転送されません
+
+**ログインなしで開く（自動ログイン）**: `NIWARI_OTARI_SIGNIN_EMAIL` と `NIWARI_OTARI_SIGNIN_PASSWORD` にOtariのoperatorアカウント（セットアップで登録したもの）を設定すると、Niwariがサーバー側でサインインしてセッションCookieを同じレスポンスで渡します。ブラウザ側にOtariのログイン画面は出ません。ページを開くたびにNiwariがセッションの有効性を確認し、切れていれば再サインインします。credentialはgateway.env（0600推奨）に置かれ、ブラウザへ送られることはありません。未設定の場合、またはOtariが拒否した場合は、これまでどおりOtari自身のログイン画面が出ます
+
+  - セットアップ直後（operatorをまだclaimしていない）状態なら `NIWARI_OTARI_MASTER_KEY` だけでもサインインできます。一度でもemail/パスワードでclaimするとmaster keyでのサインインは拒否されるため、その後は `_SIGNIN_EMAIL` / `_SIGNIN_PASSWORD` を使ってください
+- Otari側のセッションCookieがユーザーコンテナへ流れることもありません（`otari_*` Cookieはコンテナ転送時に除去します）
+- 待ち受けアドレスのバインドに失敗するとゲートウェイは起動しません
+
 ### OtariでDeepSeek Flash／GLMだけを許可
 
-OtariダッシュボードのOpenCode Go Providerで、次を設定してください。
+モデル制限は2つの層でかかります。**ダッシュボードのHosted providersでモデルのservingを絞るのが主戦場**です（Niwariの構成に関係なく全キーへ効く）。
 
-- DeepSeek V4.1 Flashを有効
-- GLM 5.3／GLM 5.3 Flashを有効
-- 他ベンダーのモデルを無効
-- DeepSeek V4 Proを無効
-- `Serve unlisted models` を無効
+1. **Provider単位の配信制限**（ダッシュボードで設定、全キーへ効く）: OtariダッシュボードのOpenCode Go Providerで、次を設定してください
+   - DeepSeek V4.1 Flashを有効
+   - GLM 5.3／GLM 5.3 Flashを有効
+   - 他ベンダーのモデルを無効
+   - DeepSeek V4 Proを無効
+   - `Serve unlisted models` を無効
 
-Niwari用APIキーは推論スコープだけを付与し、Provider側でも上記3モデルだけを配信します。価格はOtariのPricing画面で設定してください。
+   これでNiwari経由のキーから呼べるのは上記3モデルだけになります。価格はOtariのPricing画面で設定してください
+
+2. **キー単位のallow-list**（`NIWARI_OTARI_ALLOWED_MODELS`、任意）: リモートユーザーと発行キーへ `allowed_models` を押し込みます。**エントリーはOtariの `instance:model` セレクター書式でなければ拒否されます**（例: `openai:gpt-4o`、`openai:*`、カタログID `mistralai/mistral-small-3`）。裸の別名（`deepseek-v4.1-flash` など）はallow-listには使えません
+
+   **重要な制限**: ダッシュボードで登録したHosted provider（DB管理のインスタンス）経由で**だけ**配信されるモデルは、allow-listエントリーで名指しできないため、この層では制限できません（設定すると全モデルが拒否され、コンテナ起動に失敗します）。Hosted provider運用ではこの変数を**未設定のまま**にして、層1のProvider設定で制限してください。any-llmのベンダープロバイダや `config.yml` の `providers:` で宣言したインスタンス経由なら有効です
 
 ## systemdで常時起動
 
@@ -385,6 +419,20 @@ CSRF失敗はユーザー名・User ID・IP・パスを記録し、監査ログ�
 dshの起動URLにはプロセス起動時に発行されたトークンが含まれるため、`podman logs` の閲覧権限にも注意してください。
 
 ## テスト
+
+### 静的解析とGitフック
+
+設定は `.golangci.yml`（golangci-lint）と `lefthook.yml`（Gitフック）にあります。miseを使う場合は `.mise.toml` でGo・golangci-lint・lefthookのバージョンを揃えられます。
+
+```bash
+mise install   # go / golangci-lint / lefthook を導入
+make hooks     # pre-commit: lint + go mod tidyの確認 / pre-push: go test
+make lint
+make fmt       # gofmt / goimports を適用
+make check     # lint + test
+```
+
+`make hooks` は `.git/hooks` にフックをインストールします。外す場合は `lefthook uninstall` を実行してください。
 
 ### Go＋Rapid
 
