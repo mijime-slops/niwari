@@ -4,7 +4,7 @@
    ========================================================================== */
 
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
 
   --bg: #fafafa;
   --surface: #ffffff;
@@ -33,6 +33,22 @@
   --ok: #1a7f37;
   --warn: #9a6700;
 
+  /* surfaces and details that are not simple palette swaps */
+  --topbar-bg: rgba(255, 255, 255, 0.86);
+  --selection: #dfe6fb;
+  --scrollbar: #d4d4d8;
+  --row-hover: #fafafa;
+  --line-hover: #c4c4c9;
+  --focus-ring: rgba(58, 92, 204, 0.13);
+
+  /* primary button: inverted text colour, resolved per theme */
+  --btn-bg: #18181b;
+  --btn-bg-hover: #2f2f36;
+  --btn-fg: #ffffff;
+
+  /* readable red for error text on --danger-soft */
+  --danger-text: #94231c;
+
   --radius: 10px;
   --radius-sm: 6px;
 
@@ -40,12 +56,63 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+/* ---------- Dark theme ----------
+   Follows the OS setting. Only neutral surfaces move; the accent is lifted
+   so it does not sink into the background, and the functional colours get
+   brighter while staying tinted rather than neon. */
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --bg: #101115;
+    --surface: #17181d;
+    --surface-subtle: #1c1d23;
+    --surface-hover: #22242b;
+
+    --line: #2b2e37;
+    --line-strong: #3d414d;
+
+    --text: #e8e9ed;
+    --text-secondary: #b4b7c0;
+    --muted: #9498a3;
+    --faint: #838894;
+
+    /* slightly brighter than the light accent, so links stay legible */
+    --accent: #8ba6ff;
+    --accent-hover: #b0c2ff;
+    --accent-soft: #1a2138;
+    --accent-line: #2f3c63;
+
+    --danger: #ff7b72;
+    --danger-soft: #2a1618;
+    --danger-line: #5a2a2a;
+    --danger-text: #ffb3ad;
+
+    --ok: #4cc38a;
+    --warn: #e3b341;
+
+    --topbar-bg: rgba(16, 17, 21, 0.86);
+    --selection: #2b3a66;
+    --scrollbar: #565b69;
+    --row-hover: #1e2027;
+    --line-hover: #4b505d;
+    /* a ring reads as a glow on dark, so keep it thin and low contrast */
+    --focus-ring: rgba(139, 166, 255, 0.28);
+
+    /* invert the primary button instead of keeping it dark on dark */
+    --btn-bg: #e8e9ed;
+    --btn-bg-hover: #ffffff;
+    --btn-fg: #14151a;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
 
 html {
-  scrollbar-color: #d4d4d8 transparent;
+  scrollbar-color: var(--scrollbar) transparent;
 }
 
 body {
@@ -58,7 +125,7 @@ body {
 }
 
 ::selection {
-  background: #dfe6fb;
+  background: var(--selection);
   color: inherit;
 }
 
@@ -85,7 +152,7 @@ a:hover {
   top: 0;
   z-index: 30;
   border-bottom: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.86);
+  background: var(--topbar-bg);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
@@ -440,7 +507,7 @@ textarea {
 input:hover,
 select:hover,
 textarea:hover {
-  border-color: #c4c4c9;
+  border-color: var(--line-hover);
 }
 
 input:focus,
@@ -448,7 +515,7 @@ select:focus,
 textarea:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(58, 92, 204, 0.13);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 input::placeholder {
@@ -459,8 +526,8 @@ select {
   appearance: none;
   padding-right: 30px;
   background-image:
-    linear-gradient(45deg, transparent 50%, #71717a 50%),
-    linear-gradient(135deg, #71717a 50%, transparent 50%);
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
   background-position:
     calc(100% - 15px) 50%,
     calc(100% - 10px) 50%;
@@ -475,10 +542,10 @@ button,
   justify-content: center;
   gap: 6px;
   padding: 8px 14px;
-  border: 1px solid var(--text);
+  border: 1px solid var(--btn-bg);
   border-radius: var(--radius-sm);
-  background: var(--text);
-  color: #ffffff;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
   font: inherit;
   font-size: 13.5px;
   font-weight: 500;
@@ -488,9 +555,9 @@ button,
 
 button:hover,
 .button:hover {
-  background: #2f2f36;
-  border-color: #2f2f36;
-  color: #ffffff;
+  background: var(--btn-bg-hover);
+  border-color: var(--btn-bg-hover);
+  color: var(--btn-fg);
   text-decoration: none;
 }
 
@@ -502,7 +569,7 @@ button:hover,
 
 .button.ghost:hover {
   background: var(--surface-hover);
-  border-color: #c4c4c9;
+  border-color: var(--line-hover);
   color: var(--text);
 }
 
@@ -599,7 +666,7 @@ button:hover,
 .table-wrap::-webkit-scrollbar-thumb {
   border: 3px solid transparent;
   border-radius: 999px;
-  background: #d4d4d8;
+  background: var(--scrollbar);
   background-clip: padding-box;
 }
 
@@ -647,7 +714,7 @@ tbody tr {
 }
 
 tbody tr:hover {
-  background: #fafafa;
+  background: var(--row-hover);
 }
 
 .actions {
@@ -841,7 +908,7 @@ tbody tr:hover {
 .error {
   border-left-color: var(--danger);
   background: var(--danger-soft);
-  color: #94231c;
+  color: var(--danger-text);
 }
 
 .flash {
