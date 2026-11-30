@@ -1,0 +1,370 @@
+package server
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mijime-slops/niwari/internal/config"
+)
+
+type connectionTracker struct {
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	server *Server
+	userID string
+	closed bool
+}
+
+func (s *Server) trackConnections(userID string) *connectionTracker {
+	tracker := &connectionTracker{conns: make(map[net.Conn]struct{}), server: s, userID: userID}
+	s.connectionsMu.Lock()
+	if s.connections[userID] == nil {
+		s.connections[userID] = make(map[*connectionTracker]struct{})
+	}
+	s.connections[userID][tracker] = struct{}{}
+	s.connectionsMu.Unlock()
+	return tracker
+}
+
+func (t *connectionTracker) add(conn net.Conn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		_ = conn.Close()
+		return
+	}
+	t.conns[conn] = struct{}{}
+}
+
+func (t *connectionTracker) remove(conn net.Conn) {
+	t.mu.Lock()
+	delete(t.conns, conn)
+	empty := len(t.conns) == 0
+	t.mu.Unlock()
+	if empty {
+		t.close()
+	}
+}
+
+func (t *connectionTracker) setDeadline(deadline time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for conn := range t.conns {
+		_ = conn.SetDeadline(deadline)
+	}
+}
+
+func (t *connectionTracker) close() {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
+	t.closed = true
+	conns := make([]net.Conn, 0, len(t.conns))
+	for conn := range t.conns {
+		conns = append(conns, conn)
+	}
+	t.conns = make(map[net.Conn]struct{})
+	t.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+	t.server.connectionsMu.Lock()
+	delete(t.server.connections[t.userID], t)
+	if len(t.server.connections[t.userID]) == 0 {
+		delete(t.server.connections, t.userID)
+	}
+	t.server.connectionsMu.Unlock()
+}
+
+type trackedConn struct {
+	net.Conn
+	tracker *connectionTracker
+	once    sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	var err error
+	c.once.Do(func() {
+		err = c.Conn.Close()
+		c.tracker.remove(c)
+	})
+	return err
+}
+
+func (s *Server) closeUserConnections(userID string) {
+	s.connectionsMu.Lock()
+	trackers := make([]*connectionTracker, 0)
+	if userID == "*" {
+		for _, userTrackers := range s.connections {
+			for tracker := range userTrackers {
+				trackers = append(trackers, tracker)
+			}
+		}
+	} else {
+		for tracker := range s.connections[userID] {
+			trackers = append(trackers, tracker)
+		}
+	}
+	s.connectionsMu.Unlock()
+	for _, tracker := range trackers {
+		tracker.close()
+	}
+}
+
+func (s *Server) trackedTransport(userID string) (*http.Transport, *connectionTracker) {
+	transport := internalTransport()
+	tracker := s.trackConnections(userID)
+	baseDial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := baseDial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		tracked := &trackedConn{Conn: conn, tracker: tracker}
+		tracker.add(tracked)
+		return tracked, nil
+	}
+	return transport, tracker
+}
+
+func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	def, trimmed, matchedMount, reason := s.resolveService(r, session)
+	if reason != "" {
+		writeJSONError(w, http.StatusBadRequest, reason)
+		return
+	}
+	if def.Name == "" {
+		writeJSONError(w, http.StatusNotFound, "no service is mounted here")
+		return
+	}
+	trackActive := !isEventStream(trimmed)
+	// An admin viewing another user's containers proxies as that user.
+	proxyUser := effectiveUser(session)
+	lease, err := s.manager.Acquire(r.Context(), proxyUser.ID, def.Name, trackActive)
+	if err != nil {
+		s.log.Warn("acquire instance failed", "user", proxyUser.ID, "actor", session.UserID, "service", def.Name, "error", err)
+		data := s.viewDataFor(session)
+		data.Error = def.Title + "を起動できませんでした。管理者にお問い合わせください。"
+		s.render(w, http.StatusServiceUnavailable, "error.html", data)
+		return
+	}
+	defer lease.Release()
+	if def.Auth == config.ServiceAuthToken && r.Method == http.MethodGet && r.URL.Path == def.Path && r.URL.Query().Get("token") == "" && !hasLaunchCookie(r, def) {
+		token, tokenErr := lease.EnsureToken(r.Context())
+		if tokenErr != nil {
+			s.log.Warn("get launch token failed", "user", proxyUser.ID, "actor", session.UserID, "instance", lease.Instance.ID, "error", tokenErr)
+			data := s.viewDataFor(session)
+			data.Error = def.Title + "を起動できませんでした。管理者にお問い合わせください。"
+			s.render(w, http.StatusServiceUnavailable, "error.html", data)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.Redirect(w, r, def.Path+"?token="+url.QueryEscape(token), http.StatusSeeOther)
+		return
+	}
+	target := &url.URL{Scheme: "http", Host: lease.Endpoint}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	originalDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		originalDirector(req)
+		req.Host = r.Host
+		s.filterCookies(req.Header, def)
+		req.Header.Del("Authorization")
+		req.Header.Del("X-CSRF-Token")
+		req.Header.Del(serviceHeader)
+		if def.Auth == config.ServiceAuthBasic {
+			req.SetBasicAuth(def.Name, lease.Password)
+		}
+		req.Header.Set("X-Forwarded-Host", r.Host)
+		req.Header.Set("X-Forwarded-Proto", forwardedProto(r))
+		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
+			// The panel is injected into HTML navigations, which needs the
+			// body uncompressed.
+			req.Header.Set("Accept-Encoding", "identity")
+		}
+	}
+	proxy.FlushInterval = -1
+	transport, tracker := s.trackedTransport(session.UserID)
+	defer tracker.close()
+	proxy.Transport = transport
+	rootFallback := trimmed == r.URL.Path
+	secrets := s.responseSecrets(def, lease)
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		// The backend's own auth stays invisible to the outside.
+		resp.Header.Del("WWW-Authenticate")
+		// Root responses depend on the caller (header selection, per-user
+		// default root), so keep any cache honest about it.
+		if rootFallback {
+			resp.Header.Add("Vary", serviceHeader)
+			resp.Header.Add("Vary", "Cookie")
+		}
+		filterSetCookie(resp.Header, def, s.cfg.CookieSecure || forwardedProto(r) == "https")
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			tracker.setDeadline(time.Unix(session.ExpiresAt, 0))
+		}
+		if def.Auth == config.ServiceAuthToken && resp.StatusCode == http.StatusUnauthorized && r.Method == http.MethodGet && r.URL.Path == def.Path {
+			token, tokenErr := lease.RefreshToken(r.Context())
+			if tokenErr != nil {
+				return tokenErr
+			}
+			resp.Body.Close()
+			resp.Body = io.NopCloser(strings.NewReader(""))
+			resp.ContentLength = 0
+			resp.Header.Del("Content-Type")
+			resp.Header.Del("Content-Length")
+			resp.StatusCode = http.StatusSeeOther
+			resp.Status = "303 See Other"
+			resp.Header.Set("Location", def.Path+"?token="+url.QueryEscape(token))
+			resp.Header.Set("Cache-Control", "no-store")
+			resp.Header.Set("Referrer-Policy", "no-referrer")
+		}
+		scrubSecrets(resp, secrets)
+		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
+			injectControlPanel(resp, s.controlPanel(session))
+		}
+		return nil
+	}
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		s.log.Warn("proxy error", "user", session.UserID, "service", def.Name, "instance", lease.Instance.ID, "error", err)
+		s.manager.Invalidate(lease.Instance.ID)
+		http.Error(w, def.Title+" backend is unavailable", http.StatusBadGateway)
+	}
+	if matchedMount {
+		http.StripPrefix(def.StripPrefix(), proxy).ServeHTTP(w, r)
+		return
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+func internalTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return transport
+}
+
+// filterCookies decides which client cookies reach a service container. The
+// gateway session cookie never leaves, token-auth services only see their own
+// auth cookies, and basic-auth services never see another service's auth
+// cookies. Cookies of the Otari dashboard (acquired through the dashboard
+// proxy listener on the same host) are gateway-internal and never reach a
+// container either.
+func (s *Server) filterCookies(header http.Header, def config.ServiceDef) {
+	values := header.Values("Cookie")
+	if len(values) == 0 {
+		return
+	}
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, part := range strings.Split(value, ";") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
+			if name == sessionCookieName {
+				continue
+			}
+			if strings.HasPrefix(name, "otari_") {
+				continue
+			}
+			if def.Auth == config.ServiceAuthToken {
+				if !strings.HasPrefix(name, def.AuthCookiePrefix()) {
+					continue
+				}
+			} else {
+				drop := false
+				for _, other := range s.cfg.Services {
+					if other.Auth == config.ServiceAuthToken && strings.HasPrefix(name, other.AuthCookiePrefix()) {
+						drop = true
+						break
+					}
+				}
+				if drop {
+					continue
+				}
+			}
+			for _, legacy := range legacySessionCookieNames {
+				if name == legacy {
+					name = ""
+					break
+				}
+			}
+			if name != "" {
+				kept = append(kept, part)
+			}
+		}
+	}
+	header.Del("Cookie")
+	if len(kept) > 0 {
+		header.Set("Cookie", strings.Join(kept, "; "))
+	}
+}
+
+func hasLaunchCookie(r *http.Request, def config.ServiceDef) bool {
+	for _, cookie := range r.Cookies() {
+		if strings.HasPrefix(cookie.Name, def.AuthCookiePrefix()) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterSetCookie(header http.Header, def config.ServiceDef, secure bool) {
+	values := header.Values("Set-Cookie")
+	if len(values) == 0 {
+		return
+	}
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		name := strings.TrimSpace(strings.SplitN(value, "=", 2)[0])
+		if name == sessionCookieName || name == "ocg_session" {
+			continue
+		}
+		if def.Auth == config.ServiceAuthToken && strings.HasPrefix(name, def.AuthCookiePrefix()) {
+			parts := strings.Split(value, ";")
+			rewritten := make([]string, 0, len(parts)+1)
+			hasPath := false
+			hasSecure := false
+			for i, part := range parts {
+				trimmed := strings.TrimSpace(part)
+				lower := strings.ToLower(trimmed)
+				if i == 0 {
+					rewritten = append(rewritten, part)
+					continue
+				}
+				if strings.HasPrefix(lower, "path=") {
+					rewritten = append(rewritten, " Path="+def.Path)
+					hasPath = true
+				} else if strings.HasPrefix(lower, "secure=") || lower == "secure" {
+					hasSecure = true
+					rewritten = append(rewritten, part)
+				} else {
+					rewritten = append(rewritten, part)
+				}
+			}
+			if !hasPath {
+				rewritten = append(rewritten, " Path="+def.Path)
+			}
+			if secure && !hasSecure {
+				rewritten = append(rewritten, " Secure")
+			}
+			value = strings.Join(rewritten, ";")
+		}
+		kept = append(kept, value)
+	}
+	header.Del("Set-Cookie")
+	for _, value := range kept {
+		header.Add("Set-Cookie", value)
+	}
+}
