@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -71,6 +72,8 @@ type Server struct {
 
 	// dummyHash equalizes login timing for unknown usernames.
 	dummyHash string
+
+	trustedProxies []netip.Prefix
 }
 
 type rateEntry struct {
@@ -161,6 +164,11 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		return nil, fmt.Errorf("hash dummy password: %w", err)
 	}
 	s := &Server{cfg: cfg, store: db, manager: m, log: logger, tmpl: templates, rate: make(map[string]*rateEntry), connections: make(map[string]map[*connectionTracker]struct{}), dummyHash: dummyHash}
+	trustedProxies, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	s.trustedProxies = trustedProxies
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /niwari/healthz", s.handleHealth)
@@ -480,7 +488,7 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost && !s.validCSRF(r, session.CSRFToken) {
-			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", clientIP(r), "has_csrf", r.FormValue("csrf") != "")
+			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
 			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "")
 			data := s.viewDataFor(session)
 			data.Error = "CSRFトークンが無効です"
@@ -520,7 +528,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if !s.allowLogin(ip + "|" + strings.ToLower(username)) {
 		s.render(w, http.StatusTooManyRequests, "login.html", viewData{Error: "試行回数が多すぎます。しばらく待ってください。"})
 		return
@@ -582,15 +590,77 @@ func (s *Server) allowLogin(key string) bool {
 	return entry.Count <= 8
 }
 
-func clientIP(r *http.Request) string {
-	if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); forwarded != "" {
-		return forwarded
+// parseTrustedProxies parses the configured trusted-proxy list. An empty
+// list trusts loopback only, which matches the standard deployment where
+// a local TLS terminator (tailscale serve) is the only proxy in front.
+func parseTrustedProxies(list []string) ([]netip.Prefix, error) {
+	if len(list) == 0 {
+		return []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.0/8"),
+			netip.MustParsePrefix("::1/128"),
+		}, nil
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
+	prefixes := make([]netip.Prefix, 0, len(list))
+	for _, entry := range list {
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy %q: not a CIDR or IP address", entry)
+		}
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
 	}
-	return r.RemoteAddr
+	return prefixes, nil
+}
+
+func (s *Server) trustedProxy(ip netip.Addr) bool {
+	for _, prefix := range s.trustedProxies {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP resolves the client address used for rate limiting and audit
+// logs. X-Forwarded-For is honored only when the direct peer is a
+// trusted proxy; the chain is then walked from the right, skipping
+// trusted hops, so an entry a client injected at the front of the chain
+// is never believed.
+func (s *Server) clientIP(r *http.Request) string {
+	peer, ok := remoteAddrIP(r.RemoteAddr)
+	if !ok {
+		return r.RemoteAddr
+	}
+	if !s.trustedProxy(peer) {
+		return peer.String()
+	}
+	client := peer
+	entries := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(entries) - 1; i >= 0; i-- {
+		addr, err := netip.ParseAddr(strings.TrimSpace(entries[i]))
+		if err != nil {
+			break
+		}
+		client = addr.Unmap()
+		if !s.trustedProxy(client) {
+			break
+		}
+	}
+	return client.String()
+}
+
+func remoteAddrIP(remoteAddr string) (netip.Addr, bool) {
+	if addrPort, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		return addrPort.Addr().Unmap(), true
+	}
+	addr, err := netip.ParseAddr(remoteAddr)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

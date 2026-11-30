@@ -49,9 +49,14 @@ type Config struct {
 	SetupTTL     time.Duration
 	CookieSecure bool
 	ControlPanel bool // inject a Niwari panel into proxied HTML pages
-	Memory       string
-	CPUs         string
-	PIDs         int
+
+	// TrustedProxies lists CIDRs (or bare IPs) whose X-Forwarded-For
+	// headers the server may trust when resolving the client address.
+	// Empty means loopback only: the local TLS terminator.
+	TrustedProxies []string
+	Memory         string
+	CPUs           string
+	PIDs           int
 
 	ServicesFile string
 	Services     []ServiceDef
@@ -89,6 +94,7 @@ func Default() Config {
 		SetupTTL:            durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
 		CookieSecure:        boolEnv("NIWARI_COOKIE_SECURE", true),
 		ControlPanel:        boolEnv("NIWARI_CONTROL_PANEL", true),
+		TrustedProxies:      splitEnv("NIWARI_TRUSTED_PROXIES", ""),
 		Memory:              env("NIWARI_MEMORY", "4g"),
 		CPUs:                env("NIWARI_CPUS", "2"),
 		PIDs:                intEnv("NIWARI_PIDS", 512),

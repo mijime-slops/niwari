@@ -163,7 +163,7 @@ func (s *Server) ensureOtariSession(w http.ResponseWriter, r *http.Request) {
 	for _, cookie := range cookies {
 		w.Header().Add("Set-Cookie", cookie)
 	}
-	s.log.Info("signed the administrator into the Otari dashboard", "remote", clientIP(r))
+	s.log.Info("signed the administrator into the Otari dashboard", "remote", s.clientIP(r))
 }
 
 // otariCredential picks the credential for the auto sign-in: the operator
