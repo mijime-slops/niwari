@@ -330,6 +330,14 @@ func (l *Lease) Release() {
 	})
 }
 
+// Touch records activity for an instance without leasing it. A
+// long-lived event stream calls it periodically: the stream can stay
+// open for a whole generation without any other request, and without
+// this the idle reaper would stop the instance mid-generation.
+func (m *Manager) Touch(ctx context.Context, instanceID string) {
+	m.touchActivity(ctx, instanceID, false)
+}
+
 func (m *Manager) touchActivity(ctx context.Context, instanceID string, force bool) {
 	m.touchMu.Lock()
 	defer m.touchMu.Unlock()
@@ -511,6 +519,7 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 		ServicePath: def.Path, ServiceAuth: def.Auth,
 		HealthMethod: def.HealthMethod, HealthPath: def.HealthPath, HealthAuth: def.HealthAuth,
 		TokenPattern: def.TokenPattern, Command: def.Command, Env: env, Workdir: def.Workdir,
+		TmpExec:     def.TmpExec,
 		ConfigFiles: configFiles, Mounts: mounts,
 		LLMBaseURL: m.cfg.LLMBaseURL, LLMAPIKey: llmKey, LLMModel: m.cfg.LLMModel, LLMModels: m.cfg.LLMModels,
 		OpenCodeWorktreeDir: m.cfg.OpenCodeWorktreeDir,

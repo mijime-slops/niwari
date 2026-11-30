@@ -159,6 +159,13 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lease.Release()
+	if !trackActive {
+		// Event streams stay open without any other request, so keep
+		// the activity clock moving while this one is in flight. The
+		// stream still does not count as an active connection, so an
+		// admin Stop is never blocked by it.
+		go s.touchWhileStreaming(r.Context(), lease.Instance.ID)
+	}
 	if def.Auth == config.ServiceAuthToken && r.Method == http.MethodGet && r.URL.Path == def.Path && r.URL.Query().Get("token") == "" && !hasLaunchCookie(r, def) {
 		token, tokenErr := lease.EnsureToken(r.Context())
 		if tokenErr != nil {
@@ -253,6 +260,25 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// touchWhileStreaming bumps an instance's activity clock once a minute
+// until the stream's request ends. touchActivity throttles the actual
+// store writes to one per 30 seconds, so this stays cheap however long
+// the stream runs.
+func (s *Server) touchWhileStreaming(ctx context.Context, instanceID string) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			touchCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			s.manager.Touch(touchCtx, instanceID)
+			cancel()
+		}
+	}
 }
 
 func internalTransport() *http.Transport {

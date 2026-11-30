@@ -512,3 +512,31 @@ func TestPerUserKeyProvisioningFailureBlocksAcquire(t *testing.T) {
 		t.Fatal("Acquire succeeded without a per-user key")
 	}
 }
+
+func TestTouchUpdatesActivity(t *testing.T) {
+	m, db, _, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	// Wind the stored activity clock back and forget the throttle
+	// timestamp Acquire recorded, so Touch has to write.
+	old := time.Now().Add(-time.Hour).Unix()
+	if err := db.TouchInstanceActivity(ctx, lease.Instance.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	m.touchMu.Lock()
+	delete(m.lastTouch, lease.Instance.ID)
+	m.touchMu.Unlock()
+	m.Touch(ctx, lease.Instance.ID)
+	instance, err := db.GetInstance(ctx, lease.Instance.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.LastActivityAt <= old {
+		t.Fatalf("LastActivityAt = %d, want it refreshed past %d", instance.LastActivityAt, old)
+	}
+}
