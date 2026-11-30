@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -80,6 +81,7 @@ type testEnv struct {
 	server   *httptest.Server
 	db       *store.DB
 	manager  *manager.Manager
+	cipher   *auth.Cipher
 	admin    string
 	password string
 }
@@ -143,7 +145,7 @@ func newTestEnvWith(t *testing.T, backend http.HandlerFunc, mutate func(*config.
 	hash, _ := auth.HashPassword(password)
 	adminID, _ := ids.New("usr")
 	_, _ = db.CreateUser(context.Background(), store.User{ID: adminID, Username: "admin", PasswordHash: hash, Role: auth.RoleAdmin, Status: auth.StatusActive})
-	return &testEnv{server: httpServer, db: db, manager: m, admin: adminID, password: password}
+	return &testEnv{server: httpServer, db: db, manager: m, cipher: cipher, admin: adminID, password: password}
 }
 
 func (e *testEnv) client(t *testing.T) *http.Client {
@@ -287,6 +289,85 @@ func TestAdminCSRFAndAuthorization(t *testing.T) {
 	resp, _ = doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin", nil)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("member admin status = %d", resp.StatusCode)
+	}
+}
+
+func TestAdminCanViewAnotherUsersContainer(t *testing.T) {
+	var gotUser, gotPassword string
+	backend := func(w http.ResponseWriter, r *http.Request) {
+		gotUser, gotPassword, _ = r.BasicAuth()
+		_, _ = io.WriteString(w, "ok")
+	}
+	e := newTestEnv(t, backend)
+	ctx := context.Background()
+	client := login(t, e, "admin", e.password)
+
+	hash, _ := auth.HashPassword("muse password 123")
+	memberID, _ := ids.New("usr")
+	if _, err := e.db.CreateUser(ctx, store.User{ID: memberID, Username: "muse", PasswordHash: hash, Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	service, err := e.db.GetServiceByName(ctx, "opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := e.cipher.Encrypt("muse-container-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instanceID, _ := ids.New("ins")
+	instance, err := e.db.CreateInstance(ctx, store.Instance{
+		ID: instanceID, UserID: memberID, ServiceID: service.ID,
+		ContainerName: "niwari-opencode-muse", VolumeName: "niwari-opencode-muse-data",
+		NetworkName: "niwari-opencode-muse-net", BackendPasswordEnc: enc, State: "stopped",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, adminPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	csrf := csrfFrom(t, adminPage)
+	resp, _ := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/instances/"+instance.ID+"/access", url.Values{"csrf": {csrf}})
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
+		t.Fatalf("access status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// The root proxy now uses muse's instance and credentials.
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/", nil)
+	if resp.StatusCode != http.StatusOK || body != "ok" {
+		t.Fatalf("proxied status=%d body=%s", resp.StatusCode, body)
+	}
+	if gotUser != "opencode" || gotPassword != "muse-container-password" {
+		t.Fatalf("proxied as user=%q password=%q", gotUser, gotPassword)
+	}
+	if _, err := e.db.GetInstanceByUserService(ctx, e.admin, service.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("admin instance was created during view-as: %v", err)
+	}
+
+	// The admin page marks the target, and exit restores the admin's context.
+	_, adminPage = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	if !strings.Contains(adminPage, "muse") || !strings.Contains(adminPage, "表示中") {
+		t.Fatalf("admin page does not show the view-as target: %s", adminPage)
+	}
+	resp, _ = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/access/exit", url.Values{"csrf": {csrf}})
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/niwari/admin" {
+		t.Fatalf("exit status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	doRequest(t, client, http.MethodGet, e.server.URL+"/", nil)
+	if gotPassword == "muse-container-password" {
+		t.Fatal("still proxying as the target after exit")
+	}
+}
+
+func TestMemberCannotViewAnotherUsersContainer(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	hash, _ := auth.HashPassword("muse password 123")
+	memberID, _ := ids.New("usr")
+	_, _ = e.db.CreateUser(context.Background(), store.User{ID: memberID, Username: "muse", PasswordHash: hash, Role: auth.RoleMember, Status: auth.StatusActive})
+	member := login(t, e, "muse", "muse password 123")
+	resp, _ := doRequest(t, member, http.MethodPost, e.server.URL+"/niwari/admin/instances/ins_anything/access", url.Values{"csrf": {"x"}})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member access status = %d", resp.StatusCode)
 	}
 }
 

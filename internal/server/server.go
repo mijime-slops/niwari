@@ -86,17 +86,19 @@ type serviceLink struct {
 }
 
 type viewData struct {
-	User      *store.User
-	CSRF      template.HTML
-	Flash     string
-	Error     string
-	Username  string
-	Token     string
-	Users     []store.User
-	Instances []store.InstanceView
-	Audit     []store.AuditLog
-	SetupURL  string
-	Services  []serviceLink
+	User          *store.User
+	CSRF          template.HTML
+	Flash         string
+	Error         string
+	Username      string
+	Token         string
+	Users         []store.User
+	Instances     []store.InstanceView
+	Audit         []store.AuditLog
+	SetupURL      string
+	Services      []serviceLink
+	ViewAs        *store.User
+	ViewAsService string
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -142,6 +144,8 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/start", s.requireAdmin(s.handleInstanceStart))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/stop", s.requireAdmin(s.handleInstanceStop))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/delete", s.requireAdmin(s.handleInstanceDelete))
+	mux.HandleFunc("POST /niwari/admin/instances/{id}/access", s.requireAdmin(s.handleInstanceAccess))
+	mux.HandleFunc("POST /niwari/admin/access/exit", s.requireAdmin(s.handleInstanceAccessExit))
 	// Legacy gateway paths keep working through redirects so existing
 	// bookmarks and already-handed-out setup links survive the move.
 	legacy := http.HandlerFunc(redirectLegacy)
@@ -365,7 +369,49 @@ func (s *Server) currentSession(r *http.Request) (*store.Session, error) {
 	if session.User.Status != auth.StatusActive {
 		return nil, store.ErrSessionExpired
 	}
+	s.resolveViewAs(r.Context(), &session)
 	return &session, nil
+}
+
+// resolveViewAs loads the target of an admin's "view as" session. If the
+// actor is no longer an admin or the target is gone or disabled, the override
+// is cleared so the session falls back to the actor.
+func (s *Server) resolveViewAs(ctx context.Context, session *store.Session) {
+	if session.ViewAsUserID == "" {
+		return
+	}
+	if session.User.Role != auth.RoleAdmin {
+		_ = s.store.SetSessionViewAs(ctx, session.ID, "", "")
+		session.ViewAsUserID, session.ViewAsService = "", ""
+		return
+	}
+	target, err := s.store.GetUser(ctx, session.ViewAsUserID)
+	if err != nil || target.Status != auth.StatusActive {
+		_ = s.store.SetSessionViewAs(ctx, session.ID, "", "")
+		session.ViewAsUserID, session.ViewAsService = "", ""
+		return
+	}
+	session.ViewAsUser = &target
+}
+
+// effectiveUser is the user whose containers the session proxies: the admin's
+// view-as target while one is active, otherwise the session's own user.
+func effectiveUser(session *store.Session) *store.User {
+	if session.ViewAsUser != nil {
+		return session.ViewAsUser
+	}
+	return &session.User
+}
+
+// viewDataFor seeds a page with the actor, CSRF token and any active view-as
+// target so the shared layout can show who is being viewed.
+func (s *Server) viewDataFor(session *store.Session) viewData {
+	data := viewData{User: &session.User, CSRF: csrfField(session.CSRFToken)}
+	if session.ViewAsUser != nil {
+		data.ViewAs = session.ViewAsUser
+		data.ViewAsService = session.ViewAsService
+	}
+	return data
 }
 
 func (s *Server) setSession(w http.ResponseWriter, session store.Session, token string) {
@@ -468,13 +514,17 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		session := r.Context().Value(sessionKey{}).(*store.Session)
 		if session.User.Role != auth.RoleAdmin {
-			s.render(w, http.StatusForbidden, "error.html", viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Error: "管理者権限が必要です"})
+			data := s.viewDataFor(session)
+			data.Error = "管理者権限が必要です"
+			s.render(w, http.StatusForbidden, "error.html", data)
 			return
 		}
 		if r.Method == http.MethodPost && !s.validCSRF(r, session.CSRFToken) {
 			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", clientIP(r), "has_csrf", r.FormValue("csrf") != "")
 			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "")
-			s.render(w, http.StatusForbidden, "error.html", viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Error: "CSRFトークンが無効です"})
+			data := s.viewDataFor(session)
+			data.Error = "CSRFトークンが無効です"
+			s.render(w, http.StatusForbidden, "error.html", data)
 			return
 		}
 		next(w, r)
@@ -634,7 +684,8 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
-	data := viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Flash: r.URL.Query().Get("flash")}
+	data := s.viewDataFor(session)
+	data.Flash = r.URL.Query().Get("flash")
 	data.Users, _ = s.store.ListUsers(r.Context())
 	data.Instances, _ = s.store.ListInstanceViews(r.Context())
 	data.Audit, _ = s.store.ListAudit(r.Context(), 50)
@@ -789,13 +840,79 @@ func (s *Server) handleInstanceDelete(w http.ResponseWriter, r *http.Request) {
 	s.renderAdmin(w, r, "インスタンスとVolumeを削除しました", "")
 }
 
+// handleInstanceAccess lets an admin proxy another user's container. The
+// session keeps acting as the admin for authorization and auditing, while
+// service resolution and acquisition use the target user.
+func (s *Server) handleInstanceAccess(w http.ResponseWriter, r *http.Request) {
+	instance, err := s.store.GetInstance(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.adminError(w, r, "インスタンスが見つかりません")
+		return
+	}
+	target, err := s.store.GetUser(r.Context(), instance.UserID)
+	if err != nil {
+		s.adminError(w, r, "ユーザーが見つかりません")
+		return
+	}
+	if target.Status != auth.StatusActive {
+		s.adminError(w, r, "無効なユーザーのコンテナにはアクセスできません")
+		return
+	}
+	service, err := s.store.GetService(r.Context(), instance.ServiceID)
+	if err != nil {
+		s.adminError(w, r, "サービスが見つかりません")
+		return
+	}
+	session := sessionFrom(r)
+	if target.ID == session.UserID {
+		// Opening one's own instance is a normal service entry, not view-as.
+		_ = s.store.SetSessionViewAs(r.Context(), session.ID, "", "")
+		http.Redirect(w, r, s.serviceEntry(service.Name), http.StatusSeeOther)
+		return
+	}
+	if err := s.store.SetSessionViewAs(r.Context(), session.ID, target.ID, service.Name); err != nil {
+		s.log.Error("set view-as failed", "admin", session.UserID, "target", target.ID, "error", err)
+		s.adminError(w, r, "コンテナへのアクセスを開始できませんでした")
+		return
+	}
+	_ = s.audit(r.Context(), session.UserID, "admin_instance_access", target.ID, instance.ID)
+	http.Redirect(w, r, s.serviceEntry(service.Name), http.StatusSeeOther)
+}
+
+// serviceEntry is the URL that opens a service for the session's effective
+// user: "/" for root services, the mount path otherwise.
+func (s *Server) serviceEntry(name string) string {
+	if def, ok := s.cfg.ServiceByName(name); ok && def.Path != "/" {
+		return def.Path
+	}
+	return "/"
+}
+
+func (s *Server) handleInstanceAccessExit(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	target := session.ViewAsUserID
+	if err := s.store.SetSessionViewAs(r.Context(), session.ID, "", ""); err != nil {
+		s.log.Error("clear view-as failed", "admin", session.UserID, "error", err)
+		s.adminError(w, r, "コンテナへのアクセスを終了できませんでした")
+		return
+	}
+	if target != "" {
+		_ = s.audit(r.Context(), session.UserID, "admin_instance_access_end", target, "")
+	}
+	http.Redirect(w, r, "/niwari/admin", http.StatusSeeOther)
+}
+
 func (s *Server) adminError(w http.ResponseWriter, r *http.Request, message string) {
-	s.render(w, http.StatusBadRequest, "error.html", viewData{User: &sessionFrom(r).User, CSRF: csrfField(sessionFrom(r).CSRFToken), Error: message})
+	data := s.viewDataFor(sessionFrom(r))
+	data.Error = message
+	s.render(w, http.StatusBadRequest, "error.html", data)
 }
 
 func (s *Server) renderAdmin(w http.ResponseWriter, r *http.Request, flash, setupURL string) {
 	session := sessionFrom(r)
-	data := viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Flash: flash, SetupURL: setupURL}
+	data := s.viewDataFor(session)
+	data.Flash = flash
+	data.SetupURL = setupURL
 	data.Users, _ = s.store.ListUsers(r.Context())
 	data.Instances, _ = s.store.ListInstanceViews(r.Context())
 	data.Audit, _ = s.store.ListAudit(r.Context(), 50)
@@ -812,8 +929,8 @@ func (s *Server) audit(ctx context.Context, userID, action, target, detail strin
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
-	data := viewData{User: &session.User, CSRF: csrfField(session.CSRFToken)}
-	current := session.User.DefaultRoot
+	data := s.viewDataFor(session)
+	current := effectiveUser(session).DefaultRoot
 	if current == "" {
 		if def, ok := s.cfg.DefaultRoot(); ok {
 			current = def.Name
@@ -866,9 +983,20 @@ func (s *Server) handleServiceAlias(path string) http.HandlerFunc {
 func (s *Server) handleRootSwitch(def config.ServiceDef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
-		if err := s.store.SetUserDefaultRoot(r.Context(), session.UserID, def.Name); err != nil {
+		var err error
+		if session.ViewAsUser != nil {
+			// Keep the target's own preference intact: the switch only
+			// changes which service this admin session is viewing.
+			err = s.store.SetSessionViewAs(r.Context(), session.ID, session.ViewAsUserID, def.Name)
+			session.ViewAsService = def.Name
+		} else {
+			err = s.store.SetUserDefaultRoot(r.Context(), session.UserID, def.Name)
+		}
+		if err != nil {
 			s.log.Error("set default root failed", "user", session.UserID, "service", def.Name, "error", err)
-			s.render(w, http.StatusInternalServerError, "error.html", viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Error: "既定サービスを変更できませんでした"})
+			data := s.viewDataFor(session)
+			data.Error = "既定サービスを変更できませんでした"
+			s.render(w, http.StatusInternalServerError, "error.html", data)
 			return
 		}
 		_ = s.audit(r.Context(), session.UserID, "root_switch", def.Name, "")
@@ -914,8 +1042,15 @@ func (s *Server) resolveService(r *http.Request, session *store.Session) (config
 		}
 		return def, path, false, ""
 	}
-	if session != nil && session.User.DefaultRoot != "" {
-		if def, ok := s.cfg.ServiceByName(session.User.DefaultRoot); ok && def.RootCapable && def.Enabled {
+	if session != nil && session.ViewAsUser != nil && session.ViewAsService != "" {
+		// An admin opened a specific instance; keep routing the root to
+		// that service while the view-as session is active.
+		if def, ok := s.cfg.ServiceByName(session.ViewAsService); ok && def.RootCapable && def.Enabled {
+			return def, path, false, ""
+		}
+	}
+	if session != nil && effectiveUser(session).DefaultRoot != "" {
+		if def, ok := s.cfg.ServiceByName(effectiveUser(session).DefaultRoot); ok && def.RootCapable && def.Enabled {
 			return def, path, false, ""
 		}
 	}
@@ -948,18 +1083,24 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trackActive := !isEventStream(trimmed)
-	lease, err := s.manager.Acquire(r.Context(), session.UserID, def.Name, trackActive)
+	// An admin viewing another user's containers proxies as that user.
+	proxyUser := effectiveUser(session)
+	lease, err := s.manager.Acquire(r.Context(), proxyUser.ID, def.Name, trackActive)
 	if err != nil {
-		s.log.Warn("acquire instance failed", "user", session.UserID, "service", def.Name, "error", err)
-		s.render(w, http.StatusServiceUnavailable, "error.html", viewData{User: &session.User, Error: def.Title + "を起動できませんでした。管理者にお問い合わせください。"})
+		s.log.Warn("acquire instance failed", "user", proxyUser.ID, "actor", session.UserID, "service", def.Name, "error", err)
+		data := s.viewDataFor(session)
+		data.Error = def.Title + "を起動できませんでした。管理者にお問い合わせください。"
+		s.render(w, http.StatusServiceUnavailable, "error.html", data)
 		return
 	}
 	defer lease.Release()
 	if def.Auth == config.ServiceAuthToken && r.Method == http.MethodGet && r.URL.Path == def.Path && r.URL.Query().Get("token") == "" && !hasLaunchCookie(r, def) {
 		token, tokenErr := lease.EnsureToken(r.Context())
 		if tokenErr != nil {
-			s.log.Warn("get launch token failed", "user", session.UserID, "instance", lease.Instance.ID, "error", tokenErr)
-			s.render(w, http.StatusServiceUnavailable, "error.html", viewData{User: &session.User, Error: def.Title + "を起動できませんでした。管理者にお問い合わせください。"})
+			s.log.Warn("get launch token failed", "user", proxyUser.ID, "actor", session.UserID, "instance", lease.Instance.ID, "error", tokenErr)
+			data := s.viewDataFor(session)
+			data.Error = def.Title + "を起動できませんでした。管理者にお問い合わせください。"
+			s.render(w, http.StatusServiceUnavailable, "error.html", data)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")

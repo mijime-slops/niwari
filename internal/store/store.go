@@ -69,6 +69,14 @@ type Session struct {
 	ExpiresAt  int64
 	LastSeenAt int64
 	User       User
+
+	// ViewAsUserID and ViewAsService record that an admin session is
+	// viewing another user's containers; ViewAsService pins the root
+	// service that was opened. ViewAsUser is resolved per request by the
+	// server and is never stored.
+	ViewAsUserID  string
+	ViewAsService string
+	ViewAsUser    *User
 }
 
 type SetupToken struct {
@@ -155,6 +163,12 @@ func (db *DB) migrate() error {
 	if err := db.addColumn("user_llm_keys", "budget_reset", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := db.addColumn("sessions", "view_as_user_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := db.addColumn("sessions", "view_as_service", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -215,7 +229,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   csrf_token TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  last_seen_at INTEGER NOT NULL
+  last_seen_at INTEGER NOT NULL,
+  view_as_user_id TEXT NOT NULL DEFAULT '',
+  view_as_service TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS setup_tokens (
@@ -424,9 +440,11 @@ func (db *DB) GetSessionByTokenHash(ctx context.Context, tokenHash string) (Sess
 	var mustChange int
 	err := db.conn.QueryRowContext(ctx, `
 SELECT s.id,s.user_id,s.token_hash,s.csrf_token,s.created_at,s.expires_at,s.last_seen_at,
+       COALESCE(s.view_as_user_id,''),COALESCE(s.view_as_service,''),
        u.id,u.username,u.password_hash,u.role,u.status,u.must_change_password,COALESCE(u.default_root_service,''),u.created_at,u.last_login_at
 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`, tokenHash).
 		Scan(&s.ID, &s.UserID, &s.TokenHash, &s.CSRFToken, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt,
+			&s.ViewAsUserID, &s.ViewAsService,
 			&s.User.ID, &s.User.Username, &s.User.PasswordHash, &s.User.Role, &s.User.Status, &mustChange, &s.User.DefaultRoot, &s.User.CreatedAt, &s.User.LastLoginAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
@@ -448,6 +466,13 @@ func (db *DB) TouchSession(ctx context.Context, id string) error {
 
 func (db *DB) DeleteSession(ctx context.Context, id string) error {
 	_, err := db.conn.ExecContext(ctx, `DELETE FROM sessions WHERE id=?`, id)
+	return err
+}
+
+// SetSessionViewAs records the user and root service an admin session is
+// viewing. Passing empty values stops viewing.
+func (db *DB) SetSessionViewAs(ctx context.Context, sessionID, userID, service string) error {
+	_, err := db.conn.ExecContext(ctx, `UPDATE sessions SET view_as_user_id=?, view_as_service=? WHERE id=?`, userID, service, sessionID)
 	return err
 }
 

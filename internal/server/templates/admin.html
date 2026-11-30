@@ -30,8 +30,9 @@
   <div class="table-wrap"><table>
     <thead><tr><th>ユーザー</th><th>サービス</th><th>状態</th><th>最終アクセス</th><th>操作</th></tr></thead>
     <tbody>{{range .Instances}}<tr>
-      <td>{{.Username}}</td><td>{{.Service}}</td><td><span class="badge {{.State}}">{{.State}}</span></td><td>{{if .LastActivityAt}}{{time .LastActivityAt}}{{else}}—{{end}}</td>
+      <td>{{.Username}}{{if $.ViewAs}}{{if eq $.ViewAs.ID .UserID}} <span class="badge active">表示中</span>{{end}}{{end}}</td><td>{{.Service}}</td><td><span class="badge {{.State}}">{{.State}}</span></td><td>{{if .LastActivityAt}}{{time .LastActivityAt}}{{else}}—{{end}}</td>
       <td class="actions">
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank">{{$.CSRF}}<button class="link" type="submit">開く</button></form>
         <form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline">{{$.CSRF}}<button class="link" type="submit">起動</button></form>
         <form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline">{{$.CSRF}}<button class="link" type="submit">停止</button></form>
         <form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline" data-confirm="Volumeも削除されます。よろしいですか？">{{$.CSRF}}<button class="link danger" type="submit">削除</button></form>

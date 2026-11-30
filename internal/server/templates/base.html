@@ -12,6 +12,7 @@
     <a class="brand" href="/niwari/home">Niwari</a>
     {{if .User}}<nav><a href="/niwari/home">サービス選択</a>{{if eq .User.Role "admin"}}<a href="/niwari/admin">管理画面</a>{{end}}<form method="post" action="/niwari/logout" class="inline">{{.CSRF}}<button class="link" type="submit">ログアウト</button></form></nav>{{end}}
   </header>
+  {{if .ViewAs}}<div class="flash">管理者として <strong>{{.ViewAs.Username}}</strong> のコンテナを表示中です。<form method="post" action="/niwari/admin/access/exit" class="inline">{{.CSRF}}<button type="submit" class="link">終了</button></form></div>{{end}}
   <main class="container">
     {{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
     {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
