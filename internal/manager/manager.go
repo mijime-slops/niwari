@@ -25,7 +25,15 @@ type Manager struct {
 	keys    llmkey.Provider
 	log     *slog.Logger
 
-	lifecycle sync.Mutex
+	// locks holds one lifecycle lock per instance, so a slow cold start
+	// for one instance does not stall every other user. Entries are never
+	// removed: instance IDs are never reused, and the map stays bounded
+	// by the number of instances ever created.
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex
+	// stateMu guards endpoints and tokens. It is a leaf lock, held only
+	// for map access and never across store or runtime calls.
+	stateMu   sync.Mutex
 	activeMu  sync.Mutex
 	active    map[string]int
 	endpoints map[string]string
@@ -58,8 +66,67 @@ func NewWithKeys(db *store.DB, rt runtime.Runtime, cipher *auth.Cipher, cfg conf
 	}
 	return &Manager{
 		store: db, runtime: rt, cipher: cipher, cfg: cfg, keys: keys, log: logger,
-		active: make(map[string]int), endpoints: make(map[string]string), tokens: make(map[string]string), lastTouch: make(map[string]time.Time),
+		locks: make(map[string]*sync.Mutex), active: make(map[string]int), endpoints: make(map[string]string), tokens: make(map[string]string), lastTouch: make(map[string]time.Time),
 	}
+}
+
+// instanceLock returns the lifecycle lock for one instance.
+func (m *Manager) instanceLock(instanceID string) *sync.Mutex {
+	m.locksMu.Lock()
+	defer m.locksMu.Unlock()
+	if m.locks == nil {
+		m.locks = make(map[string]*sync.Mutex)
+	}
+	lock, ok := m.locks[instanceID]
+	if !ok {
+		lock = &sync.Mutex{}
+		m.locks[instanceID] = lock
+	}
+	return lock
+}
+
+func (m *Manager) endpointFor(instanceID string) string {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return m.endpoints[instanceID]
+}
+
+func (m *Manager) cacheEndpoint(instanceID, endpoint string) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	m.endpoints[instanceID] = endpoint
+}
+
+func (m *Manager) dropEndpoint(instanceID string) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	delete(m.endpoints, instanceID)
+}
+
+func (m *Manager) cachedToken(instanceID string) string {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return m.tokens[instanceID]
+}
+
+func (m *Manager) cacheToken(instanceID, token string) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	m.tokens[instanceID] = token
+}
+
+func (m *Manager) dropToken(instanceID string) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	delete(m.tokens, instanceID)
+}
+
+// dropCached forgets the cached endpoint and launch token of an instance.
+func (m *Manager) dropCached(instanceID string) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	delete(m.endpoints, instanceID)
+	delete(m.tokens, instanceID)
 }
 
 // DisableLLMKey switches the user's gateway credential off.
@@ -98,9 +165,6 @@ func (m *Manager) serviceDef(name string) (config.ServiceDef, bool) {
 }
 
 func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, trackActive bool) (*Lease, error) {
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
-
 	def, ok := m.serviceDef(serviceName)
 	if !ok {
 		return nil, fmt.Errorf("service %q is not configured", serviceName)
@@ -119,6 +183,15 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 	if err != nil {
 		return nil, err
 	}
+	lock := m.instanceLock(instance.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	// Re-read under the lock: a concurrent Acquire may have started the
+	// instance, or an admin action may have stopped it, since the lookup.
+	instance, err = m.store.GetInstance(ctx, instance.ID)
+	if err != nil {
+		return nil, err
+	}
 	password, err := m.cipher.Decrypt(instance.BackendPasswordEnc)
 	if err != nil {
 		return nil, err
@@ -130,7 +203,7 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 
 	endpoint := ""
 	if instance.State == string(runtime.StatusRunning) {
-		endpoint = m.endpoints[instance.ID]
+		endpoint = m.endpointFor(instance.ID)
 	}
 	if endpoint == "" {
 		spec, err := m.specWithKey(ctx, instance, service, password, llmKey)
@@ -139,13 +212,12 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 		}
 		endpoint, err = m.runtime.Ensure(ctx, spec)
 		if err != nil {
-			delete(m.endpoints, instance.ID)
-			delete(m.tokens, instance.ID)
+			m.dropCached(instance.ID)
 			_ = m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusFailed))
 			return nil, fmt.Errorf("ensure instance: %w", err)
 		}
-		m.endpoints[instance.ID] = endpoint
-		delete(m.tokens, instance.ID)
+		m.cacheEndpoint(instance.ID, endpoint)
+		m.dropToken(instance.ID)
 		if err := m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusRunning)); err != nil {
 			return nil, err
 		}
@@ -153,7 +225,7 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 	}
 	m.touchActivity(ctx, instance.ID, false)
 	instance.LastActivityAt = time.Now().Unix()
-	lease := &Lease{Instance: instance, Endpoint: endpoint, Password: password, Token: m.tokens[instance.ID], LLMAPIKey: llmKey, manager: m, tracked: trackActive}
+	lease := &Lease{Instance: instance, Endpoint: endpoint, Password: password, Token: m.cachedToken(instance.ID), LLMAPIKey: llmKey, manager: m, tracked: trackActive}
 	if trackActive {
 		m.activeMu.Lock()
 		m.active[instance.ID]++
@@ -205,9 +277,7 @@ func (l *Lease) EnsureToken(ctx context.Context) (string, error) {
 	if l.Token != "" {
 		return l.Token, nil
 	}
-	l.manager.lifecycle.Lock()
-	l.Token = l.manager.tokens[l.Instance.ID]
-	l.manager.lifecycle.Unlock()
+	l.Token = l.manager.cachedToken(l.Instance.ID)
 	if l.Token != "" {
 		return l.Token, nil
 	}
@@ -219,9 +289,7 @@ func (l *Lease) EnsureToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	l.manager.lifecycle.Lock()
-	l.manager.tokens[l.Instance.ID] = token
-	l.manager.lifecycle.Unlock()
+	l.manager.cacheToken(l.Instance.ID, token)
 	l.Token = token
 	return token, nil
 }
@@ -238,9 +306,7 @@ func (l *Lease) RefreshToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	l.manager.lifecycle.Lock()
-	l.manager.tokens[l.Instance.ID] = token
-	l.manager.lifecycle.Unlock()
+	l.manager.cacheToken(l.Instance.ID, token)
 	l.Token = token
 	return token, nil
 }
@@ -279,15 +345,13 @@ func (m *Manager) touchActivity(ctx context.Context, instanceID string, force bo
 }
 
 func (m *Manager) Invalidate(instanceID string) {
-	m.lifecycle.Lock()
-	delete(m.endpoints, instanceID)
-	delete(m.tokens, instanceID)
-	m.lifecycle.Unlock()
+	m.dropCached(instanceID)
 }
 
 func (m *Manager) Start(ctx context.Context, instanceID string) error {
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
+	lock := m.instanceLock(instanceID)
+	lock.Lock()
+	defer lock.Unlock()
 	instance, err := m.store.GetInstance(ctx, instanceID)
 	if err != nil {
 		return err
@@ -306,20 +370,20 @@ func (m *Manager) Start(ctx context.Context, instanceID string) error {
 	}
 	endpoint, err := m.runtime.Ensure(ctx, spec)
 	if err != nil {
-		delete(m.endpoints, instance.ID)
-		delete(m.tokens, instance.ID)
+		m.dropCached(instance.ID)
 		_ = m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusFailed))
 		return err
 	}
-	m.endpoints[instance.ID] = endpoint
-	delete(m.tokens, instance.ID)
+	m.cacheEndpoint(instance.ID, endpoint)
+	m.dropToken(instance.ID)
 	m.touchActivity(ctx, instance.ID, true)
 	return m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusRunning))
 }
 
 func (m *Manager) Stop(ctx context.Context, instanceID string) error {
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
+	lock := m.instanceLock(instanceID)
+	lock.Lock()
+	defer lock.Unlock()
 	instance, err := m.store.GetInstance(ctx, instanceID)
 	if err != nil {
 		return err
@@ -333,14 +397,14 @@ func (m *Manager) Stop(ctx context.Context, instanceID string) error {
 	if err := m.runtime.Stop(ctx, instance.ContainerName); err != nil {
 		return err
 	}
-	delete(m.endpoints, instance.ID)
-	delete(m.tokens, instance.ID)
+	m.dropCached(instance.ID)
 	return m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusStopped))
 }
 
 func (m *Manager) StopForced(ctx context.Context, instanceID string) error {
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
+	lock := m.instanceLock(instanceID)
+	lock.Lock()
+	defer lock.Unlock()
 	instance, err := m.store.GetInstance(ctx, instanceID)
 	if err != nil {
 		return err
@@ -348,14 +412,14 @@ func (m *Manager) StopForced(ctx context.Context, instanceID string) error {
 	if err := m.runtime.Stop(ctx, instance.ContainerName); err != nil {
 		return err
 	}
-	delete(m.endpoints, instance.ID)
-	delete(m.tokens, instance.ID)
+	m.dropCached(instance.ID)
 	return m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusStopped))
 }
 
 func (m *Manager) Delete(ctx context.Context, instanceID string) error {
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
+	lock := m.instanceLock(instanceID)
+	lock.Lock()
+	defer lock.Unlock()
 	instance, err := m.store.GetInstance(ctx, instanceID)
 	if err != nil {
 		return err
@@ -387,9 +451,10 @@ func (m *Manager) Delete(ctx context.Context, instanceID string) error {
 	if err := m.runtime.Delete(ctx, spec); err != nil {
 		return err
 	}
-	delete(m.endpoints, instance.ID)
-	delete(m.tokens, instance.ID)
+	m.dropCached(instance.ID)
+	m.touchMu.Lock()
 	delete(m.lastTouch, instance.ID)
+	m.touchMu.Unlock()
 	return m.store.DeleteInstance(ctx, instance.ID)
 }
 
@@ -468,46 +533,48 @@ func (m *Manager) specForInstance(ctx context.Context, instance store.Instance) 
 }
 
 func (m *Manager) Reconcile(ctx context.Context) error {
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
 	instances, err := m.store.ListInstances(ctx, "")
 	if err != nil {
 		return err
 	}
 	for _, instance := range instances {
-		status, endpoint, err := m.runtime.Inspect(ctx, instance.ContainerName)
-		if err != nil {
-			m.log.Warn("reconcile inspect failed", "instance", instance.ID, "error", err)
-			continue
-		}
-		if status == runtime.StatusRunning {
-			password, decryptErr := m.cipher.Decrypt(instance.BackendPasswordEnc)
-			service, serviceErr := m.store.GetService(ctx, instance.ServiceID)
-			if decryptErr != nil || serviceErr != nil {
-				delete(m.endpoints, instance.ID)
-			} else if spec, specErr := m.spec(ctx, instance, service, password); specErr != nil {
-				m.log.Warn("reconcile spec check failed", "instance", instance.ID, "error", specErr)
-				delete(m.endpoints, instance.ID)
-			} else {
-				matches, matchErr := m.runtime.Matches(ctx, spec)
-				if matchErr != nil {
-					m.log.Warn("reconcile spec check failed", "instance", instance.ID, "error", matchErr)
-					delete(m.endpoints, instance.ID)
-				} else if matches {
-					m.endpoints[instance.ID] = endpoint
-				} else {
-					delete(m.endpoints, instance.ID)
-				}
-			}
-		} else {
-			delete(m.endpoints, instance.ID)
-		}
-		delete(m.tokens, instance.ID)
-		if err := m.store.UpdateInstanceState(ctx, instance.ID, string(status)); err != nil {
-			m.log.Warn("reconcile state update failed", "instance", instance.ID, "error", err)
-		}
+		m.reconcileInstance(ctx, instance)
 	}
 	return nil
+}
+
+func (m *Manager) reconcileInstance(ctx context.Context, instance store.Instance) {
+	lock := m.instanceLock(instance.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	status, endpoint, err := m.runtime.Inspect(ctx, instance.ContainerName)
+	if err != nil {
+		m.log.Warn("reconcile inspect failed", "instance", instance.ID, "error", err)
+		return
+	}
+	if status == runtime.StatusRunning {
+		password, decryptErr := m.cipher.Decrypt(instance.BackendPasswordEnc)
+		service, serviceErr := m.store.GetService(ctx, instance.ServiceID)
+		if decryptErr != nil || serviceErr != nil {
+			m.dropEndpoint(instance.ID)
+		} else if spec, specErr := m.spec(ctx, instance, service, password); specErr != nil {
+			m.log.Warn("reconcile spec check failed", "instance", instance.ID, "error", specErr)
+			m.dropEndpoint(instance.ID)
+		} else if matches, matchErr := m.runtime.Matches(ctx, spec); matchErr != nil {
+			m.log.Warn("reconcile spec check failed", "instance", instance.ID, "error", matchErr)
+			m.dropEndpoint(instance.ID)
+		} else if matches {
+			m.cacheEndpoint(instance.ID, endpoint)
+		} else {
+			m.dropEndpoint(instance.ID)
+		}
+	} else {
+		m.dropEndpoint(instance.ID)
+	}
+	m.dropToken(instance.ID)
+	if err := m.store.UpdateInstanceState(ctx, instance.ID, string(status)); err != nil {
+		m.log.Warn("reconcile state update failed", "instance", instance.ID, "error", err)
+	}
 }
 
 func (m *Manager) RunIdleReaper(ctx context.Context) {
