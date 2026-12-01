@@ -98,6 +98,8 @@ podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
 
 別のイメージを使う場合は `NIWARI_DSH_IMAGE` を指定してください。イメージはNode 24.9以上とLinux x64ネイティブアドオンに対応している必要があります。
 
+このイメージには mise が入っており、`/data/workspace` 配下のリポジトリは `.mise.toml` に従ってツールチェーンを導入できます（初回は `mise install`）。インストール先は `/data` のインスタンスボリュームなので、コンテナを作り直しても残ります。Go などはイメージに焼いていません。
+
 ## ビルド
 
 ```bash
@@ -311,7 +313,7 @@ target = "/data/workspace/src"
 
 3. `systemctl --user restart niwari`。既存インスタンスは次回アクセス時に再作成されます（ボリュームは保持。keep-id化に伴いボリューム内のファイル所有者がゲートウェイ実行ユーザーに揃います）。
 
-イメージには言語ツールチェーンを焼かず、mise だけを入れています。IDE内でリポジトリの `.mise.toml` に従って初回に導入してください。インストール先は `/data` のインスタンスボリュームなので、コンテナを作り直しても残ります。
+opencode-dev と dsh の両イメージには言語ツールチェーンを焼かず、mise だけを入れています。IDE内でリポジトリの `.mise.toml` に従って初回に導入してください。インストール先は `/data` のインスタンスボリュームなので、コンテナを作り直しても残ります。
 
 ```bash
 cd /data/workspace/src/niwari

@@ -81,3 +81,12 @@ podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
 Set `NIWARI_DSH_IMAGE` in `gateway.env` if a different image is used. Set
 `NIWARI_SHARED_DIR` only after creating the host directory; it is mounted
 read-only at `/mnt/shared` in every user container.
+
+The image carries mise instead of language toolchains. Repositories under
+`/data/workspace` install their pinned versions into the instance volume on
+first use:
+
+```bash
+cd /data/workspace/src/niwari
+mise install
+```
