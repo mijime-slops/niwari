@@ -267,7 +267,7 @@ OpenCodeのWeb UIは資産もAPIもルート絶対パス（`/_assets/*`、`/api/
 OpenCode／dshのワークスペースへ同じホストディレクトリ（例: `~/src`）を `mount` すると、どちらのIDEからも同じチェックアウトを編集できます。管理者とmuseのように、同じサービスのインスタンスを持つ全ユーザーが**同一の作業ツリー**を共有します。
 
 ```bash
-# 1. 開発ツール入りイメージ（upstreamのopencodeイメージにgo/git/コンパイラが無いため）
+# 1. 開発ツール入りイメージ（mise・git・Cコンパイラ入り。Goなどは各リポジトリで導入する）
 podman build -f deploy/opencode-dev.Containerfile -t localhost/opencode-dev:local .
 ```
 
@@ -299,6 +299,16 @@ target = "/data/workspace/src"
 ```
 
 3. `systemctl --user restart niwari`。既存インスタンスは次回アクセス時に再作成されます（ボリュームは保持。keep-id化に伴いボリューム内のファイル所有者がゲートウェイ実行ユーザーに揃います）。
+
+イメージには言語ツールチェーンを焼かず、mise だけを入れています。IDE内でリポジトリの `.mise.toml` に従って初回に導入してください。インストール先は `/data` のインスタンスボリュームなので、コンテナを作り直しても残ります。
+
+```bash
+cd /data/workspace/src/niwari
+mise install
+go version   # .mise.toml の Go（例: 1.26）
+```
+
+`/data/workspace` 配下の `.mise.toml` は信頼済みなので `mise trust` は不要です。`.mise.toml` のないディレクトリでは、PATH 上の既存ツールにフォールバックします。
 
 IDE内では `cd /data/workspace/src/niwari` で `go build ./...`・`go test ./...`・`go test -race ./...`・`git` がそのまま動き、編集・コミットは**ホストの作業ツリーに直接**入ります。gitの名前は `git -c user.name=muse -c user.email=muse@example commit` のように指定してください（イメージの既定は `niwari-dev`）。`-race` のためイメージには gcc と musl-dev が入り、`CGO_ENABLED=1` になっています。
 
