@@ -153,9 +153,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	lease, err := s.manager.Acquire(r.Context(), proxyUser.ID, def.Name, trackActive)
 	if err != nil {
 		s.log.Warn("acquire instance failed", "user", proxyUser.ID, "actor", session.UserID, "service", def.Name, "error", err)
-		data := s.viewDataFor(session)
-		data.Error = def.Title + "を起動できませんでした。管理者にお問い合わせください。"
-		s.render(w, http.StatusServiceUnavailable, "error.html", data)
+		data := s.viewDataFor(r, session)
+		data.Error = s.tr(r, "error.service_start", def.Title)
+		s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
 		return
 	}
 	defer lease.Release()
@@ -170,9 +170,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		token, tokenErr := lease.EnsureToken(r.Context())
 		if tokenErr != nil {
 			s.log.Warn("get launch token failed", "user", proxyUser.ID, "actor", session.UserID, "instance", lease.Instance.ID, "error", tokenErr)
-			data := s.viewDataFor(session)
-			data.Error = def.Title + "を起動できませんでした。管理者にお問い合わせください。"
-			s.render(w, http.StatusServiceUnavailable, "error.html", data)
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.service_start", def.Title)
+			s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -246,7 +246,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		scrubSecrets(resp, secrets)
 		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
-			injectControlPanel(resp, s.controlPanel(session))
+			injectControlPanel(resp, s.controlPanel(session, languageFrom(r)))
 		}
 		return nil
 	}
@@ -306,7 +306,7 @@ func (s *Server) filterCookies(header http.Header, def config.ServiceDef) {
 				continue
 			}
 			name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
-			if name == sessionCookieName {
+			if name == sessionCookieName || name == languageCookieName {
 				continue
 			}
 			if strings.HasPrefix(name, "otari_") {
@@ -362,7 +362,7 @@ func filterSetCookie(header http.Header, def config.ServiceDef, secure bool) {
 	kept := make([]string, 0, len(values))
 	for _, value := range values {
 		name := strings.TrimSpace(strings.SplitN(value, "=", 2)[0])
-		if name == sessionCookieName || name == "ocg_session" {
+		if name == sessionCookieName || name == languageCookieName || name == "ocg_session" {
 			continue
 		}
 		if def.Auth == config.ServiceAuthToken && strings.HasPrefix(name, def.AuthCookiePrefix()) {

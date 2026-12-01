@@ -1,13 +1,13 @@
-{{define "title"}}パスワード設定 - Niwari{{end}}
+{{define "title"}}{{.T "setup.title"}}{{end}}
 {{define "content"}}
 <section class="card narrow">
-  <h1>パスワード設定</h1>
-  <p><strong>{{.Username}}</strong> のパスワードを設定してください。このリンクは一度だけ使えます。</p>
+  <h1>{{.T "setup.heading"}}</h1>
+  <p>{{.TF "setup.intro" .Username}}</p>
   <form method="post" action="/niwari/setup">
     <input type="hidden" name="token" value="{{.Token}}">
-    <label>新しいパスワード<input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
-    <label>確認<input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
-    <button type="submit">パスワードを設定</button>
+    <label>{{.T "setup.new_password"}}<input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
+    <label>{{.T "setup.confirm"}}<input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
+    <button type="submit">{{.T "setup.submit"}}</button>
   </form>
 </section>
 {{end}}

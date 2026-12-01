@@ -1,18 +1,18 @@
-{{define "title"}}Home - Niwari{{end}}
+{{define "title"}}{{.T "home.title"}}{{end}}
 {{define "content"}}
 {{if .Budget}}<section class="card">
-  <h1>今月のLLM使用状況</h1>
-  <p class="muted">使用料 <strong>${{printf "%.2f" .Budget.UsedUSD}}</strong> / 上限 ${{printf "%.2f" .Budget.LimitUSD}}　残り <strong>${{printf "%.2f" .Budget.RemainingUSD}}</strong>{{if .Budget.ResetAt}}（{{.Budget.ResetAt}}にリセット）{{end}}</p>
+  <h1>{{.T "home.budget.heading"}}</h1>
+  <p class="muted">{{.T "home.budget.used"}} <strong>${{printf "%.2f" .Budget.UsedUSD}}</strong> / {{.T "home.budget.limit"}} ${{printf "%.2f" .Budget.LimitUSD}}　{{.T "home.budget.remaining"}} <strong>${{printf "%.2f" .Budget.RemainingUSD}}</strong>{{if .Budget.ResetAt}}{{.TF "home.budget.reset" .Budget.ResetAt}}{{end}}</p>
 </section>{{end}}
 <section class="card">
-  <h1>サービスを選択</h1>
-  <p>各サービスはあなた専用のコンテナとVolumeを使用します。初回起動には時間がかかる場合があります。</p>
+  <h1>{{.T "home.heading"}}</h1>
+  <p>{{.T "home.intro"}}</p>
   <div class="grid">
     {{range .Services}}<article class="card">
-      <h2>{{.Title}}{{if .IsDefault}} <span class="badge active">既定</span>{{end}}</h2>
+      <h2>{{.Title}}{{if .IsDefault}} <span class="badge active">{{$.T "home.default"}}</span>{{end}}</h2>
       {{if .Description}}<p>{{.Description}}</p>{{end}}
-      <p><a class="button" href="{{.Path}}">{{.Title}}を開く</a></p>
-    </article>{{else}}<p class="muted">利用できるサービスがありません。管理者に確認してください。</p>{{end}}
+      <p><a class="button" href="{{.Path}}">{{$.TF "home.open" .Title}}</a></p>
+    </article>{{else}}<p class="muted">{{.T "home.empty"}}</p>{{end}}
   </div>
 </section>
 {{end}}

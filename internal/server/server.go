@@ -112,6 +112,8 @@ type viewData struct {
 	Budget        *budgetView
 	ViewAs        *store.User
 	ViewAsService string
+	Lang          string
+	LangNext      string
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -175,6 +177,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.Handle("GET /niwari/static/", http.StripPrefix("/niwari/static/", http.FileServer(http.FS(static))))
 	mux.HandleFunc("GET /niwari", s.requireUser(s.handleGatewayIndex))
 	mux.HandleFunc("GET /niwari/{rest...}", s.requireUser(s.handleGatewayIndex))
+	mux.HandleFunc("GET /niwari/lang", s.handleLanguage)
 	mux.HandleFunc("GET /niwari/login", s.handleLoginPage)
 	mux.HandleFunc("POST /niwari/login", s.handleLogin)
 	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
@@ -299,7 +302,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func isGatewayPage(path string) bool {
-	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/static/")
+	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/static/")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -307,9 +310,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
-func (s *Server) render(w http.ResponseWriter, status int, name string, data viewData) {
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data viewData) {
+	data.Lang = languageFrom(r)
+	data.LangNext = languageNextPath(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Language", data.Lang)
+	w.Header().Add("Vary", "Accept-Language")
+	w.Header().Add("Vary", "Cookie")
 	w.WriteHeader(status)
 	if err := s.tmpl[name].ExecuteTemplate(w, "base", data); err != nil {
 		s.log.Error("render template", "template", name, "error", err)
@@ -375,8 +383,8 @@ func effectiveUser(session *store.Session) *store.User {
 
 // viewDataFor seeds a page with the actor, CSRF token and any active view-as
 // target so the shared layout can show who is being viewed.
-func (s *Server) viewDataFor(session *store.Session) viewData {
-	data := viewData{User: &session.User, CSRF: csrfField(session.CSRFToken)}
+func (s *Server) viewDataFor(r *http.Request, session *store.Session) viewData {
+	data := viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Lang: languageFrom(r)}
 	if session.ViewAsUser != nil {
 		data.ViewAs = session.ViewAsUser
 		data.ViewAsService = session.ViewAsService
@@ -484,17 +492,17 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		session := r.Context().Value(sessionKey{}).(*store.Session)
 		if session.User.Role != auth.RoleAdmin {
-			data := s.viewDataFor(session)
-			data.Error = "管理者権限が必要です"
-			s.render(w, http.StatusForbidden, "error.html", data)
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.admin_required")
+			s.render(w, r, http.StatusForbidden, "error.html", data)
 			return
 		}
 		if r.Method == http.MethodPost && !s.validCSRF(r, session.CSRFToken) {
 			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
 			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "")
-			data := s.viewDataFor(session)
-			data.Error = "CSRFトークンが無効です"
-			s.render(w, http.StatusForbidden, "error.html", data)
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.csrf_invalid")
+			s.render(w, r, http.StatusForbidden, "error.html", data)
 			return
 		}
 		next(w, r)
@@ -520,19 +528,19 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
 		return
 	}
-	s.render(w, http.StatusOK, "login.html", viewData{})
+	s.render(w, r, http.StatusOK, "login.html", viewData{})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		s.render(w, http.StatusBadRequest, "login.html", viewData{Error: "不正なリクエストです"})
+		s.render(w, r, http.StatusBadRequest, "login.html", viewData{Error: s.tr(r, "error.invalid_request")})
 		return
 	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
 	ip := s.clientIP(r)
 	if !s.allowLogin(ip + "|" + strings.ToLower(username)) {
-		s.render(w, http.StatusTooManyRequests, "login.html", viewData{Error: "試行回数が多すぎます。しばらく待ってください。"})
+		s.render(w, r, http.StatusTooManyRequests, "login.html", viewData{Error: s.tr(r, "error.too_many_attempts")})
 		return
 	}
 	user, lookupErr := s.store.GetUserByUsername(r.Context(), username)
@@ -542,28 +550,28 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	verified := auth.VerifyPassword(password, hash)
 	if lookupErr != nil || user.Status != auth.StatusActive || !verified {
-		s.render(w, http.StatusUnauthorized, "login.html", viewData{Error: "ユーザー名またはパスワードが違います"})
+		s.render(w, r, http.StatusUnauthorized, "login.html", viewData{Error: s.tr(r, "error.invalid_credentials")})
 		return
 	}
 	token, err := auth.RandomToken(32)
 	if err != nil {
-		s.render(w, http.StatusInternalServerError, "error.html", viewData{Error: "セッションを作成できませんでした"})
+		s.render(w, r, http.StatusInternalServerError, "error.html", viewData{Error: s.tr(r, "error.session_create")})
 		return
 	}
 	csrf, err := auth.RandomToken(24)
 	if err != nil {
-		s.render(w, http.StatusInternalServerError, "error.html", viewData{Error: "セッションを作成できませんでした"})
+		s.render(w, r, http.StatusInternalServerError, "error.html", viewData{Error: s.tr(r, "error.session_create")})
 		return
 	}
 	id, err := ids.New("ses")
 	if err != nil {
-		s.render(w, http.StatusInternalServerError, "error.html", viewData{Error: "セッションを作成できませんでした"})
+		s.render(w, r, http.StatusInternalServerError, "error.html", viewData{Error: s.tr(r, "error.session_create")})
 		return
 	}
 	now := time.Now()
 	session := store.Session{ID: id, UserID: user.ID, TokenHash: auth.HashToken(token), CSRFToken: csrf, CreatedAt: now.Unix(), ExpiresAt: now.Add(s.cfg.SessionTTL).Unix(), LastSeenAt: now.Unix()}
 	if err := s.store.CreateSession(r.Context(), session); err != nil {
-		s.render(w, http.StatusInternalServerError, "error.html", viewData{Error: "セッションを作成できませんでした"})
+		s.render(w, r, http.StatusInternalServerError, "error.html", viewData{Error: s.tr(r, "error.session_create")})
 		return
 	}
 	_ = s.store.TouchLogin(r.Context(), user.ID)
@@ -683,36 +691,36 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetupPage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if token == "" {
-		s.render(w, http.StatusBadRequest, "error.html", viewData{Error: "設定トークンがありません"})
+		s.render(w, r, http.StatusBadRequest, "error.html", viewData{Error: s.tr(r, "error.setup_token_missing")})
 		return
 	}
 	setup, err := s.store.GetSetupToken(r.Context(), auth.HashToken(token))
 	if err != nil {
-		s.render(w, http.StatusBadRequest, "error.html", viewData{Error: "設定URLが無効または期限切れです"})
+		s.render(w, r, http.StatusBadRequest, "error.html", viewData{Error: s.tr(r, "error.setup_invalid")})
 		return
 	}
-	s.render(w, http.StatusOK, "setup.html", viewData{Username: setup.Username, Token: token})
+	s.render(w, r, http.StatusOK, "setup.html", viewData{Username: setup.Username, Token: token})
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		s.render(w, http.StatusBadRequest, "error.html", viewData{Error: "不正なリクエストです"})
+		s.render(w, r, http.StatusBadRequest, "error.html", viewData{Error: s.tr(r, "error.invalid_request")})
 		return
 	}
 	token := r.FormValue("token")
 	password := r.FormValue("password")
 	if password != r.FormValue("confirm") {
-		s.render(w, http.StatusBadRequest, "setup.html", viewData{Username: "", Token: token, Error: "パスワードが一致しません"})
+		s.render(w, r, http.StatusBadRequest, "setup.html", viewData{Username: "", Token: token, Error: s.tr(r, "error.password_mismatch")})
 		return
 	}
 	hash, err := auth.HashPassword(password)
 	if err != nil {
-		s.render(w, http.StatusBadRequest, "setup.html", viewData{Token: token, Error: err.Error()})
+		s.render(w, r, http.StatusBadRequest, "setup.html", viewData{Token: token, Error: s.tr(r, "setup.error.password")})
 		return
 	}
 	userID, err := s.store.ConsumeSetupToken(r.Context(), auth.HashToken(token), hash)
 	if err != nil {
-		s.render(w, http.StatusBadRequest, "error.html", viewData{Error: "設定URLが無効または期限切れです"})
+		s.render(w, r, http.StatusBadRequest, "error.html", viewData{Error: s.tr(r, "error.setup_invalid")})
 		return
 	}
 	_ = s.audit(r.Context(), userID, "password_setup", userID, "")
@@ -721,7 +729,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
-	data := s.viewDataFor(session)
+	data := s.viewDataFor(r, session)
 	user := effectiveUser(session)
 	current := user.DefaultRoot
 	if current == "" {
@@ -748,7 +756,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		data.Services = append(data.Services, serviceLink{Title: def.Title, Description: def.Description, Path: entry, IsDefault: isDefault})
 	}
 	data.Budget = s.budgetViewFor(r.Context(), user.ID)
-	s.render(w, http.StatusOK, "home.html", data)
+	s.render(w, r, http.StatusOK, "home.html", data)
 }
 
 // budgetViewFor reads the user's own spend ceiling and flattens the
@@ -813,9 +821,9 @@ func (s *Server) handleRootSwitch(def config.ServiceDef) http.HandlerFunc {
 		}
 		if err != nil {
 			s.log.Error("set default root failed", "user", session.UserID, "service", def.Name, "error", err)
-			data := s.viewDataFor(session)
-			data.Error = "既定サービスを変更できませんでした"
-			s.render(w, http.StatusInternalServerError, "error.html", data)
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.default_root")
+			s.render(w, r, http.StatusInternalServerError, "error.html", data)
 			return
 		}
 		_ = s.audit(r.Context(), session.UserID, "root_switch", def.Name, "")

@@ -15,67 +15,67 @@ import (
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
-	data := s.viewDataFor(session)
+	data := s.viewDataFor(r, session)
 	data.Flash = r.URL.Query().Get("flash")
 	data.Users, _ = s.store.ListUsers(r.Context())
 	data.Instances, _ = s.store.ListInstanceViews(r.Context())
 	data.Audit, _ = s.store.ListAudit(r.Context(), 50)
-	s.render(w, http.StatusOK, "admin.html", data)
+	s.render(w, r, http.StatusOK, "admin.html", data)
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.FormValue("username"))
 	role := r.FormValue("role")
 	if err := auth.ValidateUsername(username); err != nil {
-		s.adminError(w, r, err.Error())
+		s.adminError(w, r, "admin.error.invalid_username")
 		return
 	}
 	if role != auth.RoleAdmin && role != auth.RoleMember {
-		s.adminError(w, r, "権限が無効です")
+		s.adminError(w, r, "admin.error.invalid_role")
 		return
 	}
 	id, err := ids.New("usr")
 	if err != nil {
-		s.adminError(w, r, "ユーザーIDを作成できませんでした")
+		s.adminError(w, r, "admin.error.create_user_id")
 		return
 	}
 	user, err := s.store.CreateUser(r.Context(), store.User{ID: id, Username: username, Role: role, Status: auth.StatusInvited, MustChangePassword: true})
 	if errors.Is(err, store.ErrConflict) {
-		s.adminError(w, r, "そのユーザー名は既に存在します")
+		s.adminError(w, r, "admin.error.username_exists")
 		return
 	}
 	if err != nil {
-		s.adminError(w, r, "ユーザーを作成できませんでした")
+		s.adminError(w, r, "admin.error.create_user")
 		return
 	}
 	setupURL, err := s.newSetupURL(r.Context(), user)
 	if err != nil {
-		s.adminError(w, r, "設定URLを作成できませんでした")
+		s.adminError(w, r, "admin.error.create_setup_url")
 		return
 	}
 	actor := sessionFrom(r)
 	_ = s.audit(r.Context(), actor.UserID, "user_create", user.ID, username)
-	s.renderAdmin(w, r, "ユーザーを作成しました", setupURL)
+	s.renderAdmin(w, r, "admin.flash.user_created", setupURL)
 }
 
 func (s *Server) handleUserSetup(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.GetUser(r.Context(), r.PathValue("id"))
 	if err != nil {
-		s.adminError(w, r, "ユーザーが見つかりません")
+		s.adminError(w, r, "admin.error.user_not_found")
 		return
 	}
 	if user.Status == auth.StatusDisabled {
-		s.adminError(w, r, "無効なユーザーには設定URLを発行できません。先に有効化してください")
+		s.adminError(w, r, "admin.error.disabled_setup")
 		return
 	}
 	setupURL, err := s.newSetupURL(r.Context(), user)
 	if err != nil {
-		s.adminError(w, r, "設定URLを作成できませんでした")
+		s.adminError(w, r, "admin.error.create_setup_url")
 		return
 	}
 	actor := sessionFrom(r)
 	_ = s.audit(r.Context(), actor.UserID, "user_setup_url", user.ID, user.Username)
-	s.renderAdmin(w, r, "設定URLを再発行しました", setupURL)
+	s.renderAdmin(w, r, "admin.flash.setup_reissued", setupURL)
 }
 
 func (s *Server) newSetupURL(ctx context.Context, user store.User) (string, error) {
@@ -97,11 +97,11 @@ func (s *Server) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 	userID := r.PathValue("id")
 	actor := sessionFrom(r)
 	if actor.UserID == userID {
-		s.adminError(w, r, "自分自身を無効化することはできません")
+		s.adminError(w, r, "admin.error.self_disable")
 		return
 	}
 	if err := s.store.DisableUser(r.Context(), userID); err != nil {
-		s.adminError(w, r, "ユーザーを無効化できませんでした")
+		s.adminError(w, r, "admin.error.disable_user")
 		return
 	}
 	s.closeUserConnections(userID)
@@ -113,24 +113,24 @@ func (s *Server) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("disable user LLM key failed", "user", userID, "error", err)
 	}
 	_ = s.audit(r.Context(), actor.UserID, "user_disable", userID, "")
-	s.renderAdmin(w, r, "ユーザーを無効化しました", "")
+	s.renderAdmin(w, r, "admin.flash.user_disabled", "")
 }
 
 func (s *Server) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 	userID := r.PathValue("id")
 	user, err := s.store.GetUser(r.Context(), userID)
 	if err != nil {
-		s.adminError(w, r, "ユーザーが見つかりません")
+		s.adminError(w, r, "admin.error.user_not_found")
 		return
 	}
 	status := auth.StatusActive
-	message := "ユーザーを有効化しました"
+	message := "admin.flash.user_enabled"
 	if user.PasswordHash == "" {
 		status = auth.StatusInvited
-		message = "ユーザーをinvited状態に戻しました。初期設定URLを発行してください"
+		message = "admin.flash.user_invited"
 	}
 	if err := s.store.SetUserStatus(r.Context(), userID, status); err != nil {
-		s.adminError(w, r, "ユーザーを有効化できませんでした")
+		s.adminError(w, r, "admin.error.enable_user")
 		return
 	}
 	if err := s.manager.EnableLLMKey(r.Context(), userID); err != nil {
@@ -143,32 +143,32 @@ func (s *Server) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInstanceStart(w http.ResponseWriter, r *http.Request) {
 	if err := s.manager.Start(r.Context(), r.PathValue("id")); err != nil {
-		s.adminError(w, r, "起動に失敗しました: "+err.Error())
+		s.adminError(w, r, "admin.error.start_failed", err)
 		return
 	}
 	actor := sessionFrom(r)
 	_ = s.audit(r.Context(), actor.UserID, "instance_start", r.PathValue("id"), "")
-	s.renderAdmin(w, r, "インスタンスを起動しました", "")
+	s.renderAdmin(w, r, "admin.flash.instance_started", "")
 }
 
 func (s *Server) handleInstanceStop(w http.ResponseWriter, r *http.Request) {
 	if err := s.manager.Stop(r.Context(), r.PathValue("id")); err != nil {
-		s.adminError(w, r, "停止に失敗しました: "+err.Error())
+		s.adminError(w, r, "admin.error.stop_failed", err)
 		return
 	}
 	actor := sessionFrom(r)
 	_ = s.audit(r.Context(), actor.UserID, "instance_stop", r.PathValue("id"), "")
-	s.renderAdmin(w, r, "インスタンスを停止しました", "")
+	s.renderAdmin(w, r, "admin.flash.instance_stopped", "")
 }
 
 func (s *Server) handleInstanceDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.manager.Delete(r.Context(), r.PathValue("id")); err != nil {
-		s.adminError(w, r, "削除に失敗しました: "+err.Error())
+		s.adminError(w, r, "admin.error.delete_failed", err)
 		return
 	}
 	actor := sessionFrom(r)
 	_ = s.audit(r.Context(), actor.UserID, "instance_delete", r.PathValue("id"), "")
-	s.renderAdmin(w, r, "インスタンスとVolumeを削除しました", "")
+	s.renderAdmin(w, r, "admin.flash.instance_deleted", "")
 }
 
 // handleInstanceAccess lets an admin proxy another user's container. The
@@ -177,21 +177,21 @@ func (s *Server) handleInstanceDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleInstanceAccess(w http.ResponseWriter, r *http.Request) {
 	instance, err := s.store.GetInstance(r.Context(), r.PathValue("id"))
 	if err != nil {
-		s.adminError(w, r, "インスタンスが見つかりません")
+		s.adminError(w, r, "admin.error.instance_not_found")
 		return
 	}
 	target, err := s.store.GetUser(r.Context(), instance.UserID)
 	if err != nil {
-		s.adminError(w, r, "ユーザーが見つかりません")
+		s.adminError(w, r, "admin.error.user_not_found")
 		return
 	}
 	if target.Status != auth.StatusActive {
-		s.adminError(w, r, "無効なユーザーのコンテナにはアクセスできません")
+		s.adminError(w, r, "admin.error.inactive_target")
 		return
 	}
 	service, err := s.store.GetService(r.Context(), instance.ServiceID)
 	if err != nil {
-		s.adminError(w, r, "サービスが見つかりません")
+		s.adminError(w, r, "admin.error.service_not_found")
 		return
 	}
 	session := sessionFrom(r)
@@ -203,7 +203,7 @@ func (s *Server) handleInstanceAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.store.SetSessionViewAs(r.Context(), session.ID, target.ID, service.Name); err != nil {
 		s.log.Error("set view-as failed", "admin", session.UserID, "target", target.ID, "error", err)
-		s.adminError(w, r, "コンテナへのアクセスを開始できませんでした")
+		s.adminError(w, r, "admin.error.access_start")
 		return
 	}
 	_ = s.audit(r.Context(), session.UserID, "admin_instance_access", target.ID, instance.ID)
@@ -224,7 +224,7 @@ func (s *Server) handleInstanceAccessExit(w http.ResponseWriter, r *http.Request
 	target := session.ViewAsUserID
 	if err := s.store.SetSessionViewAs(r.Context(), session.ID, "", ""); err != nil {
 		s.log.Error("clear view-as failed", "admin", session.UserID, "error", err)
-		s.adminError(w, r, "コンテナへのアクセスを終了できませんでした")
+		s.adminError(w, r, "admin.error.access_end")
 		return
 	}
 	if target != "" {
@@ -233,21 +233,21 @@ func (s *Server) handleInstanceAccessExit(w http.ResponseWriter, r *http.Request
 	http.Redirect(w, r, "/niwari/admin", http.StatusSeeOther)
 }
 
-func (s *Server) adminError(w http.ResponseWriter, r *http.Request, message string) {
-	data := s.viewDataFor(sessionFrom(r))
-	data.Error = message
-	s.render(w, http.StatusBadRequest, "error.html", data)
+func (s *Server) adminError(w http.ResponseWriter, r *http.Request, key string, args ...any) {
+	data := s.viewDataFor(r, sessionFrom(r))
+	data.Error = s.tr(r, key, args...)
+	s.render(w, r, http.StatusBadRequest, "error.html", data)
 }
 
-func (s *Server) renderAdmin(w http.ResponseWriter, r *http.Request, flash, setupURL string) {
+func (s *Server) renderAdmin(w http.ResponseWriter, r *http.Request, flashKey, setupURL string) {
 	session := sessionFrom(r)
-	data := s.viewDataFor(session)
-	data.Flash = flash
+	data := s.viewDataFor(r, session)
+	data.Flash = s.tr(r, flashKey)
 	data.SetupURL = setupURL
 	data.Users, _ = s.store.ListUsers(r.Context())
 	data.Instances, _ = s.store.ListInstanceViews(r.Context())
 	data.Audit, _ = s.store.ListAudit(r.Context(), 50)
-	s.render(w, http.StatusOK, "admin.html", data)
+	s.render(w, r, http.StatusOK, "admin.html", data)
 }
 
 func (s *Server) audit(ctx context.Context, userID, action, target, detail string) error {

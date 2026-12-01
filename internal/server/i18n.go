@@ -1,0 +1,516 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// languageCookieName stores the language chosen from the UI. It is separate
+// from the session so the login and setup pages can be localized too.
+const languageCookieName = "niwari_lang"
+
+const defaultLanguage = "ja"
+
+// translations holds every string the gateway renders itself. Keys that are
+// missing fall back to Japanese, which keeps newly added strings usable
+// before the English catalog is filled in.
+var translations = map[string]map[string]string{
+	"ja": {
+		// Shared layout
+		"base.language":    "言語",
+		"base.nav.home":    "サービス選択",
+		"base.nav.admin":   "管理画面",
+		"base.nav.logout":  "ログアウト",
+		"base.viewas":      "管理者として %s のコンテナを表示中です。",
+		"base.viewas.exit": "終了",
+		"base.lang.ja":     "日本語",
+		"base.lang.en":     "English",
+
+		// Login
+		"login.title":       "ログイン - Niwari",
+		"login.heading":     "ログイン",
+		"login.username":    "ユーザー名",
+		"login.password":    "パスワード",
+		"login.submit":      "ログイン",
+		"login.note_before": "アカウントは管理者が作成します。初期設定URLをお持ちの場合は ",
+		"login.note_link":   "こちら",
+		"login.note_after":  " からパスワードを設定してください。",
+
+		// Password setup
+		"setup.title":          "パスワード設定 - Niwari",
+		"setup.heading":        "パスワード設定",
+		"setup.intro":          "%s のパスワードを設定してください。このリンクは一度だけ使えます。",
+		"setup.new_password":   "新しいパスワード",
+		"setup.confirm":        "確認",
+		"setup.submit":         "パスワードを設定",
+		"setup.error.password": "パスワードが要件を満たしていません",
+
+		// Home
+		"home.title":            "Home - Niwari",
+		"home.budget.heading":   "今月のLLM使用状況",
+		"home.budget.used":      "使用料",
+		"home.budget.limit":     "上限",
+		"home.budget.remaining": "残り",
+		"home.budget.reset":     "（%sにリセット）",
+		"home.heading":          "サービスを選択",
+		"home.intro":            "各サービスはあなた専用のコンテナとVolumeを使用します。初回起動には時間がかかる場合があります。",
+		"home.default":          "既定",
+		"home.open":             "%sを開く",
+		"home.empty":            "利用できるサービスがありません。管理者に確認してください。",
+
+		// Error page
+		"error.title":   "エラー - Niwari",
+		"error.heading": "エラー",
+		"error.home":    "ホームへ",
+
+		// Roles and states
+		"role.admin":          "Admin",
+		"role.member":         "Member",
+		"status.active":       "有効",
+		"status.invited":      "招待",
+		"status.disabled":     "無効",
+		"status.running":      "稼働中",
+		"status.stopped":      "停止中",
+		"status.failed":       "失敗",
+		"status.provisioning": "準備中",
+		"status.missing":      "未作成",
+		"status.ready":        "準備完了",
+
+		// Admin page
+		"admin.title":                    "管理画面 - Niwari",
+		"admin.heading":                  "管理画面",
+		"admin.sub":                      "ユーザー、インスタンス、監査ログをひとつの画面から管理できます。",
+		"admin.reload":                   "再読み込み",
+		"admin.pill.users":               "%d ユーザー",
+		"admin.stat.users":               "ユーザー",
+		"admin.stat.users_note":          "有効 %d · 招待 %d",
+		"admin.stat.running":             "稼働中",
+		"admin.stat.running_note":        "全 %d インスタンス",
+		"admin.stat.stopped":             "停止中",
+		"admin.stat.failed_note":         "失敗 %d",
+		"admin.stat.audit":               "監査ログ",
+		"admin.stat.audit_note":          "直近の記録",
+		"admin.create.heading":           "ユーザー作成",
+		"admin.create.sub":               "初期設定URLを発行して、本人にパスワードを設定してもらいます。",
+		"admin.create.username":          "ユーザー名",
+		"admin.create.role":              "権限",
+		"admin.create.submit":            "作成",
+		"admin.setup.heading":            "初期設定URL",
+		"admin.setup.sub":                "このURLはパスワード同等です。コピーして本人に渡してください。再表示はできません。",
+		"admin.setup.once":               "1回限り",
+		"admin.setup.copy":               "コピー",
+		"admin.users.heading":            "ユーザー",
+		"admin.users.sub":                "アカウント、権限、状態、最終ログインを確認できます。",
+		"admin.users.count":              "全 %d 件",
+		"admin.col.username":             "ユーザー名",
+		"admin.col.role":                 "権限",
+		"admin.col.status":               "状態",
+		"admin.col.last_login":           "最終ログイン",
+		"admin.col.actions":              "操作",
+		"admin.action.setup":             "設定URL",
+		"admin.action.enable":            "有効化",
+		"admin.action.disable":           "無効化",
+		"admin.users.empty":              "ユーザーはいません",
+		"admin.instances.heading":        "インスタンス",
+		"admin.instances.sub":            "各ユーザーのコンテナを起動・停止・閲覧できます。",
+		"admin.instances.count":          "全 %d 件",
+		"admin.col.user":                 "ユーザー",
+		"admin.col.service":              "サービス",
+		"admin.col.last_access":          "最終アクセス",
+		"admin.instances.viewing":        "表示中",
+		"admin.action.open":              "開く",
+		"admin.action.start":             "起動",
+		"admin.action.stop":              "停止",
+		"admin.action.delete":            "削除",
+		"admin.instances.delete_confirm": "Volumeも削除されます。よろしいですか？",
+		"admin.instances.empty":          "インスタンスはまだありません",
+		"admin.audit.heading":            "監査ログ",
+		"admin.audit.sub":                "管理操作の履歴を新しい順に表示します。",
+		"admin.audit.count":              "直近 %d 件",
+		"admin.col.time":                 "日時",
+		"admin.col.actor":                "実行者",
+		"admin.col.action":               "操作",
+		"admin.col.target":               "対象",
+		"admin.col.detail":               "詳細",
+		"admin.audit.empty":              "ログはありません",
+
+		// Admin operation messages
+		"admin.error.invalid_username":   "ユーザー名は3〜32文字の英数字・ピリオド・アンダースコア・ハイフンで入力してください",
+		"admin.error.invalid_role":       "権限が無効です",
+		"admin.error.create_user_id":     "ユーザーIDを作成できませんでした",
+		"admin.error.username_exists":    "そのユーザー名は既に存在します",
+		"admin.error.create_user":        "ユーザーを作成できませんでした",
+		"admin.error.create_setup_url":   "設定URLを作成できませんでした",
+		"admin.flash.user_created":       "ユーザーを作成しました",
+		"admin.error.user_not_found":     "ユーザーが見つかりません",
+		"admin.error.disabled_setup":     "無効なユーザーには設定URLを発行できません。先に有効化してください",
+		"admin.flash.setup_reissued":     "設定URLを再発行しました",
+		"admin.error.self_disable":       "自分自身を無効化することはできません",
+		"admin.error.disable_user":       "ユーザーを無効化できませんでした",
+		"admin.flash.user_disabled":      "ユーザーを無効化しました",
+		"admin.flash.user_enabled":       "ユーザーを有効化しました",
+		"admin.flash.user_invited":       "ユーザーをinvited状態に戻しました。初期設定URLを発行してください",
+		"admin.error.enable_user":        "ユーザーを有効化できませんでした",
+		"admin.error.start_failed":       "起動に失敗しました: %v",
+		"admin.flash.instance_started":   "インスタンスを起動しました",
+		"admin.error.stop_failed":        "停止に失敗しました: %v",
+		"admin.flash.instance_stopped":   "インスタンスを停止しました",
+		"admin.error.delete_failed":      "削除に失敗しました: %v",
+		"admin.flash.instance_deleted":   "インスタンスとVolumeを削除しました",
+		"admin.error.instance_not_found": "インスタンスが見つかりません",
+		"admin.error.inactive_target":    "無効なユーザーのコンテナにはアクセスできません",
+		"admin.error.service_not_found":  "サービスが見つかりません",
+		"admin.error.access_start":       "コンテナへのアクセスを開始できませんでした",
+		"admin.error.access_end":         "コンテナへのアクセスを終了できませんでした",
+
+		// Gateway errors
+		"error.invalid_request":     "不正なリクエストです",
+		"error.too_many_attempts":   "試行回数が多すぎます。しばらく待ってください。",
+		"error.invalid_credentials": "ユーザー名またはパスワードが違います",
+		"error.session_create":      "セッションを作成できませんでした",
+		"error.setup_token_missing": "設定トークンがありません",
+		"error.setup_invalid":       "設定URLが無効または期限切れです",
+		"error.password_mismatch":   "パスワードが一致しません",
+		"error.admin_required":      "管理者権限が必要です",
+		"error.csrf_invalid":        "CSRFトークンが無効です",
+		"error.default_root":        "既定サービスを変更できませんでした",
+		"error.service_start":       "%sを起動できませんでした。管理者にお問い合わせください。",
+
+		// Injected control panel
+		"panel.home":        "サービス選択",
+		"panel.admin":       "管理画面",
+		"panel.logout":      "ログアウト",
+		"panel.exit_viewas": "%s を終了",
+	},
+	"en": {
+		// Shared layout
+		"base.language":    "Language",
+		"base.nav.home":    "Services",
+		"base.nav.admin":   "Admin",
+		"base.nav.logout":  "Log out",
+		"base.viewas":      "Viewing %s's container as an administrator.",
+		"base.viewas.exit": "Exit",
+		"base.lang.ja":     "日本語",
+		"base.lang.en":     "English",
+
+		// Login
+		"login.title":       "Log in - Niwari",
+		"login.heading":     "Log in",
+		"login.username":    "Username",
+		"login.password":    "Password",
+		"login.submit":      "Log in",
+		"login.note_before": "Accounts are created by an administrator. If you have a setup URL, ",
+		"login.note_link":   "set your password here",
+		"login.note_after":  ".",
+
+		// Password setup
+		"setup.title":          "Set password - Niwari",
+		"setup.heading":        "Set password",
+		"setup.intro":          "Set a password for %s. This link can be used only once.",
+		"setup.new_password":   "New password",
+		"setup.confirm":        "Confirm",
+		"setup.submit":         "Set password",
+		"setup.error.password": "The password does not meet the requirements",
+
+		// Home
+		"home.title":            "Home - Niwari",
+		"home.budget.heading":   "LLM usage this month",
+		"home.budget.used":      "Used",
+		"home.budget.limit":     "Limit",
+		"home.budget.remaining": "Remaining",
+		"home.budget.reset":     " (resets at %s)",
+		"home.heading":          "Choose a service",
+		"home.intro":            "Each service uses a container and volume dedicated to you. The first launch may take a while.",
+		"home.default":          "Default",
+		"home.open":             "Open %s",
+		"home.empty":            "No services are available. Contact an administrator.",
+
+		// Error page
+		"error.title":   "Error - Niwari",
+		"error.heading": "Error",
+		"error.home":    "Back to home",
+
+		// Roles and states
+		"role.admin":          "Admin",
+		"role.member":         "Member",
+		"status.active":       "Active",
+		"status.invited":      "Invited",
+		"status.disabled":     "Disabled",
+		"status.running":      "Running",
+		"status.stopped":      "Stopped",
+		"status.failed":       "Failed",
+		"status.provisioning": "Provisioning",
+		"status.missing":      "Not created",
+		"status.ready":        "Ready",
+
+		// Admin page
+		"admin.title":                    "Admin - Niwari",
+		"admin.heading":                  "Admin",
+		"admin.sub":                      "Manage users, instances, and the audit log from a single screen.",
+		"admin.reload":                   "Reload",
+		"admin.pill.users":               "%d users",
+		"admin.stat.users":               "Users",
+		"admin.stat.users_note":          "Active %d · Invited %d",
+		"admin.stat.running":             "Running",
+		"admin.stat.running_note":        "%d instances total",
+		"admin.stat.stopped":             "Stopped",
+		"admin.stat.failed_note":         "Failed %d",
+		"admin.stat.audit":               "Audit log",
+		"admin.stat.audit_note":          "Recent entries",
+		"admin.create.heading":           "Create user",
+		"admin.create.sub":               "Issue a setup URL so the user can set their own password.",
+		"admin.create.username":          "Username",
+		"admin.create.role":              "Role",
+		"admin.create.submit":            "Create",
+		"admin.setup.heading":            "Setup URL",
+		"admin.setup.sub":                "This URL is equivalent to a password. Copy it and give it to the user; it cannot be shown again.",
+		"admin.setup.once":               "One-time",
+		"admin.setup.copy":               "Copy",
+		"admin.users.heading":            "Users",
+		"admin.users.sub":                "View accounts, roles, status, and last login.",
+		"admin.users.count":              "%d total",
+		"admin.col.username":             "Username",
+		"admin.col.role":                 "Role",
+		"admin.col.status":               "Status",
+		"admin.col.last_login":           "Last login",
+		"admin.col.actions":              "Actions",
+		"admin.action.setup":             "Setup URL",
+		"admin.action.enable":            "Enable",
+		"admin.action.disable":           "Disable",
+		"admin.users.empty":              "No users.",
+		"admin.instances.heading":        "Instances",
+		"admin.instances.sub":            "Start, stop, and open each user's container.",
+		"admin.instances.count":          "%d total",
+		"admin.col.user":                 "User",
+		"admin.col.service":              "Service",
+		"admin.col.last_access":          "Last access",
+		"admin.instances.viewing":        "Viewing",
+		"admin.action.open":              "Open",
+		"admin.action.start":             "Start",
+		"admin.action.stop":              "Stop",
+		"admin.action.delete":            "Delete",
+		"admin.instances.delete_confirm": "This also deletes the volume. Continue?",
+		"admin.instances.empty":          "No instances yet.",
+		"admin.audit.heading":            "Audit log",
+		"admin.audit.sub":                "Show administrative actions, newest first.",
+		"admin.audit.count":              "Last %d",
+		"admin.col.time":                 "Time",
+		"admin.col.actor":                "Actor",
+		"admin.col.action":               "Action",
+		"admin.col.target":               "Target",
+		"admin.col.detail":               "Details",
+		"admin.audit.empty":              "No log entries.",
+
+		// Admin operation messages
+		"admin.error.invalid_username":   "Username must be 3–32 characters using letters, numbers, dots, underscores, or hyphens",
+		"admin.error.invalid_role":       "Invalid role.",
+		"admin.error.create_user_id":     "Could not create a user ID.",
+		"admin.error.username_exists":    "That username already exists.",
+		"admin.error.create_user":        "Could not create the user.",
+		"admin.error.create_setup_url":   "Could not create the setup URL.",
+		"admin.flash.user_created":       "User created.",
+		"admin.error.user_not_found":     "User not found.",
+		"admin.error.disabled_setup":     "Cannot issue a setup URL for a disabled user. Enable the user first.",
+		"admin.flash.setup_reissued":     "Setup URL reissued.",
+		"admin.error.self_disable":       "You cannot disable yourself.",
+		"admin.error.disable_user":       "Could not disable the user.",
+		"admin.flash.user_disabled":      "User disabled.",
+		"admin.flash.user_enabled":       "User enabled.",
+		"admin.flash.user_invited":       "User returned to invited status. Issue a setup URL.",
+		"admin.error.enable_user":        "Could not enable the user.",
+		"admin.error.start_failed":       "Failed to start: %v",
+		"admin.flash.instance_started":   "Instance started.",
+		"admin.error.stop_failed":        "Failed to stop: %v",
+		"admin.flash.instance_stopped":   "Instance stopped.",
+		"admin.error.delete_failed":      "Failed to delete: %v",
+		"admin.flash.instance_deleted":   "Instance and volume deleted.",
+		"admin.error.instance_not_found": "Instance not found.",
+		"admin.error.inactive_target":    "Cannot access a disabled user's container.",
+		"admin.error.service_not_found":  "Service not found.",
+		"admin.error.access_start":       "Could not start accessing the container.",
+		"admin.error.access_end":         "Could not stop accessing the container.",
+
+		// Gateway errors
+		"error.invalid_request":     "Invalid request.",
+		"error.too_many_attempts":   "Too many attempts. Please wait a while.",
+		"error.invalid_credentials": "Invalid username or password.",
+		"error.session_create":      "Could not create a session.",
+		"error.setup_token_missing": "Setup token is missing.",
+		"error.setup_invalid":       "The setup URL is invalid or has expired.",
+		"error.password_mismatch":   "Passwords do not match.",
+		"error.admin_required":      "Administrator privileges are required.",
+		"error.csrf_invalid":        "Invalid CSRF token.",
+		"error.default_root":        "Could not change the default service.",
+		"error.service_start":       "Could not start %s. Contact an administrator.",
+
+		// Injected control panel
+		"panel.home":        "Services",
+		"panel.admin":       "Admin",
+		"panel.logout":      "Log out",
+		"panel.exit_viewas": "Exit %s",
+	},
+}
+
+// translate looks a key up in the requested language and falls back to the
+// default catalog when it is missing. args are applied with fmt.Sprintf.
+func translate(lang, key string, args ...any) string {
+	message, ok := translations[lang][key]
+	if !ok {
+		message, ok = translations[defaultLanguage][key]
+	}
+	if !ok {
+		return key
+	}
+	if len(args) == 0 {
+		return message
+	}
+	return fmt.Sprintf(message, args...)
+}
+
+// normalizeLanguage maps an arbitrary language tag or cookie value to one of
+// the supported language codes.
+func normalizeLanguage(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(value, "-_"); idx >= 0 {
+		value = value[:idx]
+	}
+	switch value {
+	case "ja", "jp":
+		return "ja"
+	case "en":
+		return "en"
+	}
+	return ""
+}
+
+// languageFrom picks the effective language for a request: an explicit
+// choice in the cookie wins, then the browser's Accept-Language header, then
+// Japanese.
+func languageFrom(r *http.Request) string {
+	if cookie, err := r.Cookie(languageCookieName); err == nil {
+		if lang := normalizeLanguage(cookie.Value); lang != "" {
+			return lang
+		}
+	}
+	if lang := languageFromAcceptHeader(r.Header.Get("Accept-Language")); lang != "" {
+		return lang
+	}
+	return defaultLanguage
+}
+
+// languageFromAcceptHeader parses enough of Accept-Language to support the
+// two catalogs: it respects q-values and prefers the first tag on a tie.
+func languageFromAcceptHeader(header string) string {
+	best := ""
+	bestQ := -1.0
+	for _, part := range strings.Split(header, ",") {
+		fields := strings.Split(strings.TrimSpace(part), ";")
+		lang := normalizeLanguage(fields[0])
+		if lang == "" {
+			continue
+		}
+		q := 1.0
+		for _, param := range fields[1:] {
+			param = strings.TrimSpace(param)
+			if !strings.HasPrefix(param, "q=") {
+				continue
+			}
+			if parsed, err := strconv.ParseFloat(strings.TrimPrefix(param, "q="), 64); err == nil {
+				q = parsed
+			}
+		}
+		if q <= 0 {
+			continue
+		}
+		if q > bestQ {
+			best, bestQ = lang, q
+		}
+	}
+	return best
+}
+
+// tr is the request-scoped translation helper for handlers.
+func (s *Server) tr(r *http.Request, key string, args ...any) string {
+	return translate(languageFrom(r), key, args...)
+}
+
+func (s *Server) setLanguageCookie(w http.ResponseWriter, lang string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: languageCookieName, Value: lang, Path: "/", MaxAge: 365 * 24 * 60 * 60,
+		HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// handleLanguage persists an explicit language choice and sends the browser
+// back to the page it came from.
+func (s *Server) handleLanguage(w http.ResponseWriter, r *http.Request) {
+	lang := normalizeLanguage(r.URL.Query().Get("lang"))
+	if lang == "" {
+		lang = defaultLanguage
+	}
+	s.setLanguageCookie(w, lang)
+	http.Redirect(w, r, languageReturnPath(r.URL.Query().Get("next")), http.StatusSeeOther)
+}
+
+// languageReturnPath only accepts gateway-local absolute paths, so the
+// language switch cannot be used as an open redirect.
+func languageReturnPath(next string) string {
+	if next == "" {
+		return "/niwari/home"
+	}
+	parsed, err := url.Parse(next)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || strings.ContainsAny(parsed.Path, "\\") {
+		return "/niwari/home"
+	}
+	for _, segment := range strings.Split(parsed.Path, "/") {
+		if segment == ".." || segment == "." {
+			return "/niwari/home"
+		}
+	}
+	if parsed.Path != "/niwari" && !strings.HasPrefix(parsed.Path, "/niwari/") {
+		return "/niwari/home"
+	}
+	return parsed.RequestURI()
+}
+
+// languageNextPath is the page to return to after switching language. GET
+// pages return to themselves; responses rendered for a POST fall back to the
+// referring gateway page so the browser does not try to repeat the POST with
+// GET.
+func languageNextPath(r *http.Request) string {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if isGatewayPage(r.URL.Path) {
+			return r.URL.RequestURI()
+		}
+	}
+	if referer, err := url.Parse(r.Referer()); err == nil && referer.Scheme == "" && referer.Host == "" && isGatewayPage(referer.Path) {
+		return referer.RequestURI()
+	}
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/niwari/admin"):
+		return "/niwari/admin"
+	case r.URL.Path == "/niwari/login":
+		return "/niwari/login"
+	case r.URL.Path == "/niwari/setup":
+		return "/niwari/setup"
+	default:
+		return "/niwari/home"
+	}
+}
+
+// T translates a key in the page's language. Templates call it as
+// {{.T "key"}}.
+func (d viewData) T(key string) string {
+	return translate(d.Lang, key)
+}
+
+// TF is T with fmt.Sprintf arguments: {{.TF "admin.users.count" (len .Users)}}.
+func (d viewData) TF(key string, args ...any) string {
+	return translate(d.Lang, key, args...)
+}

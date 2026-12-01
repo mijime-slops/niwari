@@ -480,13 +480,13 @@ func TestCookieIsolationAndRewriting(t *testing.T) {
 	opencode := config.ServiceDef{Name: "opencode", Path: "/", Auth: config.ServiceAuthBasic}
 	srv := &Server{cfg: config.Config{Services: []config.ServiceDef{opencode, dsh}}}
 	header := http.Header{}
-	header.Add("Cookie", "niwari_session=gateway; ocg_session=legacy; dsh-auth-test=dsh; backend_cookie=opencode")
+	header.Add("Cookie", "niwari_session=gateway; niwari_lang=en; ocg_session=legacy; dsh-auth-test=dsh; backend_cookie=opencode")
 	srv.filterCookies(header, dsh)
 	if got := header.Get("Cookie"); got != "dsh-auth-test=dsh" {
 		t.Fatalf("dsh cookies = %q", got)
 	}
 	header = http.Header{}
-	header.Add("Cookie", "niwari_session=gateway; ocg_session=legacy; dsh-auth-test=dsh; backend_cookie=opencode")
+	header.Add("Cookie", "niwari_session=gateway; niwari_lang=en; ocg_session=legacy; dsh-auth-test=dsh; backend_cookie=opencode")
 	srv.filterCookies(header, opencode)
 	if got := header.Get("Cookie"); got != "backend_cookie=opencode" {
 		t.Fatalf("opencode cookies = %q", got)
@@ -494,6 +494,7 @@ func TestCookieIsolationAndRewriting(t *testing.T) {
 	setCookie := http.Header{}
 	setCookie.Add("Set-Cookie", "dsh-auth-test=value; Path=/; HttpOnly; SameSite=Strict")
 	setCookie.Add("Set-Cookie", "niwari_session=attack; Path=/")
+	setCookie.Add("Set-Cookie", "niwari_lang=attack; Path=/")
 	filterSetCookie(setCookie, dsh, true)
 	values := setCookie.Values("Set-Cookie")
 	if len(values) != 1 || !strings.Contains(values[0], "Path=/dsh/") || !strings.Contains(values[0], "Secure") {

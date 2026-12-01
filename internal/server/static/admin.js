@@ -12,9 +12,10 @@ document.addEventListener("click", (event) => {
   if (!target) return;
   const value = target.getAttribute("data-copy") || "";
   const original = target.textContent;
+  const copied = (document.documentElement.lang || "ja").toLowerCase().startsWith("en") ? "Copied" : "コピーしました";
 
   const done = () => {
-    target.textContent = "コピーしました";
+    target.textContent = copied;
     target.classList.add("copied");
     window.setTimeout(() => {
       target.textContent = original;
