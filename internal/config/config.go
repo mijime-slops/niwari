@@ -62,6 +62,13 @@ type Config struct {
 	CPUs           string
 	PIDs           int
 
+	// WebAuthnRPID enables passkey authentication when non-empty. It is the
+	// relying party ID (an effective domain without a scheme or port).
+	// WebAuthnOrigins lists the origins a ceremony may come from; it defaults
+	// to "https://" + WebAuthnRPID when unset.
+	WebAuthnRPID    string
+	WebAuthnOrigins []string
+
 	ServicesFile string
 	Services     []ServiceDef
 }
@@ -103,6 +110,11 @@ func Default() Config {
 		Memory:              env("NIWARI_MEMORY", "4g"),
 		CPUs:                env("NIWARI_CPUS", "2"),
 		PIDs:                intEnv("NIWARI_PIDS", 512),
+	}
+	cfg.WebAuthnRPID = env("NIWARI_WEBAUTHN_RPID", "")
+	cfg.WebAuthnOrigins = splitEnv("NIWARI_WEBAUTHN_ORIGINS", "")
+	if cfg.WebAuthnRPID != "" && len(cfg.WebAuthnOrigins) == 0 {
+		cfg.WebAuthnOrigins = []string{"https://" + cfg.WebAuthnRPID}
 	}
 	cfg.LLMKeyMode = NormalizeKeyMode(cfg.LLMKeyMode, cfg.OtariMasterKey)
 	cfg.LLMBackend = NormalizeBackend(cfg.LLMBackend, cfg.LLMKeyMode)
@@ -192,6 +204,12 @@ func (c Config) EffectiveOtariOriginURL() (string, error) {
 		return "", fmt.Errorf("Otari admin URL must be an absolute http or https URL")
 	}
 	return parsed.Scheme + "://" + parsed.Host, nil
+}
+
+// WebAuthnEnabled reports whether passkey support is configured. Passkeys
+// stay completely off until NIWARI_WEBAUTHN_RPID is set.
+func (c Config) WebAuthnEnabled() bool {
+	return strings.TrimSpace(c.WebAuthnRPID) != ""
 }
 
 func DataDir() string {
@@ -355,7 +373,42 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Memory) == "" || strings.TrimSpace(c.CPUs) == "" {
 		return fmt.Errorf("memory and CPU limits are required")
 	}
+	if err := validateWebAuthn(c); err != nil {
+		return err
+	}
 	return validateServices(c.Services)
+}
+
+// validateWebAuthn checks the optional passkey settings. An empty RP ID means
+// passkeys are disabled, so nothing else needs to be set.
+func validateWebAuthn(c Config) error {
+	rpid := strings.TrimSpace(c.WebAuthnRPID)
+	if rpid == "" {
+		return nil
+	}
+	if strings.ContainsAny(rpid, "/:\\ \t\r\n") || rpid != c.WebAuthnRPID {
+		return fmt.Errorf("WebAuthn RP ID must be a bare hostname without a scheme, port or spaces")
+	}
+	if len(c.WebAuthnOrigins) == 0 {
+		return fmt.Errorf("WebAuthn origins are required when the RP ID is set")
+	}
+	for _, origin := range c.WebAuthnOrigins {
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return fmt.Errorf("WebAuthn origin %q must be an absolute http or https URL", origin)
+		}
+		if parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+			return fmt.Errorf("WebAuthn origin %q must not contain a path, query or fragment", origin)
+		}
+		if strings.ContainsAny(origin, "\r\n") {
+			return fmt.Errorf("WebAuthn origin must not contain line breaks")
+		}
+		host := strings.ToLower(parsed.Hostname())
+		if host != strings.ToLower(rpid) && !strings.HasSuffix(host, "."+strings.ToLower(rpid)) {
+			return fmt.Errorf("WebAuthn origin %q is not under RP ID %q", origin, rpid)
+		}
+	}
+	return nil
 }
 
 func env(key, fallback string) string {

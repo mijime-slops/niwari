@@ -350,7 +350,8 @@ func auditTargetKind(action string) string {
 		return "path"
 	case strings.HasPrefix(action, "user_"),
 		action == "login", action == "logout", action == "password_setup",
-		action == "admin_instance_access", action == "admin_instance_access_end":
+		action == "admin_instance_access", action == "admin_instance_access_end",
+		action == "passkey_registered", action == "passkey_deleted", action == "passkey_login":
 		return "user"
 	}
 	return ""
@@ -358,9 +359,9 @@ func auditTargetKind(action string) string {
 
 func auditTone(action string) string {
 	switch action {
-	case "user_disable", "instance_delete", "csrf_reject":
+	case "user_disable", "instance_delete", "csrf_reject", "passkey_deleted":
 		return "danger"
-	case "user_create", "instance_start", "admin_instance_access":
+	case "user_create", "instance_start", "admin_instance_access", "passkey_registered":
 		return "accent"
 	}
 	return ""
