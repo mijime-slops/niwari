@@ -255,6 +255,16 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_PIDS` | `512` | コンテナ別PID上限 |
 | `NIWARI_SERVICES_FILE` | `~/.config/niwari/services.toml` | サービス定義ファイル（TOML、省略時は内蔵既定） |
 
+## OpenTelemetry
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` を設定したときだけ、OTLP/HTTP で traces と metrics を送信します。サービス名は `OTEL_SERVICE_NAME`（既定値 `niwari`）です。未設定時は計装を一切有効化しない（no-op）ため、従来どおり動作します。logs は OTLP に送らず、これまでどおり slog が stderr に出力します。初期化に失敗した場合は警告を出して、計装なしで起動を続けます。
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 \
+OTEL_SERVICE_NAME=niwari \
+niwari serve
+```
+
 ## サービス定義ファイル
 
 `~/.config/niwari/services.toml` に各サービスのコンテナとURLを定義できます。ファイルがなければ内蔵の既定（OpenCodeを`/`に、dshを`/dsh/`に、`/opencode`を`/`へのエイリアスとして）を使います。書式は [`deploy/services.example.toml`](deploy/services.example.toml) を参照してください。

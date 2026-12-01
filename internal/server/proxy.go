@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mijime-slops/niwari/internal/config"
+	"github.com/mijime-slops/niwari/internal/telemetry"
 )
 
 type connectionTracker struct {
@@ -212,7 +213,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	transport, tracker := s.trackedTransport(session.UserID)
 	defer tracker.close()
-	proxy.Transport = transport
+	proxy.Transport = telemetry.HTTPTransport(transport)
 	rootFallback := trimmed == r.URL.Path
 	secrets := s.responseSecrets(def, lease)
 	proxy.ModifyResponse = func(resp *http.Response) error {

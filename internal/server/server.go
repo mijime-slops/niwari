@@ -24,6 +24,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/ids"
 	"github.com/mijime-slops/niwari/internal/manager"
 	"github.com/mijime-slops/niwari/internal/store"
+	"github.com/mijime-slops/niwari/internal/telemetry"
 )
 
 //go:embed templates/*.html static/*
@@ -246,13 +247,13 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		otariMux.HandleFunc("/", s.requireOtariAdmin(s.handleOtariProxy))
 		s.otariProxy = &http.Server{
 			Addr:              dashboard.Addr,
-			Handler:           otariMux,
+			Handler:           telemetry.HTTPHandler(otariMux, "niwari-otari-dashboard"),
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       120 * time.Second,
 		}
 	}
 	s.http = &http.Server{
-		Addr: cfg.ListenAddr, Handler: securityHeaders(mux),
+		Addr: cfg.ListenAddr, Handler: securityHeaders(telemetry.HTTPHandler(mux, "niwari")),
 		ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second,
 	}
 	return s, nil
