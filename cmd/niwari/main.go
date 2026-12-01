@@ -21,6 +21,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/server"
 	"github.com/mijime-slops/niwari/internal/store"
+	"github.com/mijime-slops/niwari/internal/telemetry"
 )
 
 func main() {
@@ -71,6 +72,20 @@ func serve(cfg config.Config) error {
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Telemetry is opt-in through OTEL_EXPORTER_OTLP_ENDPOINT. A failure to
+	// set it up must never keep the gateway from serving, so fall back to the
+	// disabled (no-op) setup and keep going.
+	tel, err := telemetry.Init(context.Background(), logger)
+	if err != nil {
+		logger.Warn("telemetry initialization failed; continuing without instrumentation", "error", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := tel.Shutdown(shutdownCtx); err != nil {
+			logger.Warn("telemetry shutdown failed", "error", err)
+		}
+	}()
 	db, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return err

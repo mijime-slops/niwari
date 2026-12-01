@@ -14,6 +14,7 @@ import (
 
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/store"
+	"github.com/mijime-slops/niwari/internal/telemetry"
 )
 
 // The Otari dashboard is a SPA that builds every asset, API and navigation
@@ -87,6 +88,10 @@ func (s *Server) handleOtariProxy(w http.ResponseWriter, r *http.Request) {
 		},
 		FlushInterval: -1,
 	}
+	// Propagate traces to the dashboard origin as well as the service
+	// containers. When telemetry is off this stays nil, which makes
+	// ReverseProxy use its default transport.
+	proxy.Transport = telemetry.HTTPTransport(nil)
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Warn("otari dashboard proxy error", "path", r.URL.Path, "error", err)
 		http.Error(w, "the Otari dashboard is unreachable", http.StatusBadGateway)

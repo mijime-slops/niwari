@@ -15,6 +15,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/llmkey"
 	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/store"
+	"github.com/mijime-slops/niwari/internal/telemetry"
 )
 
 type Manager struct {
@@ -237,12 +238,17 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 		endpoint = m.endpointFor(instance.ID)
 	}
 	if endpoint == "" {
-		spec, err := m.specWithKey(ctx, instance, service, password, llmKey)
+		// The cold start is the expensive lifecycle step (image pull,
+		// container create, health check), so it gets its own span.
+		spanCtx, endSpan := telemetry.StartInstanceSpan(ctx, "niwari.instance.ensure", instance.ID, instance.ServiceID, instance.UserID)
+		spec, err := m.specWithKey(spanCtx, instance, service, password, llmKey)
 		if err != nil {
+			endSpan(err)
 			return nil, err
 		}
-		endpoint, err = m.runtime.Ensure(ctx, spec)
+		endpoint, err = m.runtime.Ensure(spanCtx, spec)
 		if err != nil {
+			endSpan(err)
 			m.dropCached(instance.ID)
 			_ = m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusFailed))
 			return nil, fmt.Errorf("ensure instance: %w", err)
@@ -250,8 +256,10 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 		m.cacheEndpoint(instance.ID, endpoint)
 		m.dropToken(instance.ID)
 		if err := m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusRunning)); err != nil {
+			endSpan(err)
 			return nil, err
 		}
+		endSpan(nil)
 		instance.State = string(runtime.StatusRunning)
 	}
 	m.touchActivity(ctx, instance.ID, false)
@@ -407,7 +415,9 @@ func (m *Manager) Start(ctx context.Context, instanceID string) error {
 	if err != nil {
 		return err
 	}
-	endpoint, err := m.runtime.Ensure(ctx, spec)
+	spanCtx, endSpan := telemetry.StartInstanceSpan(ctx, "niwari.instance.start", instance.ID, instance.ServiceID, instance.UserID)
+	endpoint, err := m.runtime.Ensure(spanCtx, spec)
+	endSpan(err)
 	if err != nil {
 		m.dropCached(instance.ID)
 		_ = m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusFailed))
@@ -433,7 +443,10 @@ func (m *Manager) Stop(ctx context.Context, instanceID string) error {
 	if active > 0 {
 		return fmt.Errorf("instance has active connections")
 	}
-	if err := m.runtime.Stop(ctx, instance.ContainerName); err != nil {
+	stopCtx, endSpan := telemetry.StartInstanceSpan(ctx, "niwari.instance.stop", instance.ID, instance.ServiceID, instance.UserID)
+	err = m.runtime.Stop(stopCtx, instance.ContainerName)
+	endSpan(err)
+	if err != nil {
 		return err
 	}
 	m.dropCached(instance.ID)
@@ -448,7 +461,10 @@ func (m *Manager) StopForced(ctx context.Context, instanceID string) error {
 	if err != nil {
 		return err
 	}
-	if err := m.runtime.Stop(ctx, instance.ContainerName); err != nil {
+	stopCtx, endSpan := telemetry.StartInstanceSpan(ctx, "niwari.instance.stop", instance.ID, instance.ServiceID, instance.UserID)
+	err = m.runtime.Stop(stopCtx, instance.ContainerName)
+	endSpan(err)
+	if err != nil {
 		return err
 	}
 	m.dropCached(instance.ID)
