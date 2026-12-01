@@ -1,5 +1,5 @@
 [Unit]
-Description=Niwari - daily OpenCode Go free/contributor model sync
+Description=Niwari - daily OpenCode Go contributor model sync
 Wants=network-online.target
 After=network-online.target otari.service
 

@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Sync OpenCode Go free/contributor models into Otari and gateway.env.
+"""Sync OpenCode Go contributor models into Otari and gateway.env.
 
 Run daily by otari-model-sync.timer, or by hand:
 
     python3 deploy/otari-model-sync.py --dry-run
 
-The managed set is every roster model whose id ends in "-free" or contains
-"contributor", minus NIWARI_MODEL_SYNC_EXCLUDE (comma-separated ids, read
-from gateway.env alongside the other NIWARI_* settings). For each managed
-model the script:
+The managed set is every roster model whose id contains "contributor",
+minus NIWARI_MODEL_SYNC_EXCLUDE (comma-separated ids, read from gateway.env
+alongside the other NIWARI_* settings). Free-tier ids are deliberately not
+managed: the upstream OpenAI-compatible endpoint refuses them (410/400),
+so they do not work through Otari. For each managed model the script:
 
   - fills in a price where require_pricing blocks enabling an unpriced
-    model ("-free" -> $0/$0, contributor -> $0.10/$0.20) without ever
+    model ("-free" suffix -> $0/$0, otherwise -> $0.10/$0.20) without ever
     touching a price that is already set;
   - turns serving on, and switches serving off for excluded ids;
 
@@ -34,7 +35,7 @@ import urllib.request
 
 DEFAULT_PROVIDER = "OpenCode Go"
 DEFAULT_ENV_FILE = os.path.join(os.path.expanduser("~"), ".config", "niwari", "gateway.env")
-MANAGED = re.compile(r"-free$|contributor")
+MANAGED = re.compile(r"contributor")
 FREE_PRICE = (0.0, 0.0)
 CONTRIBUTOR_PRICE = (0.10, 0.20)
 

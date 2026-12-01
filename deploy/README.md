@@ -70,9 +70,9 @@ systemctl --user restart niwari.service
 
 ## Model sync timer
 
-The `otari-model-sync` user units keep the OpenCode Go free/contributor
-models allowed without manual dashboard work. They are installed as
-symlinks, like the other units:
+The `otari-model-sync` user units keep the OpenCode Go contributor models
+allowed without manual dashboard work. They are installed as symlinks, like
+the other units:
 
 ```text
 ~/.config/systemd/user/otari-model-sync.service
@@ -83,10 +83,13 @@ symlinks, like the other units:
 `deploy/otari-model-sync.py` runs daily at 00:00 (±10 min, `Persistent=true`
 so a missed run catches up on the next boot) and:
 
-- enables every roster model whose id ends in `-free` or contains
-  `contributor` on the OpenCode Go hosted provider, filling in a price
-  where `require_pricing` would block enabling (`-free` -> $0/$0,
-  contributor -> $0.10/$0.20; a price already set is never touched);
+- enables every roster model whose id contains `contributor` on the
+  OpenCode Go hosted provider, filling in a price where `require_pricing`
+  would block enabling (`-free` suffix -> $0/$0, otherwise -> $0.10/$0.20;
+  a price already set is never touched). Free-tier ids such as
+  `beam-free` are deliberately not managed: the upstream
+  OpenAI-compatible endpoint refuses them (410/400), so they do not work
+  through Otari;
 - switches serving off for ids listed in `NIWARI_MODEL_SYNC_EXCLUDE`
   (gateway.env, comma-separated; currently `muse-spark-1.2-contributor`);
 - rewrites `NIWARI_LLM_MODELS` in gateway.env as the operator's

@@ -352,7 +352,7 @@ OpenCodeとdshの両方からLLMゲートウェイを経由してモデルを利
 export NIWARI_LLM_BASE_URL="http://100.64.0.1:8000/api/v1"
 export NIWARI_LLM_API_KEY="tk-..."
 export NIWARI_LLM_MODEL="deepseek-v4.1-flash"
-export NIWARI_LLM_MODELS="deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,beam-free,hungerg-free,hy4-flash-free,iceman-contributor-free,muse-spark-1.3-contributor"
+export NIWARI_LLM_MODELS="deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,iceman-contributor-free,muse-spark-1.3-contributor"
 ```
 
 OpenCodeにはOpenAI provider設定を生成し、dshには専用patchを生成します。APIキーは環境変数としてのみ渡し、設定ファイルには書き込みません。
@@ -416,27 +416,28 @@ tailscale serve --bg --https=8444 127.0.0.1:8081
 - Otari側のセッションCookieがユーザーコンテナへ流れることもありません（`otari_*` Cookieはコンテナ転送時に除去します）
 - 待ち受けアドレスのバインドに失敗するとゲートウェイは起動しません
 
-### OtariでDeepSeek Flash／GLM＋Go無料系だけを許可
+### OtariでDeepSeek Flash／GLM＋contributor系だけを許可
 
 モデル制限は2つの層でかかります。**ダッシュボードのHosted providersでモデルのservingを絞るのが主戦場**です（Niwariの構成に関係なく全キーへ効く）。
 
 1. **Provider単位の配信制限**（ダッシュボードで設定、全キーへ効く）: OtariダッシュボードのOpenCode Go Providerで、次を設定してください
    - DeepSeek V4.1 Flashを有効
    - GLM 5.3／GLM 5.3 Flashを有効
-   - OpenCode Goの無料系（Beam Free、HungerG Free、Hy4 flash Free）とcontributor系（Iceman Contributor、Muse Spark 1.3 Contributor）を有効
+   - contributor系（Iceman Contributor、Muse Spark 1.3 Contributor）を有効
+   - **free系（Beam Free、HungerG Free、Hy4 flash Free）を無効** — OpenCode GoのOpenAI互換エンドポイントはこれらを410（Gone）や400で拒否するため、Otari経由では呼べません
    - 他ベンダーのモデルを無効
    - DeepSeek V4 Proを無効
    - Muse Spark 1.2 Contributorを無効
    - `Serve unlisted models` を無効
 
-   これでNiwari経由のキーから呼べるのは上記8モデルだけになります。価格はOtariのPricing画面で設定してください。free系は $0、Muse Spark系は OpenCode Go 実費（$0.10/$0.20 per 1M）に揃えます（`require_pricing` が有効なため、価格のないモデルはservingオンにできません。管理API `PATCH /api/v1/hosted-providers/OpenCode%20Go/models/<row-id>` でも設定可）
+   これでNiwari経由のキーから呼べるのは上記5モデルだけになります。価格はOtariのPricing画面で設定してください。contributor系は OpenCode Go 実費（Iceman $0、Muse Spark 1.3 は $0.10/$0.20 per 1M）に揃えます（`require_pricing` が有効なため、価格のないモデルはservingオンにできません。管理API `PATCH /api/v1/hosted-providers/OpenCode%20Go/models/<row-id>` でも設定可）
 
 2. **キー単位のallow-list**（`NIWARI_OTARI_ALLOWED_MODELS`、任意）: リモートユーザーと発行キーへ `allowed_models` を押し込みます。**エントリーはOtariの `instance:model` セレクター書式でなければ拒否されます**（例: `openai:gpt-4o`、`openai:*`、カタログID `mistralai/mistral-small-3`）。裸の別名（`deepseek-v4.1-flash` など）はallow-listには使えません
 
    **重要な制限**: ダッシュボードで登録したHosted provider（DB管理のインスタンス）経由で**だけ**配信されるモデルは、allow-listエントリーで名指しできないため、この層では制限できません（設定すると全モデルが拒否され、コンテナ起動に失敗します）。Hosted provider運用ではこの変数を**未設定のまま**にして、層1のProvider設定で制限してください。any-llmのベンダープロバイダや `config.yml` の `providers:` で宣言したインスタンス経由なら有効です
 
-3. **free／contributor系の毎日自動同期**（`otari-model-sync.timer`、任意）: 層1のうちfree／contributor系を手作業で保つ代わりに、[`deploy/otari-model-sync.py`](deploy/otari-model-sync.py) が毎日00:00（±10分、`Persistent=true`）にロスターを取得し、IDが `-free` で終わる／`contributor` を含むモデルを自動で許可します。OpenCode Goが新しいfree/contributorモデルを追加すれば翌日に拾われます
-   - 価格の未設定モデルは `-free` → $0/$0、contributor → $0.10/$0.20 で補完（設定済みの価格は変更しない）
+3. **contributor系の毎日自動同期**（`otari-model-sync.timer`、任意）: 層1のうちcontributor系を手作業で保つ代わりに、[`deploy/otari-model-sync.py`](deploy/otari-model-sync.py) が毎日00:00（±10分、`Persistent=true`）にロスターを取得し、IDが `contributor` を含むモデルを自動で許可します（free系はOtari経由で410/400になるため対象外）。OpenCode Goが新しいcontributorモデルを追加すれば翌日に拾われます
+   - 価格の未設定モデルは末尾 `-free` → $0/$0（Iceman型）、それ以外 → $0.10/$0.20 で補完（設定済みの価格は変更しない）
    - `NIWARI_MODEL_SYNC_EXCLUDE`（gateway.env、カンマ区切り）に挙げたIDは管理対象から外し、servingがオンならオフへ戻します（現在: `muse-spark-1.2-contributor`。新しいMuse Sparkが出たら古い方をここへ足してください）
    - `NIWARI_LLM_MODELS` を「パターン一致しない運営モデル＋管理対象（ソート済み）」へ書き換え、変わったときだけ `niwari.service` を再起動します
    - 動作確認: `journalctl --user -u otari-model-sync.service`、試算のみ `python3 deploy/otari-model-sync.py --dry-run`
@@ -456,7 +457,7 @@ NIWARI_LLM_KEY_MODE=per-user
 NIWARI_LLM_USER_BUDGET_USD=5
 NIWARI_LLM_USER_BUDGET_RESET=calendar_month
 NIWARI_LLM_MODEL=deepseek-v4.1-flash
-NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,beam-free,hungerg-free,hy4-flash-free,iceman-contributor-free,muse-spark-1.3-contributor
+NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,iceman-contributor-free,muse-spark-1.3-contributor
 NIWARI_IDLE_TIMEOUT=2h
 ```
 
