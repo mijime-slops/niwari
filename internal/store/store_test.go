@@ -163,6 +163,29 @@ func TestInstanceUniquePerUserAndService(t *testing.T) {
 	})
 }
 
+func TestGetInstanceView(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	userID, _ := ids.New("usr")
+	serviceID, _ := ids.New("svc")
+	instanceID, _ := ids.New("ins")
+	_, _ = db.CreateUser(ctx, User{ID: userID, Username: "alice", Role: auth.RoleMember, Status: auth.StatusActive})
+	_ = db.SeedService(ctx, Service{ID: serviceID, Name: "opencode", Image: "example/image:1", Port: 4096, IdleTimeoutSecond: 60, Enabled: true})
+	if _, err := db.CreateInstance(ctx, Instance{ID: instanceID, UserID: userID, ServiceID: serviceID, ContainerName: "one", VolumeName: "one-data", NetworkName: "one-net", BackendPasswordEnc: "encrypted"}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := db.GetInstanceView(ctx, instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Username != "alice" || view.Service != "opencode" {
+		t.Fatalf("instance view = %+v", view)
+	}
+	if _, err := db.GetInstanceView(ctx, "ins_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing instance error = %v, want ErrNotFound", err)
+	}
+}
+
 func TestSessionExpiryAndUserDisable(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
@@ -185,16 +208,47 @@ func TestAuditLogRoundTrip(t *testing.T) {
 		ctx := context.Background()
 		action := rapid.StringMatching(`[a-z_]{1,32}`).Draw(t, "action")
 		detail := rapid.StringMatching(`[a-zA-Z0-9 _-]{0,128}`).Draw(t, "detail")
+		targetName := rapid.StringMatching(`[a-zA-Z0-9 _-]{0,64}`).Draw(t, "target_name")
+		user, err := db.CreateUser(ctx, User{ID: "usr_actor", Username: "root", Role: auth.RoleAdmin, Status: auth.StatusActive})
+		if err != nil {
+			t.Fatal(err)
+		}
 		id := fmt.Sprintf("aud_%s", action)
-		if err := db.AddAudit(ctx, AuditLog{ID: id, UserID: "usr_test", Action: action, Detail: detail}); err != nil {
+		log := AuditLog{ID: id, UserID: user.ID, Action: action, Target: "usr_target", TargetName: targetName, Detail: detail}
+		if err := db.AddAudit(ctx, log); err != nil {
 			t.Fatal(err)
 		}
 		logs, err := db.ListAudit(ctx, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(logs) != 1 || logs[0].Action != action || logs[0].Detail != detail {
+		if len(logs) != 1 || logs[0].Action != action || logs[0].Detail != detail || logs[0].TargetName != targetName || logs[0].ActorName != "root" {
 			t.Fatalf("audit logs = %+v", logs)
 		}
 	})
+}
+
+// TestAuditTargetNameBackfill covers rows written before audit entries carried
+// a display name: migration labels them from the users table.
+func TestAuditTargetNameBackfill(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	user, err := db.CreateUser(ctx, User{ID: "usr_alice", Username: "alice", Role: auth.RoleMember, Status: auth.StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.ExecContext(ctx, `INSERT INTO audit_logs(id,user_id,action,target,detail,created_at) VALUES(?,?,?,?,?,?)`,
+		"aud_legacy", user.ID, "user_disable", user.ID, "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	logs, err := db.ListAudit(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || logs[0].TargetName != "alice" || logs[0].ActorName != "alice" {
+		t.Fatalf("backfilled audit = %+v", logs)
+	}
 }

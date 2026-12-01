@@ -106,7 +106,7 @@ type viewData struct {
 	Token         string
 	Users         []store.User
 	Instances     []store.InstanceView
-	Audit         []store.AuditLog
+	Audit         []auditEntry
 	SetupURL      string
 	Services      []serviceLink
 	Budget        *budgetView
@@ -499,7 +499,7 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if r.Method == http.MethodPost && !s.validCSRF(r, session.CSRFToken) {
 			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
-			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "")
+			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
 			data := s.viewDataFor(r, session)
 			data.Error = s.tr(r, "error.csrf_invalid")
 			s.render(w, r, http.StatusForbidden, "error.html", data)
@@ -575,7 +575,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.TouchLogin(r.Context(), user.ID)
-	_ = s.audit(r.Context(), user.ID, "login", user.Username, "")
+	_ = s.audit(r.Context(), user.ID, "login", user.Username, user.Username, "")
 	s.setSession(w, session, token)
 	http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
 }
@@ -681,7 +681,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		s.closeUserConnections(session.UserID)
 		_ = s.store.DeleteSession(r.Context(), session.ID)
-		_ = s.audit(r.Context(), session.UserID, "logout", session.User.Username, "")
+		_ = s.audit(r.Context(), session.UserID, "logout", session.User.Username, session.User.Username, "")
 	}
 	s.clearServiceCookies(w, r)
 	s.clearSession(w)
@@ -723,7 +723,11 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusBadRequest, "error.html", viewData{Error: s.tr(r, "error.setup_invalid")})
 		return
 	}
-	_ = s.audit(r.Context(), userID, "password_setup", userID, "")
+	targetName := ""
+	if user, err := s.store.GetUser(r.Context(), userID); err == nil {
+		targetName = user.Username
+	}
+	_ = s.audit(r.Context(), userID, "password_setup", userID, targetName, "")
 	http.Redirect(w, r, "/niwari/login", http.StatusSeeOther)
 }
 
@@ -826,7 +830,7 @@ func (s *Server) handleRootSwitch(def config.ServiceDef) http.HandlerFunc {
 			s.render(w, r, http.StatusInternalServerError, "error.html", data)
 			return
 		}
-		_ = s.audit(r.Context(), session.UserID, "root_switch", def.Name, "")
+		_ = s.audit(r.Context(), session.UserID, "root_switch", def.Name, def.Name, "")
 		http.Redirect(w, r, "/"+r.PathValue("rest"), http.StatusSeeOther)
 	}
 }

@@ -1,0 +1,10 @@
+/* Loaded only when JavaScript is disabled (see base.html). The admin tab bar
+   cannot switch panels without JS, so hide it and show every section instead,
+   which matches the behaviour before the sections were tabbed. */
+.tabs {
+  display: none;
+}
+
+.tab-panel[hidden] {
+  display: block;
+}

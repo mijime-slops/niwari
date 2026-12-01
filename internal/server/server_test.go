@@ -302,6 +302,99 @@ func TestAdminCSRFAndAuthorization(t *testing.T) {
 	}
 }
 
+func TestAdminSectionsAreTabs(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client := login(t, e, "admin", e.password)
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if !strings.Contains(body, `class="tabs" role="tablist"`) {
+		t.Fatal("admin page has no tab bar")
+	}
+
+	for _, icon := range []string{"i-home", "i-admin", "i-logout", "i-overview", "i-users", "i-instances", "i-audit"} {
+		if !strings.Contains(body, `href="#`+icon+`"`) {
+			t.Errorf("icon %q is not used", icon)
+		}
+	}
+
+	for _, section := range []string{"overview", "users", "instances", "audit"} {
+		if !regexp.MustCompile(`id="tab-` + section + `"[^>]*aria-controls="` + section + `"`).MatchString(body) {
+			t.Errorf("tab %q does not control its panel", section)
+		}
+		panel := regexp.MustCompile(`<section class="tab-panel" id="` + section + `"[^>]*>`).FindString(body)
+		if panel == "" {
+			t.Errorf("panel %q is missing", section)
+			continue
+		}
+		hidden := strings.Contains(panel, " hidden>")
+		if section == "overview" && hidden {
+			t.Errorf("overview panel is hidden by default")
+		}
+		if section != "overview" && !hidden {
+			t.Errorf("panel %q is visible without being selected", section)
+		}
+	}
+}
+
+func TestAdminAuditShowsResolvedNames(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client := login(t, e, "admin", e.password)
+	_, page := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	csrf := csrfFrom(t, page)
+	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/users", url.Values{"username": {"alice"}, "role": {"member"}, "csrf": {csrf}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	start := strings.Index(body, `id="audit"`)
+	if start < 0 {
+		t.Fatal("audit panel is missing")
+	}
+	panel := body[start:]
+	if end := strings.Index(panel, "</section>"); end >= 0 {
+		panel = panel[:end]
+	}
+	for _, want := range []string{"alice", "admin", "ユーザー作成", "ログイン"} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("audit panel is missing %q", want)
+		}
+	}
+	// Stored IDs must not leak into the rendered log.
+	for _, unwanted := range []string{"usr_", "ins_", "aud_"} {
+		if strings.Contains(panel, unwanted) {
+			t.Errorf("audit panel contains raw ID prefix %q: %s", unwanted, panel)
+		}
+	}
+}
+
+func TestAdminAuditRendersDeletedInstanceTarget(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	if err := e.db.AddAudit(context.Background(), store.AuditLog{ID: "aud_gone", Action: "instance_delete", Target: "ins_gone", TargetName: "alice / opencode", CreatedAt: time.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	client := login(t, e, "admin", e.password)
+	_, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	start := strings.Index(body, `id="audit"`)
+	if start < 0 {
+		t.Fatal("audit panel is missing")
+	}
+	panel := body[start:]
+	if end := strings.Index(panel, "</section>"); end >= 0 {
+		panel = panel[:end]
+	}
+	// The instance row is gone, but the name captured at write time remains.
+	if !strings.Contains(panel, "alice / opencode") || !strings.Contains(panel, "インスタンス削除") {
+		t.Fatalf("deleted instance target is not shown: %s", panel)
+	}
+	if strings.Contains(panel, "ins_gone") {
+		t.Fatalf("raw instance ID leaked into the audit panel: %s", panel)
+	}
+	if !strings.Contains(panel, `href="#i-instances"`) {
+		t.Fatalf("instance target has no icon: %s", panel)
+	}
+}
+
 func TestAdminCanViewAnotherUsersContainer(t *testing.T) {
 	var gotUser, gotPassword string
 	backend := func(w http.ResponseWriter, r *http.Request) {

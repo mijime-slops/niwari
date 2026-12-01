@@ -17,10 +17,18 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	data := s.viewDataFor(r, session)
 	data.Flash = r.URL.Query().Get("flash")
-	data.Users, _ = s.store.ListUsers(r.Context())
-	data.Instances, _ = s.store.ListInstanceViews(r.Context())
-	data.Audit, _ = s.store.ListAudit(r.Context(), 50)
+	s.fillAdmin(r, &data)
 	s.render(w, r, http.StatusOK, "admin.html", data)
+}
+
+// fillAdmin loads the admin page's lists and resolves the audit log's stored
+// IDs to the names shown in the audit tab.
+func (s *Server) fillAdmin(r *http.Request, data *viewData) {
+	ctx := r.Context()
+	data.Users, _ = s.store.ListUsers(ctx)
+	data.Instances, _ = s.store.ListInstanceViews(ctx)
+	logs, _ := s.store.ListAudit(ctx, 50)
+	data.Audit = s.auditEntries(r, logs, data.Users, data.Instances)
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +62,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := sessionFrom(r)
-	_ = s.audit(r.Context(), actor.UserID, "user_create", user.ID, username)
+	_ = s.audit(r.Context(), actor.UserID, "user_create", user.ID, user.Username, "")
 	s.renderAdmin(w, r, "admin.flash.user_created", setupURL)
 }
 
@@ -74,7 +82,7 @@ func (s *Server) handleUserSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := sessionFrom(r)
-	_ = s.audit(r.Context(), actor.UserID, "user_setup_url", user.ID, user.Username)
+	_ = s.audit(r.Context(), actor.UserID, "user_setup_url", user.ID, user.Username, "")
 	s.renderAdmin(w, r, "admin.flash.setup_reissued", setupURL)
 }
 
@@ -100,6 +108,11 @@ func (s *Server) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		s.adminError(w, r, "admin.error.self_disable")
 		return
 	}
+	user, err := s.store.GetUser(r.Context(), userID)
+	if err != nil {
+		s.adminError(w, r, "admin.error.user_not_found")
+		return
+	}
 	if err := s.store.DisableUser(r.Context(), userID); err != nil {
 		s.adminError(w, r, "admin.error.disable_user")
 		return
@@ -112,7 +125,7 @@ func (s *Server) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 	if err := s.manager.DisableLLMKey(r.Context(), userID); err != nil {
 		s.log.Warn("disable user LLM key failed", "user", userID, "error", err)
 	}
-	_ = s.audit(r.Context(), actor.UserID, "user_disable", userID, "")
+	_ = s.audit(r.Context(), actor.UserID, "user_disable", userID, user.Username, "")
 	s.renderAdmin(w, r, "admin.flash.user_disabled", "")
 }
 
@@ -137,37 +150,43 @@ func (s *Server) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("enable user LLM key failed", "user", userID, "error", err)
 	}
 	actor := sessionFrom(r)
-	_ = s.audit(r.Context(), actor.UserID, "user_enable", userID, "")
+	_ = s.audit(r.Context(), actor.UserID, "user_enable", userID, user.Username, "")
 	s.renderAdmin(w, r, message, "")
 }
 
 func (s *Server) handleInstanceStart(w http.ResponseWriter, r *http.Request) {
-	if err := s.manager.Start(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if err := s.manager.Start(r.Context(), id); err != nil {
 		s.adminError(w, r, "admin.error.start_failed", err)
 		return
 	}
 	actor := sessionFrom(r)
-	_ = s.audit(r.Context(), actor.UserID, "instance_start", r.PathValue("id"), "")
+	_ = s.audit(r.Context(), actor.UserID, "instance_start", id, s.instanceAuditTarget(r.Context(), id), "")
 	s.renderAdmin(w, r, "admin.flash.instance_started", "")
 }
 
 func (s *Server) handleInstanceStop(w http.ResponseWriter, r *http.Request) {
-	if err := s.manager.Stop(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if err := s.manager.Stop(r.Context(), id); err != nil {
 		s.adminError(w, r, "admin.error.stop_failed", err)
 		return
 	}
 	actor := sessionFrom(r)
-	_ = s.audit(r.Context(), actor.UserID, "instance_stop", r.PathValue("id"), "")
+	_ = s.audit(r.Context(), actor.UserID, "instance_stop", id, s.instanceAuditTarget(r.Context(), id), "")
 	s.renderAdmin(w, r, "admin.flash.instance_stopped", "")
 }
 
 func (s *Server) handleInstanceDelete(w http.ResponseWriter, r *http.Request) {
-	if err := s.manager.Delete(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	// Capture the label before the row disappears; the audit entry must stay
+	// readable after the instance is gone.
+	targetName := s.instanceAuditTarget(r.Context(), id)
+	if err := s.manager.Delete(r.Context(), id); err != nil {
 		s.adminError(w, r, "admin.error.delete_failed", err)
 		return
 	}
 	actor := sessionFrom(r)
-	_ = s.audit(r.Context(), actor.UserID, "instance_delete", r.PathValue("id"), "")
+	_ = s.audit(r.Context(), actor.UserID, "instance_delete", id, targetName, "")
 	s.renderAdmin(w, r, "admin.flash.instance_deleted", "")
 }
 
@@ -206,7 +225,7 @@ func (s *Server) handleInstanceAccess(w http.ResponseWriter, r *http.Request) {
 		s.adminError(w, r, "admin.error.access_start")
 		return
 	}
-	_ = s.audit(r.Context(), session.UserID, "admin_instance_access", target.ID, instance.ID)
+	_ = s.audit(r.Context(), session.UserID, "admin_instance_access", target.ID, target.Username, service.Name)
 	http.Redirect(w, r, s.serviceEntry(service.Name), http.StatusSeeOther)
 }
 
@@ -222,13 +241,21 @@ func (s *Server) serviceEntry(name string) string {
 func (s *Server) handleInstanceAccessExit(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	target := session.ViewAsUserID
+	targetName := ""
+	if session.ViewAsUser != nil {
+		targetName = session.ViewAsUser.Username
+	} else if target != "" {
+		if user, err := s.store.GetUser(r.Context(), target); err == nil {
+			targetName = user.Username
+		}
+	}
 	if err := s.store.SetSessionViewAs(r.Context(), session.ID, "", ""); err != nil {
 		s.log.Error("clear view-as failed", "admin", session.UserID, "error", err)
 		s.adminError(w, r, "admin.error.access_end")
 		return
 	}
 	if target != "" {
-		_ = s.audit(r.Context(), session.UserID, "admin_instance_access_end", target, "")
+		_ = s.audit(r.Context(), session.UserID, "admin_instance_access_end", target, targetName, "")
 	}
 	http.Redirect(w, r, "/niwari/admin", http.StatusSeeOther)
 }
@@ -244,16 +271,123 @@ func (s *Server) renderAdmin(w http.ResponseWriter, r *http.Request, flashKey, s
 	data := s.viewDataFor(r, session)
 	data.Flash = s.tr(r, flashKey)
 	data.SetupURL = setupURL
-	data.Users, _ = s.store.ListUsers(r.Context())
-	data.Instances, _ = s.store.ListInstanceViews(r.Context())
-	data.Audit, _ = s.store.ListAudit(r.Context(), 50)
+	s.fillAdmin(r, &data)
 	s.render(w, r, http.StatusOK, "admin.html", data)
 }
 
-func (s *Server) audit(ctx context.Context, userID, action, target, detail string) error {
+// auditEntry is one audit row ready to render: stored IDs are replaced with
+// the names an admin recognises.
+type auditEntry struct {
+	CreatedAt   int64
+	ActorName   string
+	Action      string
+	ActionLabel string
+	Tone        string
+	TargetName  string
+	TargetKind  string
+	Detail      string
+}
+
+func (s *Server) auditEntries(r *http.Request, logs []store.AuditLog, users []store.User, instances []store.InstanceView) []auditEntry {
+	usernames := make(map[string]string, len(users))
+	for _, user := range users {
+		usernames[user.ID] = user.Username
+	}
+	instanceLabels := make(map[string]string, len(instances))
+	for _, instance := range instances {
+		instanceLabels[instance.ID] = instance.Username + " / " + instance.Service
+	}
+	entries := make([]auditEntry, 0, len(logs))
+	for _, log := range logs {
+		actor := log.ActorName
+		if actor == "" {
+			actor = usernames[log.UserID]
+		}
+		if actor == "" {
+			actor = log.UserID
+		}
+		kind := auditTargetKind(log.Action)
+		target := log.TargetName
+		if target == "" {
+			switch kind {
+			case "user":
+				target = usernames[log.Target]
+			case "instance":
+				target = instanceLabels[log.Target]
+			}
+		}
+		if target == "" {
+			target = log.Target
+		}
+		detail := log.Detail
+		if label, ok := instanceLabels[detail]; ok {
+			detail = label
+		}
+		if detail == target || detail == log.Target {
+			detail = ""
+		}
+		entries = append(entries, auditEntry{
+			CreatedAt:   log.CreatedAt,
+			ActorName:   actor,
+			Action:      log.Action,
+			ActionLabel: s.auditActionLabel(r, log.Action),
+			Tone:        auditTone(log.Action),
+			TargetName:  target,
+			TargetKind:  kind,
+			Detail:      detail,
+		})
+	}
+	return entries
+}
+
+// auditTargetKind says how the target should be presented. The stored target
+// is an ID for user and instance actions and free text for the rest.
+func auditTargetKind(action string) string {
+	switch {
+	case strings.HasPrefix(action, "instance_"):
+		return "instance"
+	case action == "csrf_reject":
+		return "path"
+	case strings.HasPrefix(action, "user_"),
+		action == "login", action == "logout", action == "password_setup",
+		action == "admin_instance_access", action == "admin_instance_access_end":
+		return "user"
+	}
+	return ""
+}
+
+func auditTone(action string) string {
+	switch action {
+	case "user_disable", "instance_delete", "csrf_reject":
+		return "danger"
+	case "user_create", "instance_start", "admin_instance_access":
+		return "accent"
+	}
+	return ""
+}
+
+func (s *Server) auditActionLabel(r *http.Request, action string) string {
+	key := "audit.action." + action
+	if label := s.tr(r, key); label != key {
+		return label
+	}
+	return action
+}
+
+// instanceAuditTarget resolves the "user / service" label used in audit rows.
+// A failed lookup is not an error: the surrounding action still succeeds.
+func (s *Server) instanceAuditTarget(ctx context.Context, id string) string {
+	view, err := s.store.GetInstanceView(ctx, id)
+	if err != nil {
+		return ""
+	}
+	return view.Username + " / " + view.Service
+}
+
+func (s *Server) audit(ctx context.Context, userID, action, target, targetName, detail string) error {
 	id, err := ids.New("aud")
 	if err != nil {
 		return err
 	}
-	return s.store.AddAudit(ctx, store.AuditLog{ID: id, UserID: userID, Action: action, Target: target, Detail: detail})
+	return s.store.AddAudit(ctx, store.AuditLog{ID: id, UserID: userID, Action: action, Target: target, TargetName: targetName, Detail: detail})
 }

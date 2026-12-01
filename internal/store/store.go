@@ -91,13 +91,20 @@ type SetupToken struct {
 	Username  string
 }
 
+// AuditLog records one administrative action. Target holds an ID for user and
+// instance actions and free text (a username, service or path) otherwise;
+// TargetName snapshots the human-readable label so the entry stays readable
+// after the target is gone. ActorName is filled by ListAudit from the users
+// table and is not stored.
 type AuditLog struct {
-	ID        string
-	UserID    string
-	Action    string
-	Target    string
-	Detail    string
-	CreatedAt int64
+	ID         string
+	UserID     string
+	ActorName  string
+	Action     string
+	Target     string
+	TargetName string
+	Detail     string
+	CreatedAt  int64
 }
 
 // UserLLMKey is the per-user gateway credential Niwari minted for a user.
@@ -183,6 +190,33 @@ func (db *DB) migrate() error {
 	if err := db.addColumn("sessions", "view_as_service", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := db.addColumn("audit_logs", "target_name", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := db.backfillAuditTargets(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// backfillAuditTargets labels rows written before audit entries carried a
+// display name. Only targets that still exist can be recovered, and existing
+// snapshots are never overwritten.
+func (db *DB) backfillAuditTargets() error {
+	queries := []string{
+		`UPDATE audit_logs SET target_name = (SELECT username FROM users WHERE id = audit_logs.target)
+		 WHERE target_name = '' AND EXISTS (SELECT 1 FROM users WHERE id = audit_logs.target)`,
+		`UPDATE audit_logs SET target_name = (
+			SELECT u.username || ' / ' || s.name
+			FROM instances i JOIN users u ON u.id = i.user_id JOIN services s ON s.id = i.service_id
+			WHERE i.id = audit_logs.target)
+		 WHERE target_name = '' AND EXISTS (SELECT 1 FROM instances WHERE id = audit_logs.target)`,
+	}
+	for _, query := range queries {
+		if _, err := db.conn.Exec(query); err != nil {
+			return fmt.Errorf("backfill audit targets: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -261,6 +295,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   user_id TEXT NOT NULL DEFAULT '',
   action TEXT NOT NULL,
   target TEXT NOT NULL DEFAULT '',
+  target_name TEXT NOT NULL DEFAULT '',
   detail TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
@@ -714,11 +749,25 @@ type InstanceView struct {
 	Service  string
 }
 
-func (db *DB) ListInstanceViews(ctx context.Context) ([]InstanceView, error) {
-	rows, err := db.conn.QueryContext(ctx, `
+const instanceViewSelect = `
 SELECT i.id,i.user_id,i.service_id,i.container_name,i.volume_name,i.network_name,i.backend_password_enc,i.state,i.last_activity_at,i.created_at,i.updated_at,u.username,s.name
-FROM instances i JOIN users u ON u.id=i.user_id JOIN services s ON s.id=i.service_id
-ORDER BY i.created_at DESC`)
+FROM instances i JOIN users u ON u.id=i.user_id JOIN services s ON s.id=i.service_id`
+
+func (db *DB) GetInstanceView(ctx context.Context, id string) (InstanceView, error) {
+	var v InstanceView
+	err := db.conn.QueryRowContext(ctx, instanceViewSelect+` WHERE i.id=?`, id).
+		Scan(&v.ID, &v.UserID, &v.ServiceID, &v.ContainerName, &v.VolumeName, &v.NetworkName, &v.BackendPasswordEnc, &v.State, &v.LastActivityAt, &v.CreatedAt, &v.UpdatedAt, &v.Username, &v.Service)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	if err != nil {
+		return v, err
+	}
+	return v, nil
+}
+
+func (db *DB) ListInstanceViews(ctx context.Context) ([]InstanceView, error) {
+	rows, err := db.conn.QueryContext(ctx, instanceViewSelect+` ORDER BY i.created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -844,8 +893,8 @@ func (db *DB) AddAudit(ctx context.Context, log AuditLog) error {
 	if log.CreatedAt == 0 {
 		log.CreatedAt = now()
 	}
-	_, err := db.conn.ExecContext(ctx, `INSERT INTO audit_logs(id,user_id,action,target,detail,created_at) VALUES(?,?,?,?,?,?)`,
-		log.ID, log.UserID, log.Action, log.Target, log.Detail, log.CreatedAt)
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO audit_logs(id,user_id,action,target,target_name,detail,created_at) VALUES(?,?,?,?,?,?,?)`,
+		log.ID, log.UserID, log.Action, log.Target, log.TargetName, log.Detail, log.CreatedAt)
 	return err
 }
 
@@ -853,7 +902,10 @@ func (db *DB) ListAudit(ctx context.Context, limit int) ([]AuditLog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := db.conn.QueryContext(ctx, `SELECT id,user_id,action,target,detail,created_at FROM audit_logs ORDER BY created_at DESC LIMIT ?`, limit)
+	rows, err := db.conn.QueryContext(ctx, `
+SELECT a.id,a.user_id,COALESCE(u.username,''),a.action,a.target,a.target_name,a.detail,a.created_at
+FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+ORDER BY a.created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -861,7 +913,7 @@ func (db *DB) ListAudit(ctx context.Context, limit int) ([]AuditLog, error) {
 	var logs []AuditLog
 	for rows.Next() {
 		var l AuditLog
-		if err := rows.Scan(&l.ID, &l.UserID, &l.Action, &l.Target, &l.Detail, &l.CreatedAt); err != nil {
+		if err := rows.Scan(&l.ID, &l.UserID, &l.ActorName, &l.Action, &l.Target, &l.TargetName, &l.Detail, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		logs = append(logs, l)

@@ -46,3 +46,100 @@ document.addEventListener("click", (event) => {
     fallback();
   }
 });
+
+// Admin sections are tabs. The active tab is mirrored to the URL hash so a
+// reload or a shared link opens the same section, and remembered for this tab
+// so a form post (which renders the page again) does not jump back to the
+// overview. Without JavaScript every panel stays visible: noscript.css hides
+// the inert tab bar instead.
+(() => {
+  const tablist = document.querySelector(".tabs");
+  if (!tablist) return;
+
+  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+  if (!tabs.length) return;
+
+  const panels = new Map();
+  for (const tab of tabs) {
+    const panel = document.getElementById(tab.getAttribute("aria-controls") || "");
+    if (panel) panels.set(tab.dataset.tab, panel);
+  }
+
+  const names = tabs.map((tab) => tab.dataset.tab).filter(Boolean);
+  const storageKey = "niwari-admin-tab";
+
+  const fromHash = () => {
+    const name = window.location.hash.replace(/^#/, "");
+    return names.includes(name) ? name : "";
+  };
+
+  const recall = () => {
+    try {
+      const saved = window.sessionStorage.getItem(storageKey) || "";
+      return names.includes(saved) ? saved : "";
+    } catch (_) {
+      return "";
+    }
+  };
+
+  const remember = (name) => {
+    try {
+      window.sessionStorage.setItem(storageKey, name);
+    } catch (_) {
+      // Storage can be unavailable; switching still works for this page.
+    }
+  };
+
+  const focusTab = (name) => {
+    const tab = tabs.find((candidate) => candidate.dataset.tab === name);
+    if (tab) tab.focus();
+  };
+
+  function select(name, { moveFocus = false, updateURL = true } = {}) {
+    for (const tab of tabs) {
+      const active = tab.dataset.tab === name;
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+      tab.tabIndex = active ? 0 : -1;
+      const panel = panels.get(tab.dataset.tab);
+      if (panel) panel.hidden = !active;
+    }
+    remember(name);
+    if (updateURL) window.history.replaceState(null, "", "#" + name);
+    if (moveFocus) focusTab(name);
+  }
+
+  const step = (direction) => {
+    const current = tabs.findIndex((tab) => tab.getAttribute("aria-selected") === "true");
+    const next = (Math.max(current, 0) + direction + tabs.length) % tabs.length;
+    select(tabs[next].dataset.tab, { moveFocus: true });
+  };
+
+  for (const tab of tabs) {
+    tab.addEventListener("click", (event) => {
+      event.preventDefault();
+      select(tab.dataset.tab);
+    });
+    tab.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        step(1);
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        step(-1);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        select(tabs[0].dataset.tab, { moveFocus: true });
+      } else if (event.key === "End") {
+        event.preventDefault();
+        select(tabs[tabs.length - 1].dataset.tab, { moveFocus: true });
+      }
+    });
+  }
+
+  window.addEventListener("hashchange", () => {
+    const name = fromHash();
+    if (name) select(name, { updateURL: false });
+  });
+
+  select(fromHash() || recall() || names[0], { updateURL: false });
+})();

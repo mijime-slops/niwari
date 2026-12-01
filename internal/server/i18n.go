@@ -21,6 +21,7 @@ var translations = map[string]map[string]string{
 	"ja": {
 		// Shared layout
 		"base.language":    "言語",
+		"base.nav.label":   "メインナビゲーション",
 		"base.nav.home":    "サービス選択",
 		"base.nav.admin":   "管理画面",
 		"base.nav.logout":  "ログアウト",
@@ -84,6 +85,11 @@ var translations = map[string]map[string]string{
 		"admin.heading":                  "管理画面",
 		"admin.sub":                      "ユーザー、インスタンス、監査ログをひとつの画面から管理できます。",
 		"admin.reload":                   "再読み込み",
+		"admin.tabs.label":               "管理画面のセクション",
+		"admin.tab.overview":             "概要",
+		"admin.tab.users":                "ユーザー",
+		"admin.tab.instances":            "インスタンス",
+		"admin.tab.audit":                "監査ログ",
 		"admin.pill.users":               "%d ユーザー",
 		"admin.stat.users":               "ユーザー",
 		"admin.stat.users_note":          "有効 %d · 招待 %d",
@@ -134,8 +140,23 @@ var translations = map[string]map[string]string{
 		"admin.col.actor":                "実行者",
 		"admin.col.action":               "操作",
 		"admin.col.target":               "対象",
-		"admin.col.detail":               "詳細",
 		"admin.audit.empty":              "ログはありません",
+
+		// Audit action labels
+		"audit.action.user_create":               "ユーザー作成",
+		"audit.action.user_setup_url":            "設定URL発行",
+		"audit.action.user_disable":              "ユーザー無効化",
+		"audit.action.user_enable":               "ユーザー有効化",
+		"audit.action.instance_start":            "インスタンス起動",
+		"audit.action.instance_stop":             "インスタンス停止",
+		"audit.action.instance_delete":           "インスタンス削除",
+		"audit.action.admin_instance_access":     "代理アクセス開始",
+		"audit.action.admin_instance_access_end": "代理アクセス終了",
+		"audit.action.csrf_reject":               "CSRF拒否",
+		"audit.action.login":                     "ログイン",
+		"audit.action.logout":                    "ログアウト",
+		"audit.action.password_setup":            "パスワード設定",
+		"audit.action.root_switch":               "既定サービス変更",
 
 		// Admin operation messages
 		"admin.error.invalid_username":   "ユーザー名は3〜32文字の英数字・ピリオド・アンダースコア・ハイフンで入力してください",
@@ -188,6 +209,7 @@ var translations = map[string]map[string]string{
 	"en": {
 		// Shared layout
 		"base.language":    "Language",
+		"base.nav.label":   "Main navigation",
 		"base.nav.home":    "Services",
 		"base.nav.admin":   "Admin",
 		"base.nav.logout":  "Log out",
@@ -251,6 +273,11 @@ var translations = map[string]map[string]string{
 		"admin.heading":                  "Admin",
 		"admin.sub":                      "Manage users, instances, and the audit log from a single screen.",
 		"admin.reload":                   "Reload",
+		"admin.tabs.label":               "Admin sections",
+		"admin.tab.overview":             "Overview",
+		"admin.tab.users":                "Users",
+		"admin.tab.instances":            "Instances",
+		"admin.tab.audit":                "Audit log",
 		"admin.pill.users":               "%d users",
 		"admin.stat.users":               "Users",
 		"admin.stat.users_note":          "Active %d · Invited %d",
@@ -301,8 +328,23 @@ var translations = map[string]map[string]string{
 		"admin.col.actor":                "Actor",
 		"admin.col.action":               "Action",
 		"admin.col.target":               "Target",
-		"admin.col.detail":               "Details",
 		"admin.audit.empty":              "No log entries.",
+
+		// Audit action labels
+		"audit.action.user_create":               "Create user",
+		"audit.action.user_setup_url":            "Issue setup URL",
+		"audit.action.user_disable":              "Disable user",
+		"audit.action.user_enable":               "Enable user",
+		"audit.action.instance_start":            "Start instance",
+		"audit.action.instance_stop":             "Stop instance",
+		"audit.action.instance_delete":           "Delete instance",
+		"audit.action.admin_instance_access":     "Start view-as",
+		"audit.action.admin_instance_access_end": "End view-as",
+		"audit.action.csrf_reject":               "CSRF rejected",
+		"audit.action.login":                     "Signed in",
+		"audit.action.logout":                    "Signed out",
+		"audit.action.password_setup":            "Password set",
+		"audit.action.root_switch":               "Changed default service",
 
 		// Admin operation messages
 		"admin.error.invalid_username":   "Username must be 3–32 characters using letters, numbers, dots, underscores, or hyphens",

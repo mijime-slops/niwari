@@ -145,6 +145,28 @@ a:hover {
   text-underline-offset: 2px;
 }
 
+/* ---------- Icons ---------- */
+
+/* The <symbol> sheet lives once at the top of <body>; everything else is a
+   <use> reference so icons inherit the surrounding text colour and weight. */
+.icon-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* ---------- Top bar ---------- */
 
 .topbar {
@@ -217,12 +239,20 @@ a:hover {
 }
 
 .nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   padding: 5px 9px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: 13px;
   font-weight: 500;
   transition: color 120ms ease, background 120ms ease;
+}
+
+.nav-link .icon {
+  width: 15px;
+  height: 15px;
 }
 
 .nav-link:hover {
@@ -263,6 +293,11 @@ a:hover {
   background: var(--surface-hover);
   color: var(--text);
   text-decoration: none;
+}
+
+.link.nav-logout .icon {
+  width: 15px;
+  height: 15px;
 }
 
 .lang-switch {
@@ -420,6 +455,70 @@ h2 {
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* ---------- Tabs ---------- */
+
+/* One row of switches, underlined by the active section. The bar scrolls
+   instead of wrapping once the labels no longer fit. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 20px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: -1px;
+  padding: 9px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.tab:hover {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+.tab[aria-selected="true"] .icon {
+  color: var(--accent);
+}
+
+.tab-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.tab[aria-selected="true"] .tab-count {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 /* ---------- Metrics ---------- */
@@ -919,12 +1018,58 @@ tbody tr:hover {
   white-space: nowrap;
 }
 
-.detail {
-  max-width: 300px;
-  overflow: hidden;
+/* ---------- Audit log ---------- */
+
+.audit-table {
+  min-width: 560px;
+}
+
+.audit-table td {
+  vertical-align: top;
+}
+
+.audit-table .identity {
+  min-width: 0;
+}
+
+.audit-action {
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.audit-action.audit-accent {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.audit-action.audit-danger {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.audit-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.audit-target .icon {
+  width: 14px;
+  height: 14px;
   color: var(--muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.audit-detail {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.audit-table .mono-sm {
+  word-break: break-all;
 }
 
 /* ---------- Notices ---------- */
@@ -995,12 +1140,48 @@ tbody tr:hover {
     padding: 22px;
   }
 
-  .nav-link {
-    padding: 5px 6px;
-    font-size: 12.5px;
+  .nav {
+    gap: 0;
+  }
+
+  /* Labels give way to icons: the controls keep their accessible names via
+     aria-label/title, and the admin tabs explain themselves in each panel. */
+  .nav-label {
+    display: none;
+  }
+
+  .nav-link,
+  .link.nav-logout {
+    padding: 8px;
+  }
+
+  .nav-link .icon,
+  .link.nav-logout .icon {
+    width: 17px;
+    height: 17px;
   }
 
   .user-name {
+    display: none;
+  }
+
+  .tabs {
+    gap: 0;
+  }
+
+  .tab {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: 12px 6px;
+  }
+
+  .tab .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .tab-label,
+  .tab-count {
     display: none;
   }
 

@@ -7,55 +7,9 @@
   </div>
   <div class="page-actions">
     <span class="pill">{{.TF "admin.pill.users" (len .Users)}}</span>
-    <a class="button ghost" href="/niwari/admin">{{.T "admin.reload"}}</a>
+    <a class="button ghost" href="/niwari/admin"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg>{{.T "admin.reload"}}</a>
   </div>
 </div>
-
-<div class="stats">
-  <article class="stat stat-users">
-    <div class="stat-body">
-      <span class="stat-label">{{.T "admin.stat.users"}}</span>
-      <strong class="stat-value">{{len .Users}}</strong>
-      <span class="stat-note">{{.TF "admin.stat.users_note" (countUsers .Users "active") (countUsers .Users "invited")}}</span>
-    </div>
-  </article>
-  <article class="stat stat-running">
-    <div class="stat-body">
-      <span class="stat-label">{{.T "admin.stat.running"}}</span>
-      <strong class="stat-value">{{countInstances .Instances "running"}}</strong>
-      <span class="stat-note">{{.TF "admin.stat.running_note" (len .Instances)}}</span>
-    </div>
-  </article>
-  <article class="stat stat-stopped">
-    <div class="stat-body">
-      <span class="stat-label">{{.T "admin.stat.stopped"}}</span>
-      <strong class="stat-value">{{countInstances .Instances "stopped"}}</strong>
-      <span class="stat-note">{{.TF "admin.stat.failed_note" (countInstances .Instances "failed")}}</span>
-    </div>
-  </article>
-  <article class="stat stat-audit">
-    <div class="stat-body">
-      <span class="stat-label">{{.T "admin.stat.audit"}}</span>
-      <strong class="stat-value">{{len .Audit}}</strong>
-      <span class="stat-note">{{.T "admin.stat.audit_note"}}</span>
-    </div>
-  </article>
-</div>
-
-<section class="card">
-  <div class="section-head">
-    <div>
-      <h2>{{.T "admin.create.heading"}}</h2>
-      <p class="section-sub">{{.T "admin.create.sub"}}</p>
-    </div>
-  </div>
-  <form method="post" action="/niwari/admin/users" class="create-form">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
-    <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
-    <button type="submit">{{.T "admin.create.submit"}}</button>
-  </form>
-</section>
 
 {{if .SetupURL}}<section class="card secret-card">
   <div class="section-head">
@@ -71,71 +25,134 @@
   </div>
 </section>{{end}}
 
-<section class="card">
-  <div class="section-head">
-    <div>
-      <h2>{{.T "admin.users.heading"}}</h2>
-      <p class="section-sub">{{.T "admin.users.sub"}}</p>
-    </div>
-    <span class="count-chip">{{.TF "admin.users.count" (len .Users)}}</span>
+<nav class="tabs" role="tablist" aria-label="{{.T "admin.tabs.label"}}">
+  <a class="tab" id="tab-overview" href="#overview" role="tab" aria-selected="true" aria-controls="overview" data-tab="overview" aria-label="{{.T "admin.tab.overview"}}" title="{{.T "admin.tab.overview"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-overview"/></svg><span class="tab-label">{{.T "admin.tab.overview"}}</span></a>
+  <a class="tab" id="tab-users" href="#users" role="tab" aria-selected="false" aria-controls="users" data-tab="users" tabindex="-1" aria-label="{{.T "admin.tab.users"}}" title="{{.T "admin.tab.users"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg><span class="tab-label">{{.T "admin.tab.users"}}</span><span class="tab-count">{{len .Users}}</span></a>
+  <a class="tab" id="tab-instances" href="#instances" role="tab" aria-selected="false" aria-controls="instances" data-tab="instances" tabindex="-1" aria-label="{{.T "admin.tab.instances"}}" title="{{.T "admin.tab.instances"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-instances"/></svg><span class="tab-label">{{.T "admin.tab.instances"}}</span><span class="tab-count">{{len .Instances}}</span></a>
+  <a class="tab" id="tab-audit" href="#audit" role="tab" aria-selected="false" aria-controls="audit" data-tab="audit" tabindex="-1" aria-label="{{.T "admin.tab.audit"}}" title="{{.T "admin.tab.audit"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-audit"/></svg><span class="tab-label">{{.T "admin.tab.audit"}}</span></a>
+</nav>
+
+<section class="tab-panel" id="overview" role="tabpanel" aria-labelledby="tab-overview">
+  <div class="stats">
+    <article class="stat stat-users">
+      <div class="stat-body">
+        <span class="stat-label">{{.T "admin.stat.users"}}</span>
+        <strong class="stat-value">{{len .Users}}</strong>
+        <span class="stat-note">{{.TF "admin.stat.users_note" (countUsers .Users "active") (countUsers .Users "invited")}}</span>
+      </div>
+    </article>
+    <article class="stat stat-running">
+      <div class="stat-body">
+        <span class="stat-label">{{.T "admin.stat.running"}}</span>
+        <strong class="stat-value">{{countInstances .Instances "running"}}</strong>
+        <span class="stat-note">{{.TF "admin.stat.running_note" (len .Instances)}}</span>
+      </div>
+    </article>
+    <article class="stat stat-stopped">
+      <div class="stat-body">
+        <span class="stat-label">{{.T "admin.stat.stopped"}}</span>
+        <strong class="stat-value">{{countInstances .Instances "stopped"}}</strong>
+        <span class="stat-note">{{.TF "admin.stat.failed_note" (countInstances .Instances "failed")}}</span>
+      </div>
+    </article>
+    <article class="stat stat-audit">
+      <div class="stat-body">
+        <span class="stat-label">{{.T "admin.stat.audit"}}</span>
+        <strong class="stat-value">{{len .Audit}}</strong>
+        <span class="stat-note">{{.T "admin.stat.audit_note"}}</span>
+      </div>
+    </article>
   </div>
-  <div class="table-wrap"><table class="data-table">
-    <thead><tr><th>{{.T "admin.col.username"}}</th><th>{{.T "admin.col.role"}}</th><th>{{.T "admin.col.status"}}</th><th>{{.T "admin.col.last_login"}}</th><th>{{.T "admin.col.actions"}}</th></tr></thead>
-    <tbody>{{range .Users}}<tr>
-      <td><span class="identity"><span class="avatar" aria-hidden="true">{{initial .Username}}</span><span class="identity-name">{{.Username}}</span></span></td>
-      <td><span class="role role-{{.Role}}">{{$.T (printf "role.%s" .Role)}}</span></td>
-      <td><span class="badge {{.Status}}">{{$.T (printf "status.%s" .Status)}}</span></td>
-      <td>{{if .LastLoginAt}}<span class="ts">{{time .LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td class="actions">
-        <form method="post" action="/niwari/admin/users/{{.ID}}/setup" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.setup"}}</button></form>
-        {{if eq .Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.enable"}}</button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="act danger" type="submit">{{$.T "admin.action.disable"}}</button></form>{{end}}
-      </td>
-    </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.users.empty"}}</div></td></tr>{{end}}</tbody>
-  </table></div>
+
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2>{{.T "admin.create.heading"}}</h2>
+        <p class="section-sub">{{.T "admin.create.sub"}}</p>
+      </div>
+    </div>
+    <form method="post" action="/niwari/admin/users" class="create-form">
+      {{.CSRF}}
+      <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
+      <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
+      <button type="submit">{{.T "admin.create.submit"}}</button>
+    </form>
+  </div>
 </section>
 
-<section class="card">
-  <div class="section-head">
-    <div>
-      <h2>{{.T "admin.instances.heading"}}</h2>
-      <p class="section-sub">{{.T "admin.instances.sub"}}</p>
+<section class="tab-panel" id="users" role="tabpanel" aria-labelledby="tab-users" hidden>
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2>{{.T "admin.users.heading"}}</h2>
+        <p class="section-sub">{{.T "admin.users.sub"}}</p>
+      </div>
+      <span class="count-chip">{{.TF "admin.users.count" (len .Users)}}</span>
     </div>
-    <span class="count-chip">{{.TF "admin.instances.count" (len .Instances)}}</span>
+    <div class="table-wrap"><table class="data-table">
+      <thead><tr><th>{{.T "admin.col.username"}}</th><th>{{.T "admin.col.role"}}</th><th>{{.T "admin.col.status"}}</th><th>{{.T "admin.col.last_login"}}</th><th>{{.T "admin.col.actions"}}</th></tr></thead>
+      <tbody>{{range .Users}}<tr>
+        <td><span class="identity"><span class="avatar" aria-hidden="true">{{initial .Username}}</span><span class="identity-name">{{.Username}}</span></span></td>
+        <td><span class="role role-{{.Role}}">{{$.T (printf "role.%s" .Role)}}</span></td>
+        <td><span class="badge {{.Status}}">{{$.T (printf "status.%s" .Status)}}</span></td>
+        <td>{{if .LastLoginAt}}<span class="ts">{{time .LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+        <td class="actions">
+          <form method="post" action="/niwari/admin/users/{{.ID}}/setup" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.setup"}}</button></form>
+          {{if eq .Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.enable"}}</button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="act danger" type="submit">{{$.T "admin.action.disable"}}</button></form>{{end}}
+        </td>
+      </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.users.empty"}}</div></td></tr>{{end}}</tbody>
+    </table></div>
   </div>
-  <div class="table-wrap"><table class="data-table">
-    <thead><tr><th>{{.T "admin.col.user"}}</th><th>{{.T "admin.col.service"}}</th><th>{{.T "admin.col.status"}}</th><th>{{.T "admin.col.last_access"}}</th><th>{{.T "admin.col.actions"}}</th></tr></thead>
-    <tbody>{{range .Instances}}<tr>
-      <td><span class="identity"><span class="avatar" aria-hidden="true">{{initial .Username}}</span><span class="identity-name">{{.Username}}</span></span>{{if $.ViewAs}}{{if eq $.ViewAs.ID .UserID}} <span class="badge active">{{$.T "admin.instances.viewing"}}</span>{{end}}{{end}}</td>
-      <td><span class="mono-sm">{{.Service}}</span></td>
-      <td><span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></td>
-      <td>{{if .LastActivityAt}}<span class="ts">{{time .LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td class="actions">
-        <form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank">{{$.CSRF}}<button class="act primary" type="submit">{{$.T "admin.action.open"}}</button></form>
-        <form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.start"}}</button></form>
-        <form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.stop"}}</button></form>
-        <form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline" data-confirm="{{$.T "admin.instances.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit">{{$.T "admin.action.delete"}}</button></form>
-      </td>
-    </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.instances.empty"}}</div></td></tr>{{end}}</tbody>
-  </table></div>
 </section>
 
-<section class="card">
-  <div class="section-head">
-    <div>
-      <h2>{{.T "admin.audit.heading"}}</h2>
-      <p class="section-sub">{{.T "admin.audit.sub"}}</p>
+<section class="tab-panel" id="instances" role="tabpanel" aria-labelledby="tab-instances" hidden>
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2>{{.T "admin.instances.heading"}}</h2>
+        <p class="section-sub">{{.T "admin.instances.sub"}}</p>
+      </div>
+      <span class="count-chip">{{.TF "admin.instances.count" (len .Instances)}}</span>
     </div>
-    <span class="count-chip">{{.TF "admin.audit.count" (len .Audit)}}</span>
+    <div class="table-wrap"><table class="data-table">
+      <thead><tr><th>{{.T "admin.col.user"}}</th><th>{{.T "admin.col.service"}}</th><th>{{.T "admin.col.status"}}</th><th>{{.T "admin.col.last_access"}}</th><th>{{.T "admin.col.actions"}}</th></tr></thead>
+      <tbody>{{range .Instances}}<tr>
+        <td><span class="identity"><span class="avatar" aria-hidden="true">{{initial .Username}}</span><span class="identity-name">{{.Username}}</span></span>{{if $.ViewAs}}{{if eq $.ViewAs.ID .UserID}} <span class="badge active">{{$.T "admin.instances.viewing"}}</span>{{end}}{{end}}</td>
+        <td><span class="mono-sm">{{.Service}}</span></td>
+        <td><span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></td>
+        <td>{{if .LastActivityAt}}<span class="ts">{{time .LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+        <td class="actions">
+          <form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank">{{$.CSRF}}<button class="act primary" type="submit">{{$.T "admin.action.open"}}</button></form>
+          <form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.start"}}</button></form>
+          <form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.stop"}}</button></form>
+          <form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline" data-confirm="{{$.T "admin.instances.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit">{{$.T "admin.action.delete"}}</button></form>
+        </td>
+      </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.instances.empty"}}</div></td></tr>{{end}}</tbody>
+    </table></div>
   </div>
-  <div class="table-wrap scroll-y"><table class="data-table">
-    <thead><tr><th>{{.T "admin.col.time"}}</th><th>{{.T "admin.col.actor"}}</th><th>{{.T "admin.col.action"}}</th><th>{{.T "admin.col.target"}}</th><th>{{.T "admin.col.detail"}}</th></tr></thead>
-    <tbody>{{range .Audit}}<tr>
-      <td><span class="ts">{{time .CreatedAt}}</span></td>
-      <td><span class="mono-sm">{{.UserID}}</span></td>
-      <td><span class="tag">{{.Action}}</span></td>
-      <td>{{if .Target}}<span class="mono-sm">{{.Target}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td class="detail" title="{{.Detail}}">{{if .Detail}}{{.Detail}}{{else}}<span class="muted">—</span>{{end}}</td>
-    </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.audit.empty"}}</div></td></tr>{{end}}</tbody>
-  </table></div>
+</section>
+
+<section class="tab-panel" id="audit" role="tabpanel" aria-labelledby="tab-audit" hidden>
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2>{{.T "admin.audit.heading"}}</h2>
+        <p class="section-sub">{{.T "admin.audit.sub"}}</p>
+      </div>
+      <span class="count-chip">{{.TF "admin.audit.count" (len .Audit)}}</span>
+    </div>
+    <div class="table-wrap scroll-y"><table class="data-table audit-table">
+      <thead><tr><th>{{.T "admin.col.time"}}</th><th>{{.T "admin.col.actor"}}</th><th>{{.T "admin.col.action"}}</th><th>{{.T "admin.col.target"}}</th></tr></thead>
+      <tbody>{{range .Audit}}<tr>
+        <td><span class="ts">{{time .CreatedAt}}</span></td>
+        <td>{{if .ActorName}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .ActorName}}</span><span class="identity-name">{{.ActorName}}</span></span>{{else}}<span class="muted">—</span>{{end}}</td>
+        <td><span class="tag audit-action{{if .Tone}} audit-{{.Tone}}{{end}}" title="{{.Action}}">{{.ActionLabel}}</span></td>
+        <td>
+          {{if .TargetName}}{{if eq .TargetKind "user"}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .TargetName}}</span><span class="identity-name">{{.TargetName}}</span></span>{{else if eq .TargetKind "instance"}}<span class="audit-target"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-instances"/></svg>{{.TargetName}}</span>{{else}}<span class="mono-sm">{{.TargetName}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}
+          {{if .Detail}}<span class="audit-detail">{{.Detail}}</span>{{end}}
+        </td>
+      </tr>{{else}}<tr><td colspan="4"><div class="empty">{{$.T "admin.audit.empty"}}</div></td></tr>{{end}}</tbody>
+    </table></div>
+  </div>
 </section>
 {{end}}
