@@ -155,6 +155,37 @@ func (m *Manager) UserBudget(ctx context.Context, userID string) (llmkey.KeyBudg
 	return budget, true
 }
 
+// DashboardConfig reports the backend administration UI. The bool is false
+// when the provider does not expose a dashboard or its origin cannot be
+// resolved; in the latter case the returned Dashboard keeps the configured
+// address so the caller can distinguish "disabled" from "misconfigured" and
+// fail startup as before.
+func (m *Manager) DashboardConfig() (llmkey.Dashboard, bool) {
+	provider, ok := m.keys.(llmkey.DashboardProvider)
+	if !ok {
+		return llmkey.Dashboard{}, false
+	}
+	dashboard, err := provider.DashboardConfig()
+	if err != nil {
+		m.log.Warn("read LLM dashboard config failed", "error", err)
+		if dashboard.Addr == "" {
+			dashboard.Addr = m.cfg.OtariProxyAddr
+		}
+		return dashboard, false
+	}
+	return dashboard, true
+}
+
+// DashboardCredential returns the backend sign-in credential used for the
+// dashboard proxy's invisible operator sign-in.
+func (m *Manager) DashboardCredential() map[string]any {
+	provider, ok := m.keys.(llmkey.DashboardProvider)
+	if !ok {
+		return nil
+	}
+	return provider.DashboardCredential()
+}
+
 func (m *Manager) serviceDef(name string) (config.ServiceDef, bool) {
 	for _, def := range m.cfg.Services {
 		if def.Name == name {
@@ -488,11 +519,12 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 	}
 	configFiles := make([]runtime.ConfigFile, 0, len(def.ConfigFiles))
 	data := config.ConfigFileData{
-		InstanceID: instance.ID,
-		LLMBaseURL: m.cfg.LLMBaseURL,
-		LLMAPIKey:  llmKey,
-		LLMModel:   m.cfg.LLMModel,
-		LLMModels:  m.cfg.LLMModels,
+		InstanceID:      instance.ID,
+		LLMBaseURL:      m.cfg.LLMBaseURL,
+		LLMAPIKey:       llmKey,
+		LLMModel:        m.cfg.LLMModel,
+		LLMModels:       m.cfg.LLMModels,
+		LLMProviderName: m.cfg.LLMProviderName(),
 	}
 	for _, file := range def.ConfigFiles {
 		content, err := file.Render(data)
@@ -522,6 +554,7 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 		TmpExec:     def.TmpExec,
 		ConfigFiles: configFiles, Mounts: mounts,
 		LLMBaseURL: m.cfg.LLMBaseURL, LLMAPIKey: llmKey, LLMModel: m.cfg.LLMModel, LLMModels: m.cfg.LLMModels,
+		LLMProviderName:     m.cfg.LLMProviderName(),
 		OpenCodeWorktreeDir: m.cfg.OpenCodeWorktreeDir,
 		BaseURL:             m.cfg.BaseURL, ConfigDir: filepath.Join(filepath.Dir(m.cfg.DBPath), "instances", instance.ID), SharedDir: m.cfg.SharedDir,
 		Memory: m.cfg.Memory, CPUs: m.cfg.CPUs, PIDs: m.cfg.PIDs,

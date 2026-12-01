@@ -26,6 +26,10 @@ type Config struct {
 	LLMAPIKey     string
 	LLMModel      string
 	LLMModels     []string
+	// LLMBackend selects the LLM gateway integration: "otari" (per-user
+	// provisioning and budget), "shared" (one configured key) or
+	// "opencode-go" (OpenAI-compatible endpoint with the shared key).
+	LLMBackend string
 
 	// Per-user Otari credentials. LLMKeyMode is "shared" (one key from
 	// LLMAPIKey for every container), "per-user" (one key per Niwari user,
@@ -77,6 +81,7 @@ func Default() Config {
 		LLMAPIKey:           env("NIWARI_LLM_API_KEY", ""),
 		LLMModel:            env("NIWARI_LLM_MODEL", "deepseek-v4.1-flash"),
 		LLMModels:           splitEnv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash,glm-5.3-flash,glm-5.3"),
+		LLMBackend:          env("NIWARI_LLM_BACKEND", ""),
 		LLMKeyMode:          env("NIWARI_LLM_KEY_MODE", "auto"),
 		LLMKeyFallback:      env("NIWARI_LLM_KEY_FALLBACK", "fail"),
 		LLMUserBudgetUSD:    floatEnv("NIWARI_LLM_USER_BUDGET_USD", 5),
@@ -99,10 +104,53 @@ func Default() Config {
 		CPUs:                env("NIWARI_CPUS", "2"),
 		PIDs:                intEnv("NIWARI_PIDS", 512),
 	}
+	cfg.LLMKeyMode = NormalizeKeyMode(cfg.LLMKeyMode, cfg.OtariMasterKey)
+	cfg.LLMBackend = NormalizeBackend(cfg.LLMBackend, cfg.LLMKeyMode)
+	if cfg.LLMBackend == "opencode-go" {
+		if strings.TrimSpace(cfg.LLMBaseURL) == "" {
+			cfg.LLMBaseURL = "https://opencode.ai/zen/go/v1"
+		}
+		// OpenCode Go has no built-in model catalog defaults here: require
+		// the operator to name the models explicitly.
+		if strings.TrimSpace(os.Getenv("NIWARI_LLM_MODEL")) == "" {
+			cfg.LLMModel = ""
+		}
+		if strings.TrimSpace(os.Getenv("NIWARI_LLM_MODELS")) == "" {
+			cfg.LLMModels = nil
+		}
+	}
+	// Default services depend on the resolved backend defaults (dsh is
+	// enabled only when an LLM base URL is configured), so build them last.
 	cfg.ServicesFile = env("NIWARI_SERVICES_FILE", filepath.Join(ConfigDir(), "services.toml"))
 	cfg.Services = DefaultServices(cfg)
-	cfg.LLMKeyMode = NormalizeKeyMode(cfg.LLMKeyMode, cfg.OtariMasterKey)
 	return cfg
+}
+
+// NormalizeBackend resolves an unset backend from the key mode: per-user keys
+// imply Otari, everything else uses the shared gateway. An unknown value is
+// returned unchanged so Validate can reject it.
+func NormalizeBackend(backend, keyMode string) string {
+	backend = strings.ToLower(strings.TrimSpace(backend))
+	if backend != "" {
+		return backend
+	}
+	if keyMode == "per-user" {
+		return "otari"
+	}
+	return "shared"
+}
+
+// LLMProviderName is the human-readable backend name injected into generated
+// service configuration.
+func (c Config) LLMProviderName() string {
+	switch c.LLMBackend {
+	case "otari":
+		return "Otari"
+	case "opencode-go":
+		return "OpenCode Go"
+	default:
+		return "LLM"
+	}
 }
 
 // NormalizeKeyMode resolves "auto" into a concrete mode and lowercases the
@@ -176,6 +224,9 @@ func (c Config) Validate() error {
 			return fmt.Errorf("shared directory must be an absolute path without line breaks")
 		}
 	}
+	if c.LLMBackend == "opencode-go" && (strings.TrimSpace(c.LLMModel) == "" || len(c.LLMModels) == 0) {
+		return fmt.Errorf("LLM backend \"opencode-go\" requires explicit models; set NIWARI_LLM_MODEL and NIWARI_LLM_MODELS")
+	}
 	if c.LLMBaseURL != "" {
 		llmURL, err := url.Parse(c.LLMBaseURL)
 		if err != nil || llmURL.Host == "" || (llmURL.Scheme != "http" && llmURL.Scheme != "https") {
@@ -214,6 +265,18 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("LLM key mode must be \"shared\" or \"per-user\"")
 	}
+	switch c.LLMBackend {
+	case "otari":
+		if c.LLMKeyMode != "per-user" {
+			return fmt.Errorf("LLM backend \"otari\" requires LLM key mode \"per-user\"")
+		}
+	case "shared", "opencode-go":
+		if c.LLMKeyMode != "shared" {
+			return fmt.Errorf("LLM backend %q requires LLM key mode \"shared\"", c.LLMBackend)
+		}
+	default:
+		return fmt.Errorf("LLM backend must be \"otari\", \"shared\" or \"opencode-go\"")
+	}
 	switch c.LLMKeyFallback {
 	case "fail", "shared":
 	default:
@@ -227,48 +290,52 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("LLM user budget reset must be calendar_day, calendar_week or calendar_month")
 	}
-	if !tenantPattern.MatchString(c.OtariTenant) {
-		return fmt.Errorf("Otari tenant must match %s", tenantPattern.String())
-	}
-	if c.LLMKeyMode == "per-user" {
-		if c.LLMBaseURL == "" {
-			return fmt.Errorf("LLM base URL is required for per-user keys")
+	if c.LLMBackend == "otari" {
+		if !tenantPattern.MatchString(c.OtariTenant) {
+			return fmt.Errorf("Otari tenant must match %s", tenantPattern.String())
 		}
-		if strings.TrimSpace(c.OtariMasterKey) == "" || strings.ContainsAny(c.OtariMasterKey, "\r\n") {
-			return fmt.Errorf("Otari master key is required for per-user keys")
+		if c.LLMKeyMode == "per-user" {
+			if c.LLMBaseURL == "" {
+				return fmt.Errorf("LLM base URL is required for per-user keys")
+			}
+			if strings.TrimSpace(c.OtariMasterKey) == "" || strings.ContainsAny(c.OtariMasterKey, "\r\n") {
+				return fmt.Errorf("Otari master key is required for per-user keys")
+			}
+			adminURL, err := url.Parse(c.EffectiveOtariAdminURL())
+			if err != nil || adminURL.Host == "" || (adminURL.Scheme != "http" && adminURL.Scheme != "https") {
+				return fmt.Errorf("Otari admin URL must be an absolute http or https URL")
+			}
+			if adminURL.RawQuery != "" || adminURL.Fragment != "" {
+				return fmt.Errorf("Otari admin URL must not contain a query or fragment")
+			}
 		}
-		adminURL, err := url.Parse(c.EffectiveOtariAdminURL())
-		if err != nil || adminURL.Host == "" || (adminURL.Scheme != "http" && adminURL.Scheme != "https") {
-			return fmt.Errorf("Otari admin URL must be an absolute http or https URL")
+		if strings.TrimSpace(c.OtariProxyAddr) != "" {
+			if strings.ContainsAny(c.OtariProxyAddr, "\r\n") {
+				return fmt.Errorf("Otari proxy address must not contain line breaks")
+			}
+			if _, _, err := net.SplitHostPort(c.OtariProxyAddr); err != nil {
+				return fmt.Errorf("Otari proxy address must be in host:port form")
+			}
+			if c.OtariProxyAddr == c.ListenAddr {
+				return fmt.Errorf("Otari proxy address must differ from the listen address")
+			}
+			if _, err := c.EffectiveOtariOriginURL(); err != nil {
+				return fmt.Errorf("Otari proxy requires the LLM gateway URL: %w", err)
+			}
 		}
-		if adminURL.RawQuery != "" || adminURL.Fragment != "" {
-			return fmt.Errorf("Otari admin URL must not contain a query or fragment")
+		if (strings.TrimSpace(c.OtariSigninEmail) == "") != (strings.TrimSpace(c.OtariSigninPass) == "") {
+			return fmt.Errorf("Otari sign-in email and password must be set together")
 		}
-	}
-	if strings.TrimSpace(c.OtariProxyAddr) != "" {
-		if strings.ContainsAny(c.OtariProxyAddr, "\r\n") {
-			return fmt.Errorf("Otari proxy address must not contain line breaks")
+		if strings.ContainsAny(c.OtariSigninEmail, "\r\n") || strings.ContainsAny(c.OtariSigninPass, "\r\n") {
+			return fmt.Errorf("Otari sign-in credentials must not contain line breaks")
 		}
-		if _, _, err := net.SplitHostPort(c.OtariProxyAddr); err != nil {
-			return fmt.Errorf("Otari proxy address must be in host:port form")
+		for _, model := range c.OtariAllowedModels {
+			if strings.ContainsAny(model, "\r\n") {
+				return fmt.Errorf("Otari allowed model list contains an invalid entry")
+			}
 		}
-		if c.OtariProxyAddr == c.ListenAddr {
-			return fmt.Errorf("Otari proxy address must differ from the listen address")
-		}
-		if _, err := c.EffectiveOtariOriginURL(); err != nil {
-			return fmt.Errorf("Otari proxy requires the LLM gateway URL: %w", err)
-		}
-	}
-	if (strings.TrimSpace(c.OtariSigninEmail) == "") != (strings.TrimSpace(c.OtariSigninPass) == "") {
-		return fmt.Errorf("Otari sign-in email and password must be set together")
-	}
-	if strings.ContainsAny(c.OtariSigninEmail, "\r\n") || strings.ContainsAny(c.OtariSigninPass, "\r\n") {
-		return fmt.Errorf("Otari sign-in credentials must not contain line breaks")
-	}
-	for _, model := range c.OtariAllowedModels {
-		if strings.ContainsAny(model, "\r\n") {
-			return fmt.Errorf("Otari allowed model list contains an invalid entry")
-		}
+	} else if strings.TrimSpace(c.OtariProxyAddr) != "" {
+		return fmt.Errorf("Otari proxy address requires the \"otari\" LLM backend")
 	}
 	if strings.ContainsAny(c.OpenCodeWorktreeDir, "\r\n") {
 		return fmt.Errorf("OpenCode worktree directory must not contain line breaks")

@@ -114,11 +114,12 @@ type ConfigFileDef struct {
 
 // ConfigFileData is the template context for rendered config files.
 type ConfigFileData struct {
-	InstanceID string
-	LLMBaseURL string
-	LLMAPIKey  string
-	LLMModel   string
-	LLMModels  []string
+	InstanceID      string
+	LLMBaseURL      string
+	LLMAPIKey       string
+	LLMModel        string
+	LLMModels       []string
+	LLMProviderName string
 }
 
 // Render evaluates the config file template for one instance.
@@ -213,7 +214,7 @@ const dshProviderPatch = `[
     "config": {
       "providers": {
         "niwari": {
-          "displayName": "Niwari / Otari",
+          "displayName": "Niwari / {{ .LLMProviderName }}",
           "api": "openai-completions",
           "baseURL": "{{ .LLMBaseURL }}",
           "apiKeyEnv": "NIWARI_LLM_API_KEY",

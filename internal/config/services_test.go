@@ -211,10 +211,11 @@ func TestDefaultDSHRecipeReproducesPatch(t *testing.T) {
 		t.Fatalf("env = %v", dsh.Env)
 	}
 	rendered, err := dsh.ConfigFiles[0].Render(ConfigFileData{
-		InstanceID: "ins_test",
-		LLMBaseURL: "http://gateway.test/api/v1",
-		LLMModel:   "deepseek-v4.1-flash",
-		LLMModels:  []string{"deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3"},
+		InstanceID:      "ins_test",
+		LLMBaseURL:      "http://gateway.test/api/v1",
+		LLMModel:        "deepseek-v4.1-flash",
+		LLMModels:       []string{"deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3"},
+		LLMProviderName: "Otari",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -234,6 +235,9 @@ func TestDefaultDSHRecipeReproducesPatch(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "ses_niwari_ins_test") {
 		t.Fatal("instance-scoped header missing")
+	}
+	if !strings.Contains(rendered, `"displayName": "Niwari / Otari"`) {
+		t.Fatalf("provider display name missing: %s", rendered)
 	}
 	// The default token pattern extracts the token from dsh's startup line
 	// as capture group 1.

@@ -1014,6 +1014,24 @@ func TestResponseSecretScrub(t *testing.T) {
 	}
 }
 
+// dashboardProviderStub supplies the dashboard metadata a real Otari provider
+// would report, without provisioning keys against a live gateway.
+type dashboardProviderStub struct {
+	dashboard  llmkey.Dashboard
+	credential map[string]any
+}
+
+func (*dashboardProviderStub) KeyForUser(context.Context, string) (string, error) {
+	return "tk-dashboard", nil
+}
+func (*dashboardProviderStub) DisableUser(context.Context, string) error { return nil }
+func (*dashboardProviderStub) EnableUser(context.Context, string) error  { return nil }
+func (*dashboardProviderStub) DeleteUser(context.Context, string) error  { return nil }
+func (p *dashboardProviderStub) DashboardConfig() (llmkey.Dashboard, error) {
+	return p.dashboard, nil
+}
+func (p *dashboardProviderStub) DashboardCredential() map[string]any { return p.credential }
+
 // TestOtariDashboardProxy covers the dedicated listener that forwards the
 // whole origin to the Otari dashboard: unauthenticated browsers are sent to
 // the main gateway's login, members are refused, administrators reach the
@@ -1040,15 +1058,22 @@ func TestOtariDashboardProxy(t *testing.T) {
 	}))
 	t.Cleanup(otari.Close)
 
+	provider := &dashboardProviderStub{
+		dashboard: llmkey.Dashboard{Addr: "127.0.0.1:18443", Origin: otari.URL},
+	}
 	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		containerSeen = strings.Contains(r.Header.Get("Cookie"), "otari_dashboard_session")
 		mu.Unlock()
 		_, _ = io.WriteString(w, "ok")
 	}, func(cfg *config.Config) {
+		cfg.LLMBackend = "otari"
+		cfg.LLMKeyMode = "per-user"
+		cfg.LLMBaseURL = otari.URL + "/api/v1"
 		cfg.OtariAdminURL = otari.URL + "/api/v1"
-		cfg.OtariProxyAddr = "127.0.0.1:18443"
-	})
+		cfg.OtariMasterKey = "mk-test-master"
+		cfg.OtariProxyAddr = provider.dashboard.Addr
+	}, provider)
 	if e.gateway.otariProxy == nil {
 		t.Fatal("the Otari dashboard proxy listener was not configured")
 	}
@@ -1225,12 +1250,20 @@ func TestOtariDashboardProxyAutoSignIn(t *testing.T) {
 	}))
 	t.Cleanup(otari.Close)
 
+	provider := &dashboardProviderStub{
+		dashboard:  llmkey.Dashboard{Addr: "127.0.0.1:18444", Origin: otari.URL},
+		credential: map[string]any{"email": "operator@example.com", "password": "correct otari password"},
+	}
 	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }, func(cfg *config.Config) {
+		cfg.LLMBackend = "otari"
+		cfg.LLMKeyMode = "per-user"
+		cfg.LLMBaseURL = otari.URL + "/api/v1"
 		cfg.OtariAdminURL = otari.URL + "/api/v1"
-		cfg.OtariProxyAddr = "127.0.0.1:18444"
+		cfg.OtariMasterKey = "mk-test-master"
+		cfg.OtariProxyAddr = provider.dashboard.Addr
 		cfg.OtariSigninEmail = "operator@example.com"
 		cfg.OtariSigninPass = "correct otari password"
-	})
+	}, provider)
 	proxy := httptest.NewServer(e.gateway.otariProxy.Handler)
 	t.Cleanup(proxy.Close)
 	admin := login(t, e, "admin", e.password)
@@ -1315,11 +1348,18 @@ func TestOtariDashboardProxyAutoSignInWithMasterKey(t *testing.T) {
 	}))
 	t.Cleanup(otari.Close)
 
+	provider := &dashboardProviderStub{
+		dashboard:  llmkey.Dashboard{Addr: "127.0.0.1:18445", Origin: otari.URL},
+		credential: map[string]any{"master_key": "mk-test-master"},
+	}
 	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }, func(cfg *config.Config) {
+		cfg.LLMBackend = "otari"
+		cfg.LLMKeyMode = "per-user"
+		cfg.LLMBaseURL = otari.URL + "/api/v1"
 		cfg.OtariAdminURL = otari.URL + "/api/v1"
-		cfg.OtariProxyAddr = "127.0.0.1:18445"
+		cfg.OtariProxyAddr = provider.dashboard.Addr
 		cfg.OtariMasterKey = "mk-test-master"
-	})
+	}, provider)
 	proxy := httptest.NewServer(e.gateway.otariProxy.Handler)
 	t.Cleanup(proxy.Close)
 	admin := login(t, e, "admin", e.password)

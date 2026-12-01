@@ -292,7 +292,7 @@ func TestNiwariPodmanIntegration(t *testing.T) {
 		t.Fatalf("POST /session (v1 path): status=%d, want 405 from OpenCode itself", postResp.StatusCode)
 	}
 
-	// OpenCode's /api/config endpoint resolves {env:OTARI_API_KEY} into the
+	// OpenCode's /api/config endpoint resolves {env:NIWARI_LLM_API_KEY} into the
 	// literal injected key; the gateway must scrub it before it reaches the
 	// client while the container itself still holds the real value.
 	configResp, configBody := doRequest(t, client, http.MethodGet, httpServer.URL+"/api/config", nil)

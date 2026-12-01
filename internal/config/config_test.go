@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,6 +171,9 @@ func TestOtariOriginDerivation(t *testing.T) {
 
 func TestOtariProxyAddrValidation(t *testing.T) {
 	cfg := Default()
+	cfg.LLMBackend = "otari"
+	cfg.LLMKeyMode = "per-user"
+	cfg.OtariMasterKey = "mk-test"
 	cfg.LLMAPIKey = "tk-test"
 	cfg.OtariProxyAddr = "127.0.0.1:8081"
 	if err := cfg.Validate(); err == nil {
@@ -202,5 +206,92 @@ func TestOtariProxyAddrValidation(t *testing.T) {
 	cfg.OtariSigninEmail = "operator@example.com"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("sign-in pair rejected: %v", err)
+	}
+}
+
+func TestLLMBackendDefaults(t *testing.T) {
+	t.Setenv("NIWARI_LLM_BACKEND", "")
+	t.Setenv("NIWARI_LLM_KEY_MODE", "shared")
+	cfg := Default()
+	if cfg.LLMBackend != "shared" || cfg.LLMProviderName() != "LLM" {
+		t.Fatalf("backend = %q provider = %q", cfg.LLMBackend, cfg.LLMProviderName())
+	}
+
+	t.Setenv("NIWARI_LLM_KEY_MODE", "per-user")
+	t.Setenv("NIWARI_LLM_BASE_URL", "http://127.0.0.1:8000/api/v1")
+	t.Setenv("NIWARI_LLM_MODEL", "deepseek-v4.1-flash")
+	t.Setenv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash")
+	t.Setenv("NIWARI_OTARI_MASTER_KEY", "mk-test")
+	cfg = Default()
+	if cfg.LLMBackend != "otari" || cfg.LLMProviderName() != "Otari" {
+		t.Fatalf("backend = %q provider = %q", cfg.LLMBackend, cfg.LLMProviderName())
+	}
+}
+
+func TestOpenCodeGoDefaultsAndValidation(t *testing.T) {
+	t.Setenv("NIWARI_LLM_BACKEND", "opencode-go")
+	t.Setenv("NIWARI_LLM_KEY_MODE", "shared")
+	t.Setenv("NIWARI_LLM_BASE_URL", "")
+	t.Setenv("NIWARI_LLM_MODEL", "")
+	t.Setenv("NIWARI_LLM_MODELS", "")
+	t.Setenv("NIWARI_LLM_API_KEY", "tk-test")
+	cfg := Default()
+	if cfg.LLMBaseURL != "https://opencode.ai/zen/go/v1" {
+		t.Fatalf("base URL = %q", cfg.LLMBaseURL)
+	}
+	if cfg.LLMModel != "" || len(cfg.LLMModels) != 0 {
+		t.Fatalf("models = %q %v", cfg.LLMModel, cfg.LLMModels)
+	}
+	if cfg.LLMProviderName() != "OpenCode Go" {
+		t.Fatalf("provider = %q", cfg.LLMProviderName())
+	}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "NIWARI_LLM_MODEL") {
+		t.Fatalf("missing models error = %v", err)
+	}
+
+	t.Setenv("NIWARI_LLM_MODEL", "deepseek-v4.1-flash")
+	t.Setenv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash,glm-5.3")
+	cfg = Default()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid opencode-go config rejected: %v", err)
+	}
+}
+
+func TestOpenCodeGoEnablesDefaultDSHService(t *testing.T) {
+	t.Setenv("NIWARI_LLM_BACKEND", "opencode-go")
+	t.Setenv("NIWARI_LLM_KEY_MODE", "shared")
+	t.Setenv("NIWARI_LLM_BASE_URL", "")
+	t.Setenv("NIWARI_DSH_IMAGE", "localhost/dsh-web:local")
+	cfg := Default()
+	if cfg.LLMBaseURL != "https://opencode.ai/zen/go/v1" {
+		t.Fatalf("base URL = %q", cfg.LLMBaseURL)
+	}
+	dsh, ok := cfg.ServiceByName("dsh")
+	if !ok || !dsh.Enabled {
+		t.Fatalf("dsh = %+v ok=%v, want enabled with the default OpenCode Go URL", dsh, ok)
+	}
+}
+
+func TestLLMBackendValidation(t *testing.T) {
+	t.Setenv("NIWARI_LLM_BACKEND", "")
+	t.Setenv("NIWARI_LLM_KEY_MODE", "shared")
+	cfg := Default()
+	cfg.LLMBackend = "bogus"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("unknown LLM backend accepted")
+	}
+
+	cfg = Default()
+	cfg.LLMBackend = "otari"
+	cfg.LLMKeyMode = "shared"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("otari backend with shared keys accepted")
+	}
+
+	cfg = Default()
+	cfg.OtariProxyAddr = "127.0.0.1:8081"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "otari") {
+		t.Fatalf("proxy address without the otari backend: %v", err)
 	}
 }

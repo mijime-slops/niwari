@@ -166,17 +166,10 @@ func (s *Server) ensureOtariSession(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("signed the administrator into the Otari dashboard", "remote", s.clientIP(r))
 }
 
-// otariCredential picks the credential for the auto sign-in: the operator
-// account when configured (a deployment claimed through the setup link only
-// accepts it), else the master key (only before the deployment is claimed).
+// otariCredential picks the credential for the auto sign-in through the
+// configured backend provider.
 func (s *Server) otariCredential() map[string]any {
-	if s.cfg.OtariSigninEmail != "" && s.cfg.OtariSigninPass != "" {
-		return map[string]any{"email": s.cfg.OtariSigninEmail, "password": s.cfg.OtariSigninPass}
-	}
-	if s.cfg.OtariMasterKey != "" {
-		return map[string]any{"master_key": s.cfg.OtariMasterKey}
-	}
-	return nil
+	return s.manager.DashboardCredential()
 }
 
 // otariSessionValid reports whether the cookies the browser presented hold a

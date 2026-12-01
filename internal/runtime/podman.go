@@ -376,13 +376,17 @@ func buildEnvData(spec Spec) (string, error) {
 			for _, model := range models {
 				modelConfig[model] = map[string]any{"name": model}
 			}
+			providerName := spec.LLMProviderName
+			if providerName == "" {
+				providerName = "LLM"
+			}
 			config["model"] = "openai/" + spec.LLMModel
 			config["providers"] = map[string]any{
 				"openai": map[string]any{
-					"name": "Otari",
+					"name": providerName,
 					"settings": map[string]any{
 						"baseURL": strings.TrimRight(spec.LLMBaseURL, "/"),
-						"apiKey":  "{env:OTARI_API_KEY}",
+						"apiKey":  "{env:NIWARI_LLM_API_KEY}",
 					},
 					"models": modelConfig,
 				},
@@ -397,7 +401,7 @@ func buildEnvData(spec Spec) (string, error) {
 		}
 		lines = append(lines, "OPENCODE_CONFIG_CONTENT="+string(inlineConfig))
 		if spec.LLMBaseURL != "" {
-			lines = append(lines, "OTARI_API_KEY="+spec.LLMAPIKey)
+			lines = append(lines, "NIWARI_LLM_API_KEY="+spec.LLMAPIKey)
 		}
 	}
 	return strings.Join(lines, "\n") + "\n", nil

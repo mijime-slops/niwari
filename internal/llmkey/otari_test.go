@@ -169,6 +169,45 @@ func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
 	return httptest.NewServer(mux)
 }
 
+func TestDashboardConfigAndCredential(t *testing.T) {
+	cfg := config.Default()
+	cfg.OtariAdminURL = "https://otari.example.com/api/v1"
+	cfg.OtariProxyAddr = "127.0.0.1:8081"
+	cfg.OtariMasterKey = "mk-test"
+	cfg.OtariSigninEmail = "operator@example.com"
+	cfg.OtariSigninPass = "correct password"
+	provider := NewOtari(cfg, nil, nil, nil)
+
+	dashboard, err := provider.DashboardConfig()
+	if err != nil {
+		t.Fatalf("DashboardConfig: %v", err)
+	}
+	if dashboard.Addr != "127.0.0.1:8081" || dashboard.Origin != "https://otari.example.com" {
+		t.Fatalf("dashboard = %+v", dashboard)
+	}
+	credential := provider.DashboardCredential()
+	if credential["email"] != "operator@example.com" || credential["password"] != "correct password" {
+		t.Fatalf("credential = %v", credential)
+	}
+
+	// Without an operator account the master key is offered instead.
+	cfg.OtariSigninEmail = ""
+	cfg.OtariSigninPass = ""
+	credential = NewOtari(cfg, nil, nil, nil).DashboardCredential()
+	if credential["master_key"] != "mk-test" {
+		t.Fatalf("master-key credential = %v", credential)
+	}
+
+	// No proxy address means no dashboard, even without a resolvable origin.
+	cfg.OtariProxyAddr = ""
+	cfg.OtariAdminURL = ""
+	cfg.LLMBaseURL = ""
+	dashboard, err = NewOtari(cfg, nil, nil, nil).DashboardConfig()
+	if err != nil || dashboard.Addr != "" {
+		t.Fatalf("disabled dashboard = %+v err=%v", dashboard, err)
+	}
+}
+
 func newFixture(t *testing.T) (*Otari, *store.DB, *otariFake, string) {
 	t.Helper()
 	dir := t.TempDir()
