@@ -89,14 +89,16 @@ Podmanはrootlessで動かしてください。ゲートウェイもPodmanを実
 
 ### dshイメージ
 
-既定値は `localhost/dsh-web:local` です。Niwariリポジトリ内の [`deploy/dsh.Containerfile`](deploy/dsh.Containerfile) から作成できます。
+既定値は `localhost/dsh-web:local` です。Niwariリポジトリ内の [`deploy/dsh.Containerfile`](deploy/dsh.Containerfile) が、[shiguredo/deepseek-harness](https://github.com/shiguredo/deepseek-harness) のフォークを `DSH_FORK_COMMIT` のコミットでソースからビルドします。npm版の `@deepseek-ai/dsh` は使いません。
 
 ```bash
 cd ~/src/niwari
 podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
 ```
 
-別のイメージを使う場合は `NIWARI_DSH_IMAGE` を指定してください。イメージはNode 24.9以上とLinux x64ネイティブアドオンに対応している必要があります。
+フォークを更新するときは `deploy/dsh.Containerfile` の `DSH_FORK_COMMIT` を新しいコミットに変えて再ビルドしてください。ビルドには数分かかり、イメージは約4.5GBになります。
+
+別のイメージを使う場合は `NIWARI_DSH_IMAGE` を指定してください。イメージはNode 24.22.3以上または26.13.1以上と、Linux x64ネイティブアドオンに対応している必要があります。
 
 このイメージには mise が入っており、`/data/workspace` 配下のリポジトリは `.mise.toml` に従ってツールチェーンを導入できます（初回は `mise install`）。インストール先は `/data` のインスタンスボリュームなので、コンテナを作り直しても残ります。Go などはイメージに焼いていません。
 

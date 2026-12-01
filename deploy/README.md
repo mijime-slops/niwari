@@ -78,6 +78,12 @@ cd ~/src/niwari
 podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
 ```
 
+The Containerfile builds the [shiguredo
+fork](https://github.com/shiguredo/deepseek-harness) from source at the
+`DSH_FORK_COMMIT` pinned in the file, not the npm package. To follow the fork,
+update that commit and rebuild; the build takes several minutes and the image
+is about 4.5GB.
+
 Set `NIWARI_DSH_IMAGE` in `gateway.env` if a different image is used. Set
 `NIWARI_SHARED_DIR` only after creating the host directory; it is mounted
 read-only at `/mnt/shared` in every user container.
