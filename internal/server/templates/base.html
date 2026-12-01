@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  {{if .CSRFToken}}<meta name="csrf-token" content="{{.CSRFToken}}">{{end}}
   <title>{{block "title" .}}Niwari{{end}}</title>
   <link rel="stylesheet" href="/niwari/static/style.css">
   <noscript><link rel="stylesheet" href="/niwari/static/noscript.css"></noscript>

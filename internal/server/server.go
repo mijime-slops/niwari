@@ -19,6 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/config"
 	"github.com/mijime-slops/niwari/internal/ids"
@@ -74,6 +77,11 @@ type Server struct {
 	// dummyHash equalizes login timing for unknown usernames.
 	dummyHash string
 
+	// webauthn is nil unless NIWARI_WEBAUTHN_RPID enables passkeys. All
+	// passkey routes are registered only when it is non-nil, so an unset
+	// RP ID makes every passkey endpoint a plain 404.
+	webauthn *webauthn.WebAuthn
+
 	trustedProxies []netip.Prefix
 }
 
@@ -99,22 +107,25 @@ type budgetView struct {
 }
 
 type viewData struct {
-	User          *store.User
-	CSRF          template.HTML
-	Flash         string
-	Error         string
-	Username      string
-	Token         string
-	Users         []store.User
-	Instances     []store.InstanceView
-	Audit         []auditEntry
-	SetupURL      string
-	Services      []serviceLink
-	Budget        *budgetView
-	ViewAs        *store.User
-	ViewAsService string
-	Lang          string
-	LangNext      string
+	User           *store.User
+	CSRF           template.HTML
+	CSRFToken      string
+	Flash          string
+	Error          string
+	Username       string
+	Token          string
+	Users          []store.User
+	Instances      []store.InstanceView
+	Audit          []auditEntry
+	SetupURL       string
+	Services       []serviceLink
+	Budget         *budgetView
+	Passkeys       []store.WebAuthnCredential
+	PasskeyEnabled bool
+	ViewAs         *store.User
+	ViewAsService  string
+	Lang           string
+	LangNext       string
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -172,6 +183,22 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		return nil, err
 	}
 	s.trustedProxies = trustedProxies
+	if cfg.WebAuthnEnabled() {
+		wa, err := webauthn.New(&webauthn.Config{
+			RPID:                  cfg.WebAuthnRPID,
+			RPDisplayName:         "Niwari",
+			RPOrigins:             cfg.WebAuthnOrigins,
+			AttestationPreference: protocol.PreferNoAttestation,
+			AuthenticatorSelection: protocol.AuthenticatorSelection{
+				ResidentKey:      protocol.ResidentKeyRequirementPreferred,
+				UserVerification: protocol.VerificationRequired,
+			},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("configure WebAuthn: %w", err)
+		}
+		s.webauthn = wa
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /niwari/healthz", s.handleHealth)
@@ -183,6 +210,20 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/login", s.handleLogin)
 	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
 	mux.HandleFunc("GET /niwari/home", s.requireUser(s.handleHome))
+	if s.webauthn != nil {
+		mux.HandleFunc("POST /niwari/passkey/register/begin", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterBegin)))
+		mux.HandleFunc("POST /niwari/passkey/register/finish", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterFinish)))
+		mux.HandleFunc("POST /niwari/passkey/login/begin", s.handlePasskeyLoginBegin)
+		mux.HandleFunc("POST /niwari/passkey/login/finish", s.handlePasskeyLoginFinish)
+		mux.HandleFunc("POST /niwari/passkey/{id}/delete", s.requireUser(s.requireCSRF(s.handlePasskeyDelete)))
+	} else {
+		// Keep the disabled endpoints a plain 404 rather than falling through
+		// to the root-service proxy (which would answer 401 for API clients).
+		// The patterns stay method-specific so they do not conflict with the
+		// gateway's own GET catch-all.
+		mux.HandleFunc("POST /niwari/passkey/{rest...}", http.NotFound)
+		mux.HandleFunc("GET /niwari/passkey/{rest...}", http.NotFound)
+	}
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
 	mux.HandleFunc("GET /niwari/admin", s.requireAdmin(s.handleAdmin))
@@ -303,7 +344,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func isGatewayPage(path string) bool {
-	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/static/")
+	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +426,13 @@ func effectiveUser(session *store.Session) *store.User {
 // viewDataFor seeds a page with the actor, CSRF token and any active view-as
 // target so the shared layout can show who is being viewed.
 func (s *Server) viewDataFor(r *http.Request, session *store.Session) viewData {
-	data := viewData{User: &session.User, CSRF: csrfField(session.CSRFToken), Lang: languageFrom(r)}
+	data := viewData{
+		User:           &session.User,
+		CSRF:           csrfField(session.CSRFToken),
+		CSRFToken:      session.CSRFToken,
+		PasskeyEnabled: s.webauthn != nil,
+		Lang:           languageFrom(r),
+	}
 	if session.ViewAsUser != nil {
 		data.ViewAs = session.ViewAsUser
 		data.ViewAsService = session.ViewAsService
@@ -510,6 +557,28 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
+// requireCSRF guards a POST from an authenticated user. It is the member-level
+// counterpart of the check baked into requireAdmin and answers JSON because
+// the passkey endpoints are called from fetch().
+func (s *Server) requireCSRF(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session := sessionFrom(r)
+		if !s.validCSRF(r, session.CSRFToken) {
+			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
+			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
+			if isNavigation(r) {
+				data := s.viewDataFor(r, session)
+				data.Error = s.tr(r, "error.csrf_invalid")
+				s.render(w, r, http.StatusForbidden, "error.html", data)
+				return
+			}
+			writeJSONError(w, http.StatusForbidden, s.tr(r, "error.csrf_invalid"))
+			return
+		}
+		next(w, r)
+	}
+}
+
 type sessionKey struct{}
 
 func sessionFrom(r *http.Request) *store.Session {
@@ -529,19 +598,19 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
 		return
 	}
-	s.render(w, r, http.StatusOK, "login.html", viewData{})
+	s.render(w, r, http.StatusOK, "login.html", viewData{PasskeyEnabled: s.webauthn != nil})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		s.render(w, r, http.StatusBadRequest, "login.html", viewData{Error: s.tr(r, "error.invalid_request")})
+		s.render(w, r, http.StatusBadRequest, "login.html", viewData{PasskeyEnabled: s.webauthn != nil, Error: s.tr(r, "error.invalid_request")})
 		return
 	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
 	ip := s.clientIP(r)
 	if !s.allowLogin(ip + "|" + strings.ToLower(username)) {
-		s.render(w, r, http.StatusTooManyRequests, "login.html", viewData{Error: s.tr(r, "error.too_many_attempts")})
+		s.render(w, r, http.StatusTooManyRequests, "login.html", viewData{PasskeyEnabled: s.webauthn != nil, Error: s.tr(r, "error.too_many_attempts")})
 		return
 	}
 	user, lookupErr := s.store.GetUserByUsername(r.Context(), username)
@@ -551,34 +620,41 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	verified := auth.VerifyPassword(password, hash)
 	if lookupErr != nil || user.Status != auth.StatusActive || !verified {
-		s.render(w, r, http.StatusUnauthorized, "login.html", viewData{Error: s.tr(r, "error.invalid_credentials")})
+		s.render(w, r, http.StatusUnauthorized, "login.html", viewData{PasskeyEnabled: s.webauthn != nil, Error: s.tr(r, "error.invalid_credentials")})
 		return
 	}
-	token, err := auth.RandomToken(32)
-	if err != nil {
+	if err := s.issueSession(w, r, user); err != nil {
 		s.render(w, r, http.StatusInternalServerError, "error.html", viewData{Error: s.tr(r, "error.session_create")})
 		return
+	}
+	_ = s.audit(r.Context(), user.ID, "login", user.Username, user.Username, "")
+	http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
+}
+
+// issueSession mints the niwari_session cookie and records the login time. The
+// password and passkey login paths both end here so a session looks identical
+// whichever method was used.
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, user store.User) error {
+	token, err := auth.RandomToken(32)
+	if err != nil {
+		return err
 	}
 	csrf, err := auth.RandomToken(24)
 	if err != nil {
-		s.render(w, r, http.StatusInternalServerError, "error.html", viewData{Error: s.tr(r, "error.session_create")})
-		return
+		return err
 	}
 	id, err := ids.New("ses")
 	if err != nil {
-		s.render(w, r, http.StatusInternalServerError, "error.html", viewData{Error: s.tr(r, "error.session_create")})
-		return
+		return err
 	}
 	now := time.Now()
 	session := store.Session{ID: id, UserID: user.ID, TokenHash: auth.HashToken(token), CSRFToken: csrf, CreatedAt: now.Unix(), ExpiresAt: now.Add(s.cfg.SessionTTL).Unix(), LastSeenAt: now.Unix()}
 	if err := s.store.CreateSession(r.Context(), session); err != nil {
-		s.render(w, r, http.StatusInternalServerError, "error.html", viewData{Error: s.tr(r, "error.session_create")})
-		return
+		return err
 	}
 	_ = s.store.TouchLogin(r.Context(), user.ID)
-	_ = s.audit(r.Context(), user.ID, "login", user.Username, user.Username, "")
 	s.setSession(w, session, token)
-	http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
+	return nil
 }
 
 func (s *Server) allowLogin(key string) bool {
@@ -735,6 +811,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	data := s.viewDataFor(r, session)
+	data.Flash = r.URL.Query().Get("flash")
 	user := effectiveUser(session)
 	current := user.DefaultRoot
 	if current == "" {
@@ -761,6 +838,9 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		data.Services = append(data.Services, serviceLink{Title: def.Title, Description: def.Description, Path: entry, IsDefault: isDefault})
 	}
 	data.Budget = s.budgetViewFor(r.Context(), user.ID)
+	if s.webauthn != nil {
+		data.Passkeys, _ = s.store.ListWebAuthnCredentialsByUser(r.Context(), session.UserID)
+	}
 	s.render(w, r, http.StatusOK, "home.html", data)
 }
 

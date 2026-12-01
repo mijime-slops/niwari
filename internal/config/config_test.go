@@ -295,3 +295,59 @@ func TestLLMBackendValidation(t *testing.T) {
 		t.Fatalf("proxy address without the otari backend: %v", err)
 	}
 }
+
+func TestWebAuthnDisabledWithoutRPID(t *testing.T) {
+	t.Setenv("NIWARI_WEBAUTHN_RPID", "")
+	t.Setenv("NIWARI_WEBAUTHN_ORIGINS", "")
+	cfg := Default()
+	if cfg.WebAuthnEnabled() {
+		t.Fatal("WebAuthn enabled without NIWARI_WEBAUTHN_RPID")
+	}
+	if len(cfg.WebAuthnOrigins) != 0 {
+		t.Fatalf("origins = %v, want none", cfg.WebAuthnOrigins)
+	}
+	if err := validateWebAuthn(cfg); err != nil {
+		t.Fatalf("disabled WebAuthn rejected: %v", err)
+	}
+}
+
+func TestWebAuthnOriginDefaultsToHTTPS(t *testing.T) {
+	t.Setenv("NIWARI_WEBAUTHN_RPID", "niwari.example.ts.net")
+	t.Setenv("NIWARI_WEBAUTHN_ORIGINS", "")
+	cfg := Default()
+	if !cfg.WebAuthnEnabled() {
+		t.Fatal("WebAuthn not enabled with RP ID set")
+	}
+	if len(cfg.WebAuthnOrigins) != 1 || cfg.WebAuthnOrigins[0] != "https://niwari.example.ts.net" {
+		t.Fatalf("origins = %v", cfg.WebAuthnOrigins)
+	}
+	if err := validateWebAuthn(cfg); err != nil {
+		t.Fatalf("valid WebAuthn config rejected: %v", err)
+	}
+}
+
+func TestWebAuthnExplicitOriginsAndValidation(t *testing.T) {
+	t.Setenv("NIWARI_WEBAUTHN_RPID", "niwari.example.ts.net")
+	t.Setenv("NIWARI_WEBAUTHN_ORIGINS", " https://niwari.example.ts.net:8443 , https://app.niwari.example.ts.net ")
+	cfg := Default()
+	if len(cfg.WebAuthnOrigins) != 2 {
+		t.Fatalf("origins = %v", cfg.WebAuthnOrigins)
+	}
+	if err := validateWebAuthn(cfg); err != nil {
+		t.Fatalf("valid origins rejected: %v", err)
+	}
+
+	cfg.WebAuthnOrigins = []string{"https://niwari.example.ts.net/path"}
+	if err := validateWebAuthn(cfg); err == nil {
+		t.Fatal("origin with a path accepted")
+	}
+	cfg.WebAuthnOrigins = []string{"https://elsewhere.example"}
+	if err := validateWebAuthn(cfg); err == nil {
+		t.Fatal("origin outside the RP ID accepted")
+	}
+	cfg.WebAuthnOrigins = []string{"https://niwari.example.ts.net"}
+	cfg.WebAuthnRPID = "https://niwari.example.ts.net"
+	if err := validateWebAuthn(cfg); err == nil {
+		t.Fatal("RP ID with a scheme accepted")
+	}
+}

@@ -164,6 +164,23 @@ TailscaleのACLでアクセス可能なユーザー／デバイスを制限し�
 
 メール送信はありません。設定URLは管理者が手渡しします。
 
+## パスキー（WebAuthn）でログイン
+
+パスワードログインはそのまま残し、パスキーを追加のログイン手段として使えます。パスキーの管理はログイン済みユーザーが `/niwari/home` から自分の分だけ行えます（管理者による他人のパスキー管理は対象外です）。
+
+```dotenv
+NIWARI_WEBAUTHN_RPID=niwari.example.ts.net
+# 既定は "https://" + RPID。複数originはカンマ区切り。
+# 非443ポートで公開する場合は必ず明示してください。
+NIWARI_WEBAUTHN_ORIGINS=https://niwari.example.ts.net:8443
+```
+
+- `NIWARI_WEBAUTHN_RPID` が未設定ならパスキー機能は完全に無効です。`/niwari/passkey/*` は404になり、ログイン画面・ホーム画面にもUIは出ません
+- `NIWARI_WEBAUTHN_ORIGINS` が未設定なら `https://` + RPID が唯一の許可originになります。**443以外のポートでデプロイする場合は、ブラウザが送るoriginにポートが含まれるため、`NIWARI_WEBAUTHN_ORIGINS` にそのoriginを明示する必要があります**
+- 登録・削除には現在のパスワードの再入力が必要です。ログインはユーザー名を入力しないdiscoverable credential方式で、UserVerificationは必須です
+- 成功したパスキーログインはパスワードログインと同じセッション発行経路を通り、`niwari_session` Cookieを発行します
+- 監査ログには `passkey_registered` / `passkey_deleted` / `passkey_login` が記録されます
+
 ## 他のユーザーのコンテナを見る（管理者）
 
 管理画面のインスタンス一覧にある「開く」を押すと、そのユーザーのコンテナを管理者セッションのまま新しいタブで開けます。
@@ -227,6 +244,8 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_BASE_URL` | `http://127.0.0.1:8080` | 外部URL |
 | `NIWARI_COOKIE_SECURE` | `true` | セッションCookieのSecure属性 |
 | `NIWARI_CONTROL_PANEL` | `true` | プロキシするHTMLページにNiwariのコントロールパネルを注入する |
+| `NIWARI_WEBAUTHN_RPID` | 未設定 | パスキー（WebAuthn）を有効にするRP ID。未設定なら完全に無効 |
+| `NIWARI_WEBAUTHN_ORIGINS` | `https://<RPID>` | 許可するorigin（カンマ区切り）。非443ポートでは明示必須 |
 | `NIWARI_PODMAN` | `podman` | Podmanバイナリ |
 | `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCodeイメージ（サービス定義ファイルがない場合の既定） |
 | `NIWARI_OPENCODE_WORKTREE_DIR` | 未設定 | OpenCodeの `worktree.directory`。worktreeセッションの親ディレクトリ（絶対パス推奨。例: `/data/worktrees`）。未設定ならOpenCode既定 |
