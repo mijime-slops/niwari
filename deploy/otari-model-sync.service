@@ -1,0 +1,9 @@
+[Unit]
+Description=Niwari - daily OpenCode Go free/contributor model sync
+Wants=network-online.target
+After=network-online.target otari.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=%h/src/niwari/deploy/otari-model-sync.py

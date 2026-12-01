@@ -1,0 +1,11 @@
+[Unit]
+Description=Niwari - run the OpenCode Go model sync daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=10m
+Unit=otari-model-sync.service
+
+[Install]
+WantedBy=timers.target

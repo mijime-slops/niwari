@@ -68,6 +68,44 @@ systemctl --user daemon-reload
 systemctl --user restart niwari.service
 ```
 
+## Model sync timer
+
+The `otari-model-sync` user units keep the OpenCode Go free/contributor
+models allowed without manual dashboard work. They are installed as
+symlinks, like the other units:
+
+```text
+~/.config/systemd/user/otari-model-sync.service
+~/.config/systemd/user/otari-model-sync.timer
+  -> ~/src/niwari/deploy/otari-model-sync.*
+```
+
+`deploy/otari-model-sync.py` runs daily at 00:00 (±10 min, `Persistent=true`
+so a missed run catches up on the next boot) and:
+
+- enables every roster model whose id ends in `-free` or contains
+  `contributor` on the OpenCode Go hosted provider, filling in a price
+  where `require_pricing` would block enabling (`-free` -> $0/$0,
+  contributor -> $0.10/$0.20; a price already set is never touched);
+- switches serving off for ids listed in `NIWARI_MODEL_SYNC_EXCLUDE`
+  (gateway.env, comma-separated; currently `muse-spark-1.2-contributor`);
+- rewrites `NIWARI_LLM_MODELS` in gateway.env as the operator's
+  non-matching models plus the managed set, restarting `niwari.service`
+  only when the list changed. A run with nothing to do writes nothing.
+
+Apply unit changes with:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now otari-model-sync.timer
+```
+
+Check runs with `journalctl --user -u otari-model-sync.service`, or plan a
+one-off with `python3 deploy/otari-model-sync.py --dry-run`. New upstream
+free/contributor models are picked up on the next run; retire an unwanted
+one by adding it to the exclude list. The provider name defaults to
+"OpenCode Go" and can be overridden with `NIWARI_MODEL_SYNC_PROVIDER`.
+
 ## DeepSeek Harness image
 
 Niwari starts one dsh container per user. Build the local image before enabling
