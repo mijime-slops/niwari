@@ -330,7 +330,7 @@ OpenCodeにはOpenAI provider設定を生成し、dshには専用patchを生成�
 - 予算は既定で `$5`／`calendar_month`。`NIWARI_LLM_USER_BUDGET_USD` と `NIWARI_LLM_USER_BUDGET_RESET` で変更
 - キーのスコープは `inference:run` と `usage:read` のみ（後者はユーザー自身の残予算を読むため）
 - `NIWARI_OTARI_ALLOWED_MODELS` を設定した場合のみ、そのエントリーをそのままリモートユーザーとキーの `allowed_models` へ適用し、Otariがリクエストを拒否します。設定変更時は次回アクセスにキーをローテーションせず同期します
-- 発行したキーは `master.key` で暗号化して `gateway.db` に保存し、そのユーザーのコンテナにだけ `OTARI_API_KEY` / `NIWARI_LLM_API_KEY` として注入
+- 発行したキーは `master.key` で暗号化して `gateway.db` に保存し、そのユーザーのコンテナにだけ `NIWARI_LLM_API_KEY` として注入
 - ユーザー無効化でOtariキーも無効化、有効化で再開
 - 設定した予算を変更すると、次回アクセス時にOtari側の予算へ同期（キーはローテーションしない）
 - **`/niwari/home` にそのユーザーの今月の使用料・残予算・リセット日が表示されます**（per-userモードのみ。そのユーザーのキーでOtariの `GET /api/v1/key/budget` を読むため、表示は実効値そのものです）

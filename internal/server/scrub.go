@@ -25,7 +25,7 @@ const minImplicitSecretLen = 8
 
 // responseSecrets lists the secret values the gateway itself handed to the
 // backend for this request: the instance's injected backend password, the LLM
-// gateway API key (OTARI_API_KEY / NIWARI_LLM_API_KEY) and any env values the
+// gateway API key (NIWARI_LLM_API_KEY) and any env values the
 // service declared through secret_env. A backend that echoes one of them back
 // (OpenCode's /api/config resolves {env:...} and returns the literal key) must
 // not be able to reach the client's browser. Passwords also travel base64

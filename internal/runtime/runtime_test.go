@@ -78,6 +78,7 @@ func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 		LLMBaseURL:      "http://100.64.0.1:8000/api/v1/",
 		LLMAPIKey:       "tk-test",
 		LLMModel:        "longcat-2.5",
+		LLMProviderName: "OpenCode Go",
 	}
 	data, err := buildEnvData(spec)
 	if err != nil {
@@ -91,12 +92,13 @@ func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 		}
 		values[key] = value
 	}
-	if values["OPENCODE_PASSWORD"] != spec.BackendPassword || values["OTARI_API_KEY"] != spec.LLMAPIKey {
+	if values["OPENCODE_PASSWORD"] != spec.BackendPassword || values["NIWARI_LLM_API_KEY"] != spec.LLMAPIKey {
 		t.Fatal("expected credentials were not included")
 	}
 	var cfg struct {
 		Model     string `json:"model"`
 		Providers map[string]struct {
+			Name     string `json:"name"`
 			Settings struct {
 				BaseURL string `json:"baseURL"`
 				APIKey  string `json:"apiKey"`
@@ -111,8 +113,11 @@ func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 		t.Fatalf("model = %q", cfg.Model)
 	}
 	provider := cfg.Providers["openai"]
-	if provider.Settings.BaseURL != "http://100.64.0.1:8000/api/v1" || provider.Settings.APIKey != "{env:OTARI_API_KEY}" {
+	if provider.Settings.BaseURL != "http://100.64.0.1:8000/api/v1" || provider.Settings.APIKey != "{env:NIWARI_LLM_API_KEY}" {
 		t.Fatalf("provider = %+v", provider)
+	}
+	if provider.Name != "OpenCode Go" {
+		t.Fatalf("provider name = %q", provider.Name)
 	}
 	if _, ok := provider.Models["longcat-2.5"]; !ok {
 		t.Fatal("configured model missing")
@@ -162,7 +167,7 @@ func TestBuildEnvDataWorktreeDir(t *testing.T) {
 	if !strings.Contains(data, "OPENCODE_CONFIG_CONTENT=") {
 		t.Fatal("worktree-only config was not generated")
 	}
-	if strings.Contains(data, "OTARI_API_KEY=") {
+	if strings.Contains(data, "NIWARI_LLM_API_KEY=") {
 		t.Fatal("worktree-only config handed out an API key")
 	}
 

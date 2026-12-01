@@ -227,12 +227,14 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 			mux.HandleFunc("GET "+alias+"/{rest...}", s.requireUser(s.handleServiceAlias(def.Path)))
 		}
 	}
-	if cfg.OtariProxyAddr != "" {
-		originRaw, err := cfg.EffectiveOtariOriginURL()
-		if err != nil {
-			return nil, err
+	if dashboard, ok := m.DashboardConfig(); dashboard.Addr != "" {
+		// A non-empty address means the operator asked for the dashboard.
+		// The provider could not resolve its origin, so fail startup as the
+		// configuration is broken rather than silently disabling it.
+		if !ok {
+			return nil, fmt.Errorf("Otari dashboard proxy requires a valid origin URL")
 		}
-		origin, err := parseOtariOrigin(originRaw)
+		origin, err := parseOtariOrigin(dashboard.Origin)
 		if err != nil {
 			return nil, err
 		}
@@ -240,7 +242,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		otariMux := http.NewServeMux()
 		otariMux.HandleFunc("/", s.requireOtariAdmin(s.handleOtariProxy))
 		s.otariProxy = &http.Server{
-			Addr:              cfg.OtariProxyAddr,
+			Addr:              dashboard.Addr,
 			Handler:           otariMux,
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       120 * time.Second,

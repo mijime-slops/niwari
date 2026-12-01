@@ -44,6 +44,21 @@ type BudgetProvider interface {
 	KeyBudget(ctx context.Context, userID string) (KeyBudget, error)
 }
 
+// Dashboard is the backend's own administration UI, when it has one. Addr is
+// the optional listener Niwari exposes it on; empty means no dashboard.
+type Dashboard struct {
+	Addr   string
+	Origin string
+}
+
+// DashboardProvider is implemented by providers that expose an administration
+// dashboard Niwari can proxy behind its own administrator gate.
+type DashboardProvider interface {
+	Provider
+	DashboardConfig() (Dashboard, error)
+	DashboardCredential() map[string]any
+}
+
 // Shared returns the same gateway key for every user. It is the historical
 // behavior and remains the implementation for LLMKeyMode=shared.
 type Shared struct {
@@ -93,4 +108,22 @@ func (f Fallback) KeyBudget(ctx context.Context, userID string) (KeyBudget, erro
 		return bp.KeyBudget(ctx, userID)
 	}
 	return KeyBudget{}, fmt.Errorf("primary provider does not report budgets")
+}
+
+// DashboardConfig forwards to the primary provider so the dashboard proxy
+// keeps working when the operator enabled the shared fallback.
+func (f Fallback) DashboardConfig() (Dashboard, error) {
+	if dp, ok := f.Primary.(DashboardProvider); ok {
+		return dp.DashboardConfig()
+	}
+	return Dashboard{}, fmt.Errorf("primary provider does not expose a dashboard")
+}
+
+// DashboardCredential forwards to the primary provider, matching the budget
+// delegation above.
+func (f Fallback) DashboardCredential() map[string]any {
+	if dp, ok := f.Primary.(DashboardProvider); ok {
+		return dp.DashboardCredential()
+	}
+	return nil
 }

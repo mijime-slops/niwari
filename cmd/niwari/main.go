@@ -94,7 +94,7 @@ func serve(cfg config.Config) error {
 	}
 	rt := runtime.NewPodman(cfg.PodmanBin, "")
 	var keys llmkey.Provider = llmkey.Shared{Key: cfg.LLMAPIKey}
-	if cfg.LLMKeyMode == "per-user" {
+	if cfg.LLMBackend == "otari" {
 		provisioner := llmkey.NewOtari(cfg, db, cipher, logger)
 		if cfg.LLMKeyFallback == "shared" {
 			keys = llmkey.Fallback{Primary: provisioner, Fallback: llmkey.Shared{Key: cfg.LLMAPIKey}, Logger: logger}
