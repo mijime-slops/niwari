@@ -11,14 +11,17 @@ document.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target.closest("[data-copy]") : null;
   if (!target) return;
   const value = target.getAttribute("data-copy") || "";
-  const original = target.textContent;
+  // Copy controls can pair an icon with the label; replace only the label so
+  // the icon survives the temporary "copied" message.
+  const label = target.querySelector(".btn-label") || target;
+  const original = label.textContent;
   const copied = (document.documentElement.lang || "ja").toLowerCase().startsWith("en") ? "Copied" : "コピーしました";
 
   const done = () => {
-    target.textContent = copied;
+    label.textContent = copied;
     target.classList.add("copied");
     window.setTimeout(() => {
-      target.textContent = original;
+      label.textContent = original;
       target.classList.remove("copied");
     }, 1600);
   };

@@ -7,7 +7,7 @@
   </div>
   <div class="page-actions">
     <span class="pill">{{.TF "admin.pill.users" (len .Users)}}</span>
-    <a class="button ghost" href="/niwari/admin"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg>{{.T "admin.reload"}}</a>
+    <a class="button ghost" href="/niwari/admin" title="{{.T "admin.reload"}}" aria-label="{{.T "admin.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "admin.reload"}}</span></a>
   </div>
 </div>
 
@@ -21,7 +21,7 @@
   </div>
   <div class="secret-row">
     <input class="mono" value="{{.SetupURL}}" readonly onclick="this.select()">
-    <button type="button" class="button ghost" data-copy="{{.SetupURL}}">{{.T "admin.setup.copy"}}</button>
+    <button type="button" class="button ghost" data-copy="{{.SetupURL}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
   </div>
 </section>{{end}}
 
@@ -75,7 +75,7 @@
       {{.CSRF}}
       <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
       <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
-      <button type="submit">{{.T "admin.create.submit"}}</button>
+      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "admin.create.submit"}}</span></button>
     </form>
   </div>
 </section>
@@ -97,8 +97,8 @@
         <td><span class="badge {{.Status}}">{{$.T (printf "status.%s" .Status)}}</span></td>
         <td>{{if .LastLoginAt}}<span class="ts">{{time .LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
         <td class="actions">
-          <form method="post" action="/niwari/admin/users/{{.ID}}/setup" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.setup"}}</button></form>
-          {{if eq .Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.enable"}}</button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="act danger" type="submit">{{$.T "admin.action.disable"}}</button></form>{{end}}
+          <form method="post" action="/niwari/admin/users/{{.ID}}/setup" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.setup"}}" aria-label="{{$.T "admin.action.setup"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="btn-label">{{$.T "admin.action.setup"}}</span></button></form>
+          {{if eq .Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.enable"}}" aria-label="{{$.T "admin.action.enable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{$.T "admin.action.enable"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "admin.action.disable"}}" aria-label="{{$.T "admin.action.disable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{$.T "admin.action.disable"}}</span></button></form>{{end}}
         </td>
       </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.users.empty"}}</div></td></tr>{{end}}</tbody>
     </table></div>
@@ -122,10 +122,10 @@
         <td><span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></td>
         <td>{{if .LastActivityAt}}<span class="ts">{{time .LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
         <td class="actions">
-          <form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank">{{$.CSRF}}<button class="act primary" type="submit">{{$.T "admin.action.open"}}</button></form>
-          <form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.start"}}</button></form>
-          <form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline">{{$.CSRF}}<button class="act" type="submit">{{$.T "admin.action.stop"}}</button></form>
-          <form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline" data-confirm="{{$.T "admin.instances.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit">{{$.T "admin.action.delete"}}</button></form>
+          <form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank">{{$.CSRF}}<button class="act primary" type="submit" title="{{$.T "admin.action.open"}}" aria-label="{{$.T "admin.action.open"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-external"/></svg><span class="btn-label">{{$.T "admin.action.open"}}</span></button></form>
+          <form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.start"}}" aria-label="{{$.T "admin.action.start"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-play"/></svg><span class="btn-label">{{$.T "admin.action.start"}}</span></button></form>
+          <form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.stop"}}" aria-label="{{$.T "admin.action.stop"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-stop"/></svg><span class="btn-label">{{$.T "admin.action.stop"}}</span></button></form>
+          <form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline" data-confirm="{{$.T "admin.instances.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "admin.action.delete"}}" aria-label="{{$.T "admin.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "admin.action.delete"}}</span></button></form>
         </td>
       </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.instances.empty"}}</div></td></tr>{{end}}</tbody>
     </table></div>

@@ -971,6 +971,13 @@ tbody tr:hover {
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 
+/* Row actions pair a small icon with the label. On phones the label drops
+   away and the same control becomes a square icon button. */
+.act .icon {
+  width: 14px;
+  height: 14px;
+}
+
 .act:hover {
   border-color: var(--line);
   background: var(--surface-hover);
@@ -1144,12 +1151,6 @@ tbody tr:hover {
     gap: 0;
   }
 
-  /* Labels give way to icons: the controls keep their accessible names via
-     aria-label/title, and the admin tabs explain themselves in each panel. */
-  .nav-label {
-    display: none;
-  }
-
   .nav-link,
   .link.nav-logout {
     padding: 8px;
@@ -1178,11 +1179,6 @@ tbody tr:hover {
   .tab .icon {
     width: 18px;
     height: 18px;
-  }
-
-  .tab-label,
-  .tab-count {
-    display: none;
   }
 
   .lang-switch a {
@@ -1235,11 +1231,66 @@ tbody tr:hover {
   }
 }
 
-@media (max-width: 560px) {
-  .brand-name {
+@media (max-width: 640px) {
+  /* Phone widths: navigation, tabs, and the dense action rows lose their
+     labels; full-width form buttons keep theirs. The top bar shrinks to its
+     marks and the admin row actions become square icon buttons. Icon-only
+     controls keep their names through aria-label/title. */
+  .topbar-inner {
+    height: 48px;
+    padding: 0 12px;
+    gap: 10px;
+  }
+
+  .container {
+    padding: 20px 14px 48px;
+  }
+
+  .card {
+    padding: 16px;
+  }
+
+  .brand-name,
+  .nav-label,
+  .tab-label,
+  .tab-count,
+  .page-actions .button .btn-label,
+  .act .btn-label {
     display: none;
   }
 
+  .page-head {
+    margin-bottom: 18px;
+    padding-bottom: 16px;
+  }
+
+  .page-head h1 {
+    font-size: 21px;
+  }
+
+  .tabs {
+    margin-bottom: 16px;
+  }
+
+  .act {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 6px;
+    justify-content: center;
+  }
+
+  .act .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  th,
+  td {
+    padding: 9px 10px;
+  }
+}
+
+@media (max-width: 560px) {
   .stats {
     grid-template-columns: 1fr;
   }
