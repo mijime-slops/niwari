@@ -10,7 +10,8 @@
   <p class="muted">{{.T "login.note_before"}}<a href="/niwari/setup">{{.T "login.note_link"}}</a>{{.T "login.note_after"}}</p>
   {{if .PasskeyEnabled}}
   <div class="passkey-login" id="passkey-login" data-working="{{.T "login.passkey.working"}}" data-unsupported="{{.T "login.passkey.unsupported"}}" data-failed="{{.T "error.passkey_login"}}">
-    <button type="button" class="button" id="passkey-login-button">{{.T "login.passkey"}}</button>
+    <div class="divider" role="separator">{{.T "login.or"}}</div>
+    <button type="button" class="button ghost" id="passkey-login-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-passkey"/></svg><span>{{.T "login.passkey"}}</span></button>
     <p class="muted" id="passkey-login-status" role="status" hidden></p>
   </div>
   <script src="/niwari/static/passkey.js" defer></script>

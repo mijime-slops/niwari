@@ -8,3 +8,11 @@
 .tab-panel[hidden] {
   display: block;
 }
+
+/* Passkey ceremonies are client-driven; without JS the login button and the
+   register form are dead ends. The delete form still posts normally, so it
+   stays visible. */
+.passkey-login,
+#passkey-register-form {
+  display: none;
+}

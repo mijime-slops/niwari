@@ -17,30 +17,34 @@
 </section>
 {{if .PasskeyEnabled}}
 <section class="card" id="passkey-home" data-working="{{.T "home.passkey.working"}}" data-unsupported="{{.T "home.passkey.unsupported"}}" data-failed="{{.T "error.passkey_generic"}}">
-  <h1>{{.T "home.passkey.heading"}}</h1>
-  <p class="muted">{{.T "home.passkey.intro"}}</p>
+  <div class="section-head">
+    <div>
+      <h1>{{.T "home.passkey.heading"}}</h1>
+      <p class="section-sub">{{.T "home.passkey.intro"}}</p>
+    </div>
+  </div>
   {{if .Passkeys}}
   <div class="table-wrap">
-    <table>
+    <table class="passkey-table">
       <thead><tr><th>{{.T "home.passkey.name"}}</th><th>{{.T "home.passkey.created"}}</th><th>{{.T "home.passkey.last_used"}}</th><th></th></tr></thead>
       <tbody>
         {{range .Passkeys}}<tr>
-          <td>{{.DisplayName}}</td>
-          <td>{{time .CreatedAt}}</td>
-          <td>{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "home.passkey.never"}}{{end}}</td>
-          <td><form method="post" action="/niwari/passkey/{{.ID}}/delete" class="passkey-delete" data-confirm="{{$.T "home.passkey.delete_confirm"}}">{{$.CSRF}}<input name="password" type="password" autocomplete="current-password" placeholder="{{$.T "home.passkey.password"}}" required><button type="submit" class="button ghost">{{$.T "home.passkey.delete"}}</button></form></td>
+          <td><span class="identity"><span class="passkey-mark" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-passkey"/></svg></span><span class="identity-name">{{.DisplayName}}</span></span></td>
+          <td><span class="ts">{{time .CreatedAt}}</span></td>
+          <td><span class="ts">{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "home.passkey.never"}}{{end}}</span></td>
+          <td class="actions"><form method="post" action="/niwari/passkey/{{.ID}}/delete" class="passkey-delete" data-confirm="{{$.T "home.passkey.delete_confirm"}}">{{$.CSRF}}<input name="password" type="password" autocomplete="current-password" placeholder="{{$.T "home.passkey.password"}}" aria-label="{{$.T "home.passkey.password"}}" required><button type="submit" class="act danger" title="{{$.T "home.passkey.delete"}}" aria-label="{{$.T "home.passkey.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "home.passkey.delete"}}</span></button></form></td>
         </tr>{{end}}
       </tbody>
     </table>
   </div>
   {{else}}<p class="muted">{{.T "home.passkey.empty"}}</p>{{end}}
-  <form id="passkey-register-form" method="post" action="/niwari/passkey/register/begin">
+  <form id="passkey-register-form" class="create-form" method="post" action="/niwari/passkey/register/begin">
     {{.CSRF}}
-    <label>{{.T "home.passkey.name"}}<input name="name" maxlength="64" autocomplete="off" placeholder="{{.T "home.passkey.name_placeholder"}}"></label>
-    <label>{{.T "home.passkey.password"}}<input name="password" type="password" autocomplete="current-password" required></label>
-    <p class="muted">{{.T "home.passkey.password_note"}}</p>
-    <button type="submit" id="passkey-register-button">{{.T "home.passkey.add"}}</button>
+    <label class="field"><span>{{.T "home.passkey.name"}}</span><input name="name" maxlength="64" autocomplete="off" placeholder="{{.T "home.passkey.name_placeholder"}}"></label>
+    <label class="field"><span>{{.T "home.passkey.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit" id="passkey-register-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "home.passkey.add"}}</span></button>
   </form>
+  <p class="muted">{{.T "home.passkey.password_note"}}</p>
   <p class="muted" id="passkey-home-status" role="status" hidden></p>
 </section>
 <script src="/niwari/static/passkey.js" defer></script>

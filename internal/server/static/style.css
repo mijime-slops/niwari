@@ -588,6 +588,10 @@ h2 {
   margin: 0;
 }
 
+.section-head h1 {
+  margin: 0;
+}
+
 .section-sub {
   margin: 4px 0 0;
   color: var(--muted);
@@ -1112,6 +1116,68 @@ tbody tr:hover {
   color: var(--accent-hover);
 }
 
+/* ---------- Passkeys ---------- */
+
+/* The login card separates the two sign-in methods with a labelled rule;
+   the passkey button spans the card like the password form above it and
+   keeps its label at every width. */
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0 16px;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+.passkey-login .button {
+  width: 100%;
+}
+
+/* Row mark mirrors .avatar so a passkey reads like an identity, not text. */
+.passkey-mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.passkey-mark .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.passkey-table {
+  min-width: 520px;
+}
+
+/* Delete keeps its password re-entry in the row: right-aligned, wrapping
+   instead of stretching the table. */
+.passkey-delete {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+
+.passkey-delete input {
+  width: 138px;
+}
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 980px) {
@@ -1282,6 +1348,10 @@ tbody tr:hover {
   .act .icon {
     width: 16px;
     height: 16px;
+  }
+
+  .passkey-delete input {
+    width: 120px;
   }
 
   th,
