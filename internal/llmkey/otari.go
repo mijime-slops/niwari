@@ -464,8 +464,9 @@ func (o *Otari) EnableUser(ctx context.Context, userID string) error {
 	return o.db.SetUserLLMKeyState(ctx, userID, "ready")
 }
 
-// DeleteUser revokes the key and removes the remote user and budget. Errors
-// from later steps are joined so a partial cleanup can be retried by hand.
+// DeleteUser revokes the key and removes the remote user and budget. Remote
+// deletes tolerate an already-missing object, and the local credential row is
+// kept when any remote step fails so the deletion can be retried safely.
 func (o *Otari) DeleteUser(ctx context.Context, userID string) error {
 	record, err := o.db.GetUserLLMKey(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -475,10 +476,9 @@ func (o *Otari) DeleteUser(ctx context.Context, userID string) error {
 		return err
 	}
 	var errs []error
-	if err := o.setKeyActive(ctx, record.RemoteKeyID, false); err != nil {
-		errs = append(errs, err)
-	}
-	if err := o.deleteKey(ctx, record.RemoteKeyID); err != nil {
+	// A retry after a partial cleanup sees the key already gone; deleteRemote
+	// treats 404 as success for exactly that reason.
+	if err := o.deleteRemote(ctx, "/keys/"+url.PathEscape(record.RemoteKeyID)); err != nil {
 		errs = append(errs, err)
 	}
 	if err := o.deleteRemote(ctx, "/users/"+url.PathEscape(record.RemoteUserID)); err != nil {
@@ -489,10 +489,13 @@ func (o *Otari) DeleteUser(ctx context.Context, userID string) error {
 			errs = append(errs, err)
 		}
 	}
-	if err := o.db.DeleteUserLLMKey(ctx, userID); err != nil {
-		errs = append(errs, err)
+	if len(errs) > 0 {
+		return errors.Join(errs...)
 	}
-	return errors.Join(errs...)
+	if err := o.db.DeleteUserLLMKey(ctx, userID); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (o *Otari) ensureBudget(ctx context.Context, budgetID, username string) error {

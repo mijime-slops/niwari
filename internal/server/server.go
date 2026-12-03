@@ -232,6 +232,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/admin/users/{id}/setup", s.requireAdmin(s.handleUserSetup))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/disable", s.requireAdmin(s.handleUserDisable))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/enable", s.requireAdmin(s.handleUserEnable))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/delete", s.requireAdmin(s.handleUserDelete))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/start", s.requireAdmin(s.handleInstanceStart))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/stop", s.requireAdmin(s.handleInstanceStop))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/delete", s.requireAdmin(s.handleInstanceDelete))

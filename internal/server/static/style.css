@@ -1008,6 +1008,68 @@ tbody tr:hover {
   color: var(--danger);
 }
 
+/* Account deletion confirmation. The native dialog keeps focus trapping and
+   Escape handling from the browser; the card only supplies layout. */
+.confirm-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.confirm-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.confirm-card {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+}
+
+.confirm-card h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.confirm-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.button.danger {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.button.danger:hover {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.button.danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.button.danger:disabled:hover {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+}
+
 .empty {
   display: flex;
   align-items: center;

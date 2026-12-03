@@ -252,3 +252,34 @@ func TestAuditTargetNameBackfill(t *testing.T) {
 		t.Fatalf("backfilled audit = %+v", logs)
 	}
 }
+
+// TestDeleteUserRefusesLastAdmin enforces the invariant at the store boundary
+// as well as in the handler, so no future caller can strand the deployment.
+func TestDeleteUserRefusesLastAdmin(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if _, err := db.CreateUser(ctx, User{ID: "usr_root", Username: "root", Role: auth.RoleAdmin, Status: auth.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteUser(ctx, "usr_root"); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("DeleteUser(last admin) error = %v, want ErrLastAdmin", err)
+	}
+	if _, err := db.GetUser(ctx, "usr_root"); err != nil {
+		t.Fatalf("last admin was deleted: %v", err)
+	}
+
+	// A second administrator makes the deletion legal, and only the target is
+	// removed.
+	if _, err := db.CreateUser(ctx, User{ID: "usr_second", Username: "second", Role: auth.RoleAdmin, Status: auth.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteUser(ctx, "usr_second"); err != nil {
+		t.Fatalf("DeleteUser(second admin): %v", err)
+	}
+	if _, err := db.GetUser(ctx, "usr_second"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second admin still exists: %v", err)
+	}
+	if count, err := db.CountAdminsExcluding(ctx, "usr_root"); err != nil || count != 0 {
+		t.Fatalf("remaining admins = %d err=%v", count, err)
+	}
+}

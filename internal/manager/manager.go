@@ -135,6 +135,13 @@ func (m *Manager) DisableLLMKey(ctx context.Context, userID string) error {
 	return m.keys.DisableUser(ctx, userID)
 }
 
+// DeleteLLMKey permanently revokes the user's gateway credential. Providers
+// that share one key for everybody (Shared) treat this as a no-op, so callers
+// can run the same deletion flow in every mode.
+func (m *Manager) DeleteLLMKey(ctx context.Context, userID string) error {
+	return m.keys.DeleteUser(ctx, userID)
+}
+
 // EnableLLMKey switches the user's gateway credential back on.
 func (m *Manager) EnableLLMKey(ctx context.Context, userID string) error {
 	return m.keys.EnableUser(ctx, userID)

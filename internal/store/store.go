@@ -18,6 +18,9 @@ var (
 	ErrConflict       = errors.New("conflict")
 	ErrInvalidToken   = errors.New("invalid or expired token")
 	ErrSessionExpired = errors.New("session expired")
+	// ErrLastAdmin is returned when deleting the account would leave the
+	// deployment without any administrator.
+	ErrLastAdmin = errors.New("last admin")
 )
 
 // auditRetentionSeconds bounds audit-log growth by expiring old rows.
@@ -512,6 +515,15 @@ func (db *DB) CountUsers(ctx context.Context) (int, error) {
 	return count, err
 }
 
+// CountAdminsExcluding reports how many administrator accounts other than
+// userID remain. Account deletion uses it before touching external resources,
+// so the last administrator is never torn down.
+func (db *DB) CountAdminsExcluding(ctx context.Context, userID string) (int, error) {
+	var count int
+	err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role='admin' AND id<>?`, userID).Scan(&count)
+	return count, err
+}
+
 func (db *DB) SetUserStatus(ctx context.Context, userID, status string) error {
 	res, err := db.conn.ExecContext(ctx, `UPDATE users SET status=? WHERE id=?`, status, userID)
 	if err != nil {
@@ -646,6 +658,60 @@ func (db *DB) DisableUser(ctx context.Context, userID string) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteUser removes a user and every row owned by it. External resources
+// (containers, volumes, gateway credentials) must be removed by the caller
+// first: this only commits once those steps have succeeded, so a failure
+// leaves the account intact and retryable. The last administrator is refused
+// even if a caller reaches this method without checking first.
+func (db *DB) DeleteUser(ctx context.Context, userID string) error {
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var role string
+	if err := tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id=?`, userID).Scan(&role); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if role == "admin" {
+		var others int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role='admin' AND id<>?`, userID).Scan(&others); err != nil {
+			return err
+		}
+		if others == 0 {
+			return ErrLastAdmin
+		}
+	}
+
+	// Child rows go first. webauthn_ceremonies has no foreign key, so it is
+	// deleted explicitly; the rest are removed explicitly too, which keeps the
+	// order deterministic and independent of foreign-key cascade behaviour.
+	for _, query := range []string{
+		`DELETE FROM webauthn_ceremonies WHERE user_id=?`,
+		`DELETE FROM webauthn_credentials WHERE user_id=?`,
+		`DELETE FROM sessions WHERE user_id=?`,
+		`DELETE FROM setup_tokens WHERE user_id=?`,
+		`DELETE FROM user_llm_keys WHERE user_id=?`,
+		`DELETE FROM instances WHERE user_id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, query, userID); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id=?`, userID)
+	if err != nil {
+		return err
+	}
+	if err := requireAffected(res); err != nil {
 		return err
 	}
 	return tx.Commit()
