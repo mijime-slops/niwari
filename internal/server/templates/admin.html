@@ -28,6 +28,7 @@
 <nav class="tabs" role="tablist" aria-label="{{.T "admin.tabs.label"}}">
   <a class="tab" id="tab-overview" href="#overview" role="tab" aria-selected="true" aria-controls="overview" data-tab="overview" aria-label="{{.T "admin.tab.overview"}}" title="{{.T "admin.tab.overview"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-overview"/></svg><span class="tab-label">{{.T "admin.tab.overview"}}</span></a>
   <a class="tab" id="tab-users" href="#users" role="tab" aria-selected="false" aria-controls="users" data-tab="users" tabindex="-1" aria-label="{{.T "admin.tab.users"}}" title="{{.T "admin.tab.users"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg><span class="tab-label">{{.T "admin.tab.users"}}</span><span class="tab-count">{{len .Users}}</span></a>
+  <a class="tab" id="tab-usage" href="#usage" role="tab" aria-selected="false" aria-controls="usage" data-tab="usage" tabindex="-1" aria-label="{{.T "admin.tab.usage"}}" title="{{.T "admin.tab.usage"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-usage"/></svg><span class="tab-label">{{.T "admin.tab.usage"}}</span><span class="tab-count">{{len .Usage}}</span></a>
   <a class="tab" id="tab-instances" href="#instances" role="tab" aria-selected="false" aria-controls="instances" data-tab="instances" tabindex="-1" aria-label="{{.T "admin.tab.instances"}}" title="{{.T "admin.tab.instances"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-instances"/></svg><span class="tab-label">{{.T "admin.tab.instances"}}</span><span class="tab-count">{{len .Instances}}</span></a>
   <a class="tab" id="tab-audit" href="#audit" role="tab" aria-selected="false" aria-controls="audit" data-tab="audit" tabindex="-1" aria-label="{{.T "admin.tab.audit"}}" title="{{.T "admin.tab.audit"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-audit"/></svg><span class="tab-label">{{.T "admin.tab.audit"}}</span></a>
 </nav>
@@ -101,6 +102,37 @@
           {{if eq .Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.enable"}}" aria-label="{{$.T "admin.action.enable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{$.T "admin.action.enable"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "admin.action.disable"}}" aria-label="{{$.T "admin.action.disable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{$.T "admin.action.disable"}}</span></button></form>{{end}}
         </td>
       </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.users.empty"}}</div></td></tr>{{end}}</tbody>
+    </table></div>
+  </div>
+</section>
+
+<section class="tab-panel" id="usage" role="tabpanel" aria-labelledby="tab-usage" hidden>
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2>{{.T "admin.usage.heading"}}</h2>
+        <p class="section-sub">{{.T "admin.usage.sub"}}</p>
+      </div>
+      <span class="count-chip">{{.TF "admin.users.count" (len .Usage)}}</span>
+    </div>
+    <p class="usage-note">{{.T "admin.usage.note"}}</p>
+    <div class="table-wrap"><table class="data-table usage-table">
+      <thead><tr><th>{{.T "admin.usage.col.account"}}</th><th>{{.T "admin.usage.col.instances"}}</th><th>{{.T "admin.usage.col.last_activity"}}</th><th>{{.T "admin.usage.col.last_login"}}</th><th>{{.T "admin.usage.col.llm"}}</th></tr></thead>
+      <tbody>{{range .Usage}}<tr>
+        <td><span class="identity"><span class="avatar" aria-hidden="true">{{initial .User.Username}}</span><span class="identity-name">{{.User.Username}}</span></span><span class="badge {{.User.Status}}">{{$.T (printf "status.%s" .User.Status)}}</span></td>
+        <td><div class="usage-instances">{{range .Instances}}<span class="usage-instance"><span class="mono-sm">{{.Service}}</span> <span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></span>{{else}}<span class="muted">—</span>{{end}}</div></td>
+        <td>{{if .LastActivityAt}}<span class="ts">{{time .LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+        <td>{{if .User.LastLoginAt}}<span class="ts">{{time .User.LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+        <td><div class="usage-llm">
+          {{if .Budget}}<span class="usage-line">{{$.T "admin.usage.used"}} <strong>${{printf "%.2f" .Budget.UsedUSD}}</strong> / {{$.T "admin.usage.limit"}} ${{printf "%.2f" .Budget.LimitUSD}}</span>
+          <span class="usage-line muted">{{$.T "admin.usage.remaining"}} <strong>${{printf "%.2f" .Budget.RemainingUSD}}</strong>{{if .Budget.ResetAt}} · {{$.TF "admin.usage.resets" .Budget.ResetAt}}{{end}}</span>
+          {{else if eq .BudgetState "not_provisioned"}}<span class="muted">{{$.T "admin.usage.not_provisioned"}}</span>
+          {{else if eq .BudgetState "key_inactive"}}<span class="muted">{{$.T "admin.usage.key_inactive"}}</span>
+          {{else if eq .BudgetState "not_enforced"}}<span class="muted">{{$.T "admin.usage.not_enforced"}}</span>
+          {{else}}<span class="muted">{{$.T "admin.usage.unavailable"}}</span>{{end}}
+          {{if .Key}}<span class="usage-line usage-key">{{$.T "admin.usage.key"}}: <span class="badge {{.Key.State}}">{{$.T (printf "status.%s" .Key.State)}}</span>{{if gt .Key.BudgetUSD 0.0}} · {{$.TF "admin.usage.configured_limit" .Key.BudgetUSD .Key.BudgetReset}}{{end}}</span>{{end}}
+        </div></td>
+      </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.usage.empty"}}</div></td></tr>{{end}}</tbody>
     </table></div>
   </div>
 </section>

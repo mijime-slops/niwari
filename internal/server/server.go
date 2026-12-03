@@ -116,6 +116,7 @@ type viewData struct {
 	Token          string
 	Users          []store.User
 	Instances      []store.InstanceView
+	Usage          []accountUsage
 	Audit          []auditEntry
 	SetupURL       string
 	Services       []serviceLink
@@ -849,24 +850,10 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 // budgets (shared mode) yields nil and the home page shows no card.
 func (s *Server) budgetViewFor(ctx context.Context, userID string) *budgetView {
 	budget, ok := s.manager.UserBudget(ctx, userID)
-	if !ok || !budget.Enforced || len(budget.Limits) == 0 {
+	if !ok {
 		return nil
 	}
-	for _, limit := range budget.Limits {
-		if limit.Scope != "user" {
-			continue
-		}
-		view := &budgetView{
-			UsedUSD:      limit.UsedUSD,
-			LimitUSD:     limit.LimitUSD,
-			RemainingUSD: limit.RemainingUSD,
-		}
-		if !limit.ResetsAt.IsZero() {
-			view.ResetAt = limit.ResetsAt.Local().Format("2006-01-02 15:04")
-		}
-		return view
-	}
-	return nil
+	return budgetViewFrom(budget)
 }
 
 func (s *Server) handleGatewayIndex(w http.ResponseWriter, r *http.Request) {
