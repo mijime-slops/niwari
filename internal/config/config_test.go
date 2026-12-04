@@ -86,6 +86,14 @@ func TestTimeoutValidation(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("setup TTL above 24 hours accepted")
 	}
+	cfg = Default()
+	if cfg.ShellTimeout != 60*time.Second {
+		t.Fatalf("shell timeout default = %v, want 60s", cfg.ShellTimeout)
+	}
+	cfg.ShellTimeout = 0
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("non-positive shell timeout accepted")
+	}
 }
 
 func TestPerUserKeyConfigDefaultsAndValidation(t *testing.T) {
@@ -308,6 +316,25 @@ func TestWebAuthnDisabledWithoutRPID(t *testing.T) {
 	}
 	if err := validateWebAuthn(cfg); err != nil {
 		t.Fatalf("disabled WebAuthn rejected: %v", err)
+	}
+}
+
+func TestOpenCodeDisableTerminalConfig(t *testing.T) {
+	t.Setenv("NIWARI_OPENCODE_DISABLE_TERMINAL", "")
+	if cfg := Default(); cfg.OpenCodeDisableTerminal {
+		t.Fatal("terminal disable enabled by default")
+	}
+	for _, value := range []string{"1", "true", "yes", "on"} {
+		t.Setenv("NIWARI_OPENCODE_DISABLE_TERMINAL", value)
+		if cfg := Default(); !cfg.OpenCodeDisableTerminal {
+			t.Fatalf("value %q did not enable terminal disable", value)
+		}
+	}
+	for _, value := range []string{"0", "false", "no", "off"} {
+		t.Setenv("NIWARI_OPENCODE_DISABLE_TERMINAL", value)
+		if cfg := Default(); cfg.OpenCodeDisableTerminal {
+			t.Fatalf("value %q did not disable terminal disable", value)
+		}
 	}
 }
 

@@ -1,12 +1,95 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 )
+
+func TestPodmanExecCapturesStreamsAndExitCode(t *testing.T) {
+	p := newFakePodman(t)
+	result, err := p.Exec(context.Background(), "container", "echo", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.Stdout) != "hello\n" || result.Stderr != nil || result.ExitCode != 0 {
+		t.Fatalf("echo result = %+v", result)
+	}
+
+	result, err = p.Exec(context.Background(), "container", "fail", 0)
+	if err != nil {
+		t.Fatalf("non-zero exit returned an error: %v", err)
+	}
+	if string(result.Stdout) != "out" || string(result.Stderr) != "err" || result.ExitCode != 3 {
+		t.Fatalf("fail result = %+v", result)
+	}
+}
+
+func TestPodmanExecCapsOutput(t *testing.T) {
+	p := newFakePodman(t)
+	result, err := p.Exec(context.Background(), "container", "big", 17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Stdout) != 17 || !result.StdoutTruncated || result.StderrTruncated {
+		t.Fatalf("capped result = %+v (stdout len %d)", result, len(result.Stdout))
+	}
+	if string(result.Stdout) != "01234567890123456" {
+		t.Fatalf("stdout = %q", result.Stdout)
+	}
+}
+
+func TestPodmanExecHonorsContextDeadline(t *testing.T) {
+	p := newFakePodman(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	result, err := p.Exec(ctx, "container", "sleeper", 0)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("exec error = %v, want deadline exceeded", err)
+	}
+	if result.ExitCode != -1 {
+		t.Fatalf("exit code = %d, want -1", result.ExitCode)
+	}
+}
+
+func TestPodmanExecRejectsEmptyCommand(t *testing.T) {
+	p := newFakePodman(t)
+	if _, err := p.Exec(context.Background(), "container", "   ", 0); err == nil {
+		t.Fatal("empty command accepted")
+	}
+}
+
+// newFakePodman builds a Podman instance whose binary is a shell script that
+// mimics `podman exec`: it validates the argv shape and then runs one of the
+// canned commands used by the tests above.
+func newFakePodman(t *testing.T) *Podman {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "podman")
+	content := `#!/bin/sh
+if [ "$1" != "exec" ] || [ "$2" != "container" ] || [ "$3" != "sh" ] || [ "$4" != "-c" ]; then
+  echo "unexpected args: $*" >&2
+  exit 99
+fi
+case "$5" in
+  echo) printf 'hello\n'; exit 0 ;;
+  fail) printf 'out'; printf 'err' >&2; exit 3 ;;
+  big) i=0; while [ "$i" -lt 100 ]; do printf '0123456789'; i=$((i+1)); done ;;
+  sleeper) exec sleep 5 ;;
+  *) printf 'unknown: %s\n' "$5" >&2; exit 98 ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(content), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return NewPodman(script, "")
+}
 
 func TestNormalizeStatus(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
@@ -179,6 +262,125 @@ func TestBuildEnvDataWorktreeDir(t *testing.T) {
 	}
 	if strings.Contains(data, "OPENCODE_CONFIG_CONTENT=") {
 		t.Fatal("empty configuration still generated a config")
+	}
+}
+
+func TestBuildEnvDataDisableTerminal(t *testing.T) {
+	parseEnv := func(t *testing.T, data string) map[string]string {
+		t.Helper()
+		values := make(map[string]string)
+		for _, line := range strings.Split(strings.TrimSpace(data), "\n") {
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
+				t.Fatalf("invalid env line %q", line)
+			}
+			values[key] = value
+		}
+		return values
+	}
+	type renderedConfig struct {
+		Model     string                     `json:"model"`
+		Providers map[string]json.RawMessage `json:"providers"`
+		Worktree  struct {
+			Directory string `json:"directory"`
+		} `json:"worktree"`
+		Permission struct {
+			Bash string `json:"bash"`
+		} `json:"permission"`
+		Permissions []struct {
+			Action   string `json:"action"`
+			Resource string `json:"resource"`
+			Effect   string `json:"effect"`
+		} `json:"permissions"`
+	}
+
+	spec := Spec{
+		ServiceName: "opencode", BackendPassword: "pw", Port: 4096,
+		ServiceAuth:             ServiceAuthBasic,
+		LLMBaseURL:              "http://100.64.0.1:8000/api/v1",
+		LLMAPIKey:               "tk-test",
+		LLMModel:                "longcat-2.5",
+		LLMProviderName:         "LLM",
+		OpenCodeWorktreeDir:     "/data/worktrees",
+		OpenCodeDisableTerminal: true,
+	}
+	data, err := buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := parseEnv(t, data)
+	var cfg renderedConfig
+	if err := json.Unmarshal([]byte(values["OPENCODE_CONFIG_CONTENT"]), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Permission.Bash != "deny" {
+		t.Fatalf("permission.bash = %q", cfg.Permission.Bash)
+	}
+	if len(cfg.Permissions) != 1 {
+		t.Fatalf("permissions = %+v", cfg.Permissions)
+	}
+	if rule := cfg.Permissions[0]; rule.Action != "shell" || rule.Resource != "*" || rule.Effect != "deny" {
+		t.Fatalf("permissions rule = %+v", rule)
+	}
+	// Existing LLM and worktree settings must still be rendered alongside it.
+	if cfg.Model != "openai/longcat-2.5" || cfg.Worktree.Directory != "/data/worktrees" {
+		t.Fatalf("existing config lost: %+v", cfg)
+	}
+	if _, ok := cfg.Providers["openai"]; !ok {
+		t.Fatal("existing provider config lost")
+	}
+	if values["NIWARI_LLM_API_KEY"] != "tk-test" {
+		t.Fatal("existing LLM API key lost")
+	}
+
+	// The disable flag alone must emit config content, and must not hand out
+	// an API key when no LLM gateway is configured.
+	spec.LLMBaseURL = ""
+	spec.LLMAPIKey = ""
+	spec.OpenCodeWorktreeDir = ""
+	data, err = buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values = parseEnv(t, data)
+	if _, ok := values["OPENCODE_CONFIG_CONTENT"]; !ok {
+		t.Fatal("disable-only config was not generated")
+	}
+	if _, ok := values["NIWARI_LLM_API_KEY"]; ok {
+		t.Fatal("disable-only config handed out an API key")
+	}
+
+	// Flag off with nothing else configured stays exactly as before: no
+	// OPENCODE_CONFIG_CONTENT at all.
+	spec.OpenCodeDisableTerminal = false
+	data, err = buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(data, "OPENCODE_CONFIG_CONTENT=") {
+		t.Fatal("disabled setting still generated a config")
+	}
+}
+
+func TestSpecHashIncludesDisableTerminal(t *testing.T) {
+	spec := Spec{
+		InstanceID: "ins_test", UserID: "usr_test", ServiceID: "svc_test", ServiceName: "opencode",
+		ContainerName: "niwari-opencode-test", VolumeName: "niwari-opencode-test-data", NetworkName: "niwari-opencode-test-net",
+		Image: "example/image:1", Port: 4096, BackendPassword: "secret",
+	}
+	off := specHash(spec)
+	spec.OpenCodeDisableTerminal = true
+	if specHash(spec) == off {
+		t.Fatal("spec hash does not account for the terminal disable setting")
+	}
+	// Off is omitted from the hashed JSON so deployments that leave the
+	// opt-in off keep their existing container hashes.
+	data, err := json.Marshal(Spec{InstanceID: "ins_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "OpenCodeDisableTerminal") {
+		t.Fatalf("zero value is not omitted from the spec hash: %s", data)
 	}
 }
 

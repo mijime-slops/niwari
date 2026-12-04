@@ -35,20 +35,22 @@ type Config struct {
 	// LLMAPIKey for every container), "per-user" (one key per Niwari user,
 	// minted through the Otari management API) or "auto" (per-user when
 	// OtariMasterKey is set, shared otherwise).
-	LLMKeyMode          string
-	LLMKeyFallback      string   // "fail" (default) or "shared"
-	LLMUserBudgetUSD    float64  // spend ceiling per user, 0 disables the cap
-	LLMUserBudgetReset  string   // calendar_day, calendar_week or calendar_month
-	OtariAdminURL       string   // management API base; defaults to LLMBaseURL
-	OtariMasterKey      string   // Otari master key; never handed to containers
-	OtariTenant         string   // prefixes remote user/budget ids
-	OtariProxyAddr      string   // optional admin-only dashboard proxy listener
-	OtariSigninEmail    string   // operator account for the dashboard proxy's auto sign-in
-	OtariSigninPass     string   // operator password for the dashboard proxy's auto sign-in
-	OtariAllowedModels  []string // optional per-key model allow-list pushed to Otari verbatim
-	OpenCodeWorktreeDir string   // worktree.directory injected into the OpenCode config
+	LLMKeyMode              string
+	LLMKeyFallback          string   // "fail" (default) or "shared"
+	LLMUserBudgetUSD        float64  // spend ceiling per user, 0 disables the cap
+	LLMUserBudgetReset      string   // calendar_day, calendar_week or calendar_month
+	OtariAdminURL           string   // management API base; defaults to LLMBaseURL
+	OtariMasterKey          string   // Otari master key; never handed to containers
+	OtariTenant             string   // prefixes remote user/budget ids
+	OtariProxyAddr          string   // optional admin-only dashboard proxy listener
+	OtariSigninEmail        string   // operator account for the dashboard proxy's auto sign-in
+	OtariSigninPass         string   // operator password for the dashboard proxy's auto sign-in
+	OtariAllowedModels      []string // optional per-key model allow-list pushed to Otari verbatim
+	OpenCodeWorktreeDir     string   // worktree.directory injected into the OpenCode config
+	OpenCodeDisableTerminal bool     // deny the agent shell tool; HTTP shell/PTY routes stay reachable
 
 	IdleTimeout  time.Duration
+	ShellTimeout time.Duration // per-command limit for the shell API
 	SessionTTL   time.Duration
 	SetupTTL     time.Duration
 	CookieSecure bool
@@ -76,40 +78,42 @@ type Config struct {
 func Default() Config {
 	dataDir := DataDir()
 	cfg := Config{
-		ListenAddr:          env("NIWARI_LISTEN_ADDR", "127.0.0.1:8080"),
-		DBPath:              env("NIWARI_DB", filepath.Join(dataDir, "gateway.db")),
-		MasterKeyPath:       env("NIWARI_MASTER_KEY", filepath.Join(dataDir, "master.key")),
-		PodmanBin:           env("NIWARI_PODMAN", "podman"),
-		BaseURL:             env("NIWARI_BASE_URL", "http://127.0.0.1:8080"),
-		OpenCodeImage:       env("NIWARI_OPENCODE_IMAGE", "ghcr.io/anomalyco/opencode:2.4.2"),
-		DSHImage:            env("NIWARI_DSH_IMAGE", "localhost/dsh-web:local"),
-		SharedDir:           env("NIWARI_SHARED_DIR", ""),
-		LLMBaseURL:          env("NIWARI_LLM_BASE_URL", ""),
-		LLMAPIKey:           env("NIWARI_LLM_API_KEY", ""),
-		LLMModel:            env("NIWARI_LLM_MODEL", "deepseek-v4.1-flash"),
-		LLMModels:           splitEnv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash,glm-5.3-flash,glm-5.3"),
-		LLMBackend:          env("NIWARI_LLM_BACKEND", ""),
-		LLMKeyMode:          env("NIWARI_LLM_KEY_MODE", "auto"),
-		LLMKeyFallback:      env("NIWARI_LLM_KEY_FALLBACK", "fail"),
-		LLMUserBudgetUSD:    floatEnv("NIWARI_LLM_USER_BUDGET_USD", 5),
-		LLMUserBudgetReset:  env("NIWARI_LLM_USER_BUDGET_RESET", "calendar_month"),
-		OtariAdminURL:       env("NIWARI_OTARI_ADMIN_URL", ""),
-		OtariMasterKey:      env("NIWARI_OTARI_MASTER_KEY", ""),
-		OtariTenant:         env("NIWARI_OTARI_TENANT", "niwari"),
-		OtariProxyAddr:      env("NIWARI_OTARI_PROXY_ADDR", ""),
-		OtariSigninEmail:    env("NIWARI_OTARI_SIGNIN_EMAIL", ""),
-		OtariSigninPass:     env("NIWARI_OTARI_SIGNIN_PASSWORD", ""),
-		OtariAllowedModels:  splitEnv("NIWARI_OTARI_ALLOWED_MODELS", ""),
-		OpenCodeWorktreeDir: env("NIWARI_OPENCODE_WORKTREE_DIR", ""),
-		IdleTimeout:         durationEnv("NIWARI_IDLE_TIMEOUT", 2*time.Hour),
-		SessionTTL:          durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
-		SetupTTL:            durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
-		CookieSecure:        boolEnv("NIWARI_COOKIE_SECURE", true),
-		ControlPanel:        boolEnv("NIWARI_CONTROL_PANEL", true),
-		TrustedProxies:      splitEnv("NIWARI_TRUSTED_PROXIES", ""),
-		Memory:              env("NIWARI_MEMORY", "4g"),
-		CPUs:                env("NIWARI_CPUS", "2"),
-		PIDs:                intEnv("NIWARI_PIDS", 512),
+		ListenAddr:              env("NIWARI_LISTEN_ADDR", "127.0.0.1:8080"),
+		DBPath:                  env("NIWARI_DB", filepath.Join(dataDir, "gateway.db")),
+		MasterKeyPath:           env("NIWARI_MASTER_KEY", filepath.Join(dataDir, "master.key")),
+		PodmanBin:               env("NIWARI_PODMAN", "podman"),
+		BaseURL:                 env("NIWARI_BASE_URL", "http://127.0.0.1:8080"),
+		OpenCodeImage:           env("NIWARI_OPENCODE_IMAGE", "ghcr.io/anomalyco/opencode:2.4.2"),
+		DSHImage:                env("NIWARI_DSH_IMAGE", "localhost/dsh-web:local"),
+		SharedDir:               env("NIWARI_SHARED_DIR", ""),
+		LLMBaseURL:              env("NIWARI_LLM_BASE_URL", ""),
+		LLMAPIKey:               env("NIWARI_LLM_API_KEY", ""),
+		LLMModel:                env("NIWARI_LLM_MODEL", "deepseek-v4.1-flash"),
+		LLMModels:               splitEnv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash,glm-5.3-flash,glm-5.3"),
+		LLMBackend:              env("NIWARI_LLM_BACKEND", ""),
+		LLMKeyMode:              env("NIWARI_LLM_KEY_MODE", "auto"),
+		LLMKeyFallback:          env("NIWARI_LLM_KEY_FALLBACK", "fail"),
+		LLMUserBudgetUSD:        floatEnv("NIWARI_LLM_USER_BUDGET_USD", 5),
+		LLMUserBudgetReset:      env("NIWARI_LLM_USER_BUDGET_RESET", "calendar_month"),
+		OtariAdminURL:           env("NIWARI_OTARI_ADMIN_URL", ""),
+		OtariMasterKey:          env("NIWARI_OTARI_MASTER_KEY", ""),
+		OtariTenant:             env("NIWARI_OTARI_TENANT", "niwari"),
+		OtariProxyAddr:          env("NIWARI_OTARI_PROXY_ADDR", ""),
+		OtariSigninEmail:        env("NIWARI_OTARI_SIGNIN_EMAIL", ""),
+		OtariSigninPass:         env("NIWARI_OTARI_SIGNIN_PASSWORD", ""),
+		OtariAllowedModels:      splitEnv("NIWARI_OTARI_ALLOWED_MODELS", ""),
+		OpenCodeWorktreeDir:     env("NIWARI_OPENCODE_WORKTREE_DIR", ""),
+		OpenCodeDisableTerminal: boolEnv("NIWARI_OPENCODE_DISABLE_TERMINAL", false),
+		IdleTimeout:             durationEnv("NIWARI_IDLE_TIMEOUT", 2*time.Hour),
+		ShellTimeout:            durationEnv("NIWARI_SHELL_TIMEOUT", 60*time.Second),
+		SessionTTL:              durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
+		SetupTTL:                durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
+		CookieSecure:            boolEnv("NIWARI_COOKIE_SECURE", true),
+		ControlPanel:            boolEnv("NIWARI_CONTROL_PANEL", true),
+		TrustedProxies:          splitEnv("NIWARI_TRUSTED_PROXIES", ""),
+		Memory:                  env("NIWARI_MEMORY", "4g"),
+		CPUs:                    env("NIWARI_CPUS", "2"),
+		PIDs:                    intEnv("NIWARI_PIDS", 512),
 	}
 	cfg.WebAuthnRPID = env("NIWARI_WEBAUTHN_RPID", "")
 	cfg.WebAuthnOrigins = splitEnv("NIWARI_WEBAUTHN_ORIGINS", "")
@@ -360,6 +364,9 @@ func (c Config) Validate() error {
 	}
 	if c.IdleTimeout < time.Minute {
 		return fmt.Errorf("idle timeout must be at least one minute")
+	}
+	if c.ShellTimeout <= 0 {
+		return fmt.Errorf("shell timeout must be positive")
 	}
 	if c.SessionTTL < time.Hour {
 		return fmt.Errorf("session TTL must be at least one hour")

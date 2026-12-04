@@ -59,12 +59,16 @@ type Spec struct {
 	// directory for worktree sessions, an absolute path or one relative to
 	// the project's primary checkout. Empty leaves OpenCode's default.
 	OpenCodeWorktreeDir string
-	BaseURL             string
-	ConfigDir           string
-	SharedDir           string
-	Memory              string
-	CPUs                string
-	PIDs                int
+	// OpenCodeDisableTerminal denies OpenCode's agent shell tool. omitempty
+	// keeps the spec hash (and therefore existing containers) unchanged when
+	// the opt-in setting is off.
+	OpenCodeDisableTerminal bool `json:"OpenCodeDisableTerminal,omitempty"`
+	BaseURL                 string
+	ConfigDir               string
+	SharedDir               string
+	Memory                  string
+	CPUs                    string
+	PIDs                    int
 }
 
 // Auth kinds mirroring the config layer.
@@ -90,6 +94,19 @@ func (s Spec) Auth() string {
 	return ServiceAuthBasic
 }
 
+// ExecResult is the outcome of a non-interactive command run inside a
+// container. Stdout and Stderr are capped independently; the Truncated flags
+// report when the runtime dropped bytes beyond the caller's limit. ExitCode is
+// the command's exit status, or -1 when it was killed (for example by the
+// request deadline).
+type ExecResult struct {
+	Stdout          []byte
+	Stderr          []byte
+	ExitCode        int
+	StdoutTruncated bool
+	StderrTruncated bool
+}
+
 // Runtime returns a loopback host:port endpoint for a running container.
 // Rootless Podman publishes only to 127.0.0.1 so the gateway can reach it.
 type Runtime interface {
@@ -100,6 +117,10 @@ type Runtime interface {
 	Delete(context.Context, Spec) error
 	LaunchToken(context.Context, Spec) (string, error)
 	Matches(context.Context, Spec) (bool, error)
+	// Exec runs command as `sh -c <command>` inside an existing container,
+	// capturing stdout and stderr separately. Each stream is capped at
+	// maxOutput bytes (<= 0 means no cap).
+	Exec(ctx context.Context, containerName, command string, maxOutput int) (ExecResult, error)
 }
 
 func NormalizeStatus(status string) Status {
