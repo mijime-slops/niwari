@@ -267,6 +267,7 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | 既定モデルID |
 | `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | UIで選択可能なモデルID |
 | `NIWARI_IDLE_TIMEOUT` | `2h` | 自動停止までの時間 |
+| `NIWARI_SHELL_TIMEOUT` | `60s` | シェル実行APIの1コマンドあたりの制限時間 |
 | `NIWARI_SESSION_TTL` | `168h` | ログインセッション有効時間 |
 | `NIWARI_SETUP_TTL` | `15m` | 初期設定URL有効時間 |
 | `NIWARI_MEMORY` | `4g` | コンテナ別メモリ上限 |

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -27,6 +28,8 @@ type fakeRuntime struct {
 	stopN     int
 	deleteN   int
 	lastSpec  runtime.Spec
+	execFn    func(context.Context, string, string, int) (runtime.ExecResult, error)
+	execCalls []fakeExecCall
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -83,6 +86,23 @@ func (f *fakeRuntime) LaunchToken(context.Context, runtime.Spec) (string, error)
 
 func (f *fakeRuntime) Matches(context.Context, runtime.Spec) (bool, error) {
 	return true, nil
+}
+
+type fakeExecCall struct {
+	container string
+	command   string
+	maxOutput int
+}
+
+func (f *fakeRuntime) Exec(ctx context.Context, container, command string, maxOutput int) (runtime.ExecResult, error) {
+	f.mu.Lock()
+	f.execCalls = append(f.execCalls, fakeExecCall{container: container, command: command, maxOutput: maxOutput})
+	fn := f.execFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, container, command, maxOutput)
+	}
+	return runtime.ExecResult{Stdout: []byte("ok\n")}, nil
 }
 
 type testCleanup interface {
@@ -202,6 +222,128 @@ func TestAcquireSeparateServiceInstances(t *testing.T) {
 	defer rt.mu.Unlock()
 	if rt.ensureN != 2 {
 		t.Fatalf("Ensure called %d times, want 2", rt.ensureN)
+	}
+}
+
+func TestExecRunsCommandOnOwnedInstance(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+
+	rt.mu.Lock()
+	rt.execFn = func(context.Context, string, string, int) (runtime.ExecResult, error) {
+		return runtime.ExecResult{Stdout: []byte("hello\n"), Stderr: []byte("warn\n"), ExitCode: 7}, nil
+	}
+	rt.mu.Unlock()
+
+	outcome, err := m.Exec(ctx, ExecRequest{UserID: userID, InstanceID: lease.Instance.ID, Command: "echo hello", MaxOutput: 1234})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !outcome.Executed || outcome.TimedOut {
+		t.Fatalf("executed = %v, timed out = %v", outcome.Executed, outcome.TimedOut)
+	}
+	if outcome.Instance.ID != lease.Instance.ID || outcome.Command != "echo hello" {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	if string(outcome.Result.Stdout) != "hello\n" || string(outcome.Result.Stderr) != "warn\n" || outcome.Result.ExitCode != 7 {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+	if outcome.Duration <= 0 {
+		t.Fatalf("duration = %v, want a measured value", outcome.Duration)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.execCalls) != 1 {
+		t.Fatalf("exec calls = %d, want 1", len(rt.execCalls))
+	}
+	call := rt.execCalls[0]
+	if call.container != lease.Instance.ContainerName || call.command != "echo hello" || call.maxOutput != 1234 {
+		t.Fatalf("exec call = %+v", call)
+	}
+}
+
+func TestExecRejectsAnotherUsersInstance(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	alice := createTestUser(t, db)
+	bobID, _ := ids.New("usr")
+	if _, err := db.CreateUser(context.Background(), store.User{ID: bobID, Username: "bob", Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, alice, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	if _, err := m.Exec(ctx, ExecRequest{UserID: bobID, InstanceID: lease.Instance.ID, Command: "id"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("exec as another user = %v, want not found", err)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.execCalls) != 0 {
+		t.Fatalf("runtime was called for another user's instance")
+	}
+}
+
+func TestExecTimesOut(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+
+	rt.mu.Lock()
+	rt.execFn = func(ctx context.Context, _ string, _ string, _ int) (runtime.ExecResult, error) {
+		<-ctx.Done()
+		return runtime.ExecResult{Stdout: []byte("partial"), ExitCode: -1}, ctx.Err()
+	}
+	rt.mu.Unlock()
+
+	outcome, err := m.Exec(ctx, ExecRequest{UserID: userID, InstanceID: lease.Instance.ID, Command: "sleep 60", Timeout: 20 * time.Millisecond})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("exec error = %v, want deadline exceeded", err)
+	}
+	if !outcome.Executed || !outcome.TimedOut {
+		t.Fatalf("executed = %v, timed out = %v", outcome.Executed, outcome.TimedOut)
+	}
+	if outcome.Result.ExitCode != -1 || string(outcome.Result.Stdout) != "partial" {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+}
+
+func TestExecRequiresSelectorForAmbiguousInstances(t *testing.T) {
+	m, db, _, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	enc, err := m.cipher.Encrypt("password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		serviceID, _ := ids.New("svc")
+		if err := db.SeedService(ctx, store.Service{ID: serviceID, Name: name, Image: "example/" + name + ":1", Port: 4096, IdleTimeoutSecond: 60, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		instanceID, _ := ids.New("ins")
+		if _, err := db.CreateInstance(ctx, store.Instance{
+			ID: instanceID, UserID: userID, ServiceID: serviceID,
+			ContainerName: "niwari-" + name, VolumeName: "niwari-" + name + "-data",
+			NetworkName: "niwari-" + name + "-net", BackendPasswordEnc: enc, State: "running",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.Exec(ctx, ExecRequest{UserID: userID, Command: "id"}); !errors.Is(err, ErrInstanceSelectorRequired) {
+		t.Fatalf("exec without selector = %v, want selector required", err)
 	}
 }
 

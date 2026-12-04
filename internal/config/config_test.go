@@ -86,6 +86,14 @@ func TestTimeoutValidation(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("setup TTL above 24 hours accepted")
 	}
+	cfg = Default()
+	if cfg.ShellTimeout != 60*time.Second {
+		t.Fatalf("shell timeout default = %v, want 60s", cfg.ShellTimeout)
+	}
+	cfg.ShellTimeout = 0
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("non-positive shell timeout accepted")
+	}
 }
 
 func TestPerUserKeyConfigDefaultsAndValidation(t *testing.T) {

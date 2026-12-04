@@ -1,12 +1,95 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 )
+
+func TestPodmanExecCapturesStreamsAndExitCode(t *testing.T) {
+	p := newFakePodman(t)
+	result, err := p.Exec(context.Background(), "container", "echo", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.Stdout) != "hello\n" || result.Stderr != nil || result.ExitCode != 0 {
+		t.Fatalf("echo result = %+v", result)
+	}
+
+	result, err = p.Exec(context.Background(), "container", "fail", 0)
+	if err != nil {
+		t.Fatalf("non-zero exit returned an error: %v", err)
+	}
+	if string(result.Stdout) != "out" || string(result.Stderr) != "err" || result.ExitCode != 3 {
+		t.Fatalf("fail result = %+v", result)
+	}
+}
+
+func TestPodmanExecCapsOutput(t *testing.T) {
+	p := newFakePodman(t)
+	result, err := p.Exec(context.Background(), "container", "big", 17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Stdout) != 17 || !result.StdoutTruncated || result.StderrTruncated {
+		t.Fatalf("capped result = %+v (stdout len %d)", result, len(result.Stdout))
+	}
+	if string(result.Stdout) != "01234567890123456" {
+		t.Fatalf("stdout = %q", result.Stdout)
+	}
+}
+
+func TestPodmanExecHonorsContextDeadline(t *testing.T) {
+	p := newFakePodman(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	result, err := p.Exec(ctx, "container", "sleeper", 0)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("exec error = %v, want deadline exceeded", err)
+	}
+	if result.ExitCode != -1 {
+		t.Fatalf("exit code = %d, want -1", result.ExitCode)
+	}
+}
+
+func TestPodmanExecRejectsEmptyCommand(t *testing.T) {
+	p := newFakePodman(t)
+	if _, err := p.Exec(context.Background(), "container", "   ", 0); err == nil {
+		t.Fatal("empty command accepted")
+	}
+}
+
+// newFakePodman builds a Podman instance whose binary is a shell script that
+// mimics `podman exec`: it validates the argv shape and then runs one of the
+// canned commands used by the tests above.
+func newFakePodman(t *testing.T) *Podman {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "podman")
+	content := `#!/bin/sh
+if [ "$1" != "exec" ] || [ "$2" != "container" ] || [ "$3" != "sh" ] || [ "$4" != "-c" ]; then
+  echo "unexpected args: $*" >&2
+  exit 99
+fi
+case "$5" in
+  echo) printf 'hello\n'; exit 0 ;;
+  fail) printf 'out'; printf 'err' >&2; exit 3 ;;
+  big) i=0; while [ "$i" -lt 100 ]; do printf '0123456789'; i=$((i+1)); done ;;
+  sleeper) exec sleep 5 ;;
+  *) printf 'unknown: %s\n' "$5" >&2; exit 98 ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(content), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return NewPodman(script, "")
+}
 
 func TestNormalizeStatus(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
