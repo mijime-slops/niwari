@@ -418,7 +418,7 @@ func (s *Server) auditEntries(r *http.Request, logs []store.AuditLog, users []st
 // is an ID for user and instance actions and free text for the rest.
 func auditTargetKind(action string) string {
 	switch {
-	case strings.HasPrefix(action, "instance_"):
+	case strings.HasPrefix(action, "instance_"), action == "shell_exec":
 		return "instance"
 	case action == "csrf_reject":
 		return "path"

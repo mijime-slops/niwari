@@ -49,6 +49,7 @@ type Config struct {
 	OpenCodeWorktreeDir string   // worktree.directory injected into the OpenCode config
 
 	IdleTimeout  time.Duration
+	ShellTimeout time.Duration // per-command limit for the shell API
 	SessionTTL   time.Duration
 	SetupTTL     time.Duration
 	CookieSecure bool
@@ -102,6 +103,7 @@ func Default() Config {
 		OtariAllowedModels:  splitEnv("NIWARI_OTARI_ALLOWED_MODELS", ""),
 		OpenCodeWorktreeDir: env("NIWARI_OPENCODE_WORKTREE_DIR", ""),
 		IdleTimeout:         durationEnv("NIWARI_IDLE_TIMEOUT", 2*time.Hour),
+		ShellTimeout:        durationEnv("NIWARI_SHELL_TIMEOUT", 60*time.Second),
 		SessionTTL:          durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
 		SetupTTL:            durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
 		CookieSecure:        boolEnv("NIWARI_COOKIE_SECURE", true),
@@ -360,6 +362,9 @@ func (c Config) Validate() error {
 	}
 	if c.IdleTimeout < time.Minute {
 		return fmt.Errorf("idle timeout must be at least one minute")
+	}
+	if c.ShellTimeout <= 0 {
+		return fmt.Errorf("shell timeout must be positive")
 	}
 	if c.SessionTTL < time.Hour {
 		return fmt.Errorf("session TTL must be at least one hour")

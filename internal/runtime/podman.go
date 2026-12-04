@@ -508,6 +508,84 @@ func (p *Podman) LaunchToken(ctx context.Context, spec Spec) (string, error) {
 	}
 }
 
+// Exec runs command as `sh -c <command>` inside an existing container. Unlike
+// run, a non-zero command exit status is not an error: it is reported through
+// ExecResult.ExitCode so callers can return the command's own result. Only a
+// failure to launch the podman binary, or cancellation of ctx, is an error.
+func (p *Podman) Exec(ctx context.Context, containerName, command string, maxOutput int) (ExecResult, error) {
+	if strings.TrimSpace(command) == "" {
+		return ExecResult{ExitCode: -1}, fmt.Errorf("command is empty")
+	}
+	cmd := exec.CommandContext(ctx, p.binary, "exec", containerName, "sh", "-c", command)
+	if p.socket != "" {
+		cmd.Env = append(os.Environ(), "CONTAINER_HOST="+p.socket)
+	}
+	stdout := newLimitedBuffer(maxOutput)
+	stderr := newLimitedBuffer(maxOutput)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	result := ExecResult{
+		Stdout:          stdout.Bytes(),
+		Stderr:          stderr.Bytes(),
+		StdoutTruncated: stdout.Truncated(),
+		StderrTruncated: stderr.Truncated(),
+	}
+	if err == nil {
+		return result, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		result.ExitCode = exitErr.ExitCode()
+		// A deadline or cancellation kills podman, so report the context
+		// error instead of presenting the signal as a command exit status.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
+		}
+		return result, nil
+	}
+	result.ExitCode = -1
+	return result, err
+}
+
+// limitedBuffer keeps the first limit bytes written to it and silently
+// discards the rest while still reporting a full write. That keeps a chatty
+// command from blocking on a full pipe or exhausting gateway memory.
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	written := len(p)
+	if b.limit <= 0 {
+		return b.buf.Write(p)
+	}
+	remaining := b.limit - b.buf.Len()
+	if remaining <= 0 {
+		if len(p) > 0 {
+			b.truncated = true
+		}
+		return written, nil
+	}
+	if len(p) > remaining {
+		b.truncated = true
+		p = p[:remaining]
+	}
+	if _, err := b.buf.Write(p); err != nil {
+		return 0, err
+	}
+	return written, nil
+}
+
+func (b *limitedBuffer) Bytes() []byte   { return b.buf.Bytes() }
+func (b *limitedBuffer) Truncated() bool { return b.truncated }
+
 func (p *Podman) run(ctx context.Context, timeout time.Duration, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

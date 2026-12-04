@@ -34,6 +34,9 @@ type stubRuntime struct {
 	states   map[string]runtime.Status
 	endpoint string
 	calls    []string
+	execFn   func(context.Context, string, string, int) (runtime.ExecResult, error)
+	execArgs []string
+	execMax  int
 }
 
 func newStubRuntime(endpoint string) *stubRuntime {
@@ -85,6 +88,18 @@ func (s *stubRuntime) LaunchToken(context.Context, runtime.Spec) (string, error)
 }
 func (s *stubRuntime) Matches(context.Context, runtime.Spec) (bool, error) {
 	return true, nil
+}
+func (s *stubRuntime) Exec(ctx context.Context, container, command string, maxOutput int) (runtime.ExecResult, error) {
+	s.mu.Lock()
+	s.record("exec:" + container + ":" + command)
+	s.execArgs = []string{container, command}
+	s.execMax = maxOutput
+	fn := s.execFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, container, command, maxOutput)
+	}
+	return runtime.ExecResult{Stdout: []byte("ok\n")}, nil
 }
 
 type testEnv struct {

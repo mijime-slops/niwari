@@ -225,6 +225,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		mux.HandleFunc("POST /niwari/passkey/{rest...}", http.NotFound)
 		mux.HandleFunc("GET /niwari/passkey/{rest...}", http.NotFound)
 	}
+	mux.HandleFunc("POST /niwari/shell/exec", s.requireUser(s.requireCSRF(s.handleShellExec)))
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
 	mux.HandleFunc("GET /niwari/admin", s.requireAdmin(s.handleAdmin))
