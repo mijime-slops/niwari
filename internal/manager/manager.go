@@ -577,9 +577,10 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 		TmpExec:     def.TmpExec,
 		ConfigFiles: configFiles, Mounts: mounts,
 		LLMBaseURL: m.cfg.LLMBaseURL, LLMAPIKey: llmKey, LLMModel: m.cfg.LLMModel, LLMModels: m.cfg.LLMModels,
-		LLMProviderName:     m.cfg.LLMProviderName(),
-		OpenCodeWorktreeDir: m.cfg.OpenCodeWorktreeDir,
-		BaseURL:             m.cfg.BaseURL, ConfigDir: filepath.Join(filepath.Dir(m.cfg.DBPath), "instances", instance.ID), SharedDir: m.cfg.SharedDir,
+		LLMProviderName:         m.cfg.LLMProviderName(),
+		OpenCodeWorktreeDir:     m.cfg.OpenCodeWorktreeDir,
+		OpenCodeDisableTerminal: m.cfg.OpenCodeDisableTerminal,
+		BaseURL:                 m.cfg.BaseURL, ConfigDir: filepath.Join(filepath.Dir(m.cfg.DBPath), "instances", instance.ID), SharedDir: m.cfg.SharedDir,
 		Memory: m.cfg.Memory, CPUs: m.cfg.CPUs, PIDs: m.cfg.PIDs,
 	}, nil
 }
