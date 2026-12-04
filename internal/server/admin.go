@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/store"
 )
 
@@ -152,6 +154,76 @@ func (s *Server) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 	actor := sessionFrom(r)
 	_ = s.audit(r.Context(), actor.UserID, "user_enable", userID, user.Username, "")
 	s.renderAdmin(w, r, message, "")
+}
+
+func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("id")
+	actor := sessionFrom(r)
+	if actor.UserID == userID {
+		s.adminError(w, r, "admin.error.self_delete")
+		return
+	}
+	user, err := s.store.GetUser(r.Context(), userID)
+	if err != nil {
+		s.adminError(w, r, "admin.error.user_not_found")
+		return
+	}
+	// Check the guard before any destructive external step, so a refused
+	// deletion leaves the account completely untouched.
+	if user.Role == auth.RoleAdmin {
+		others, err := s.store.CountAdminsExcluding(r.Context(), userID)
+		if err != nil {
+			s.adminError(w, r, "admin.error.delete_user", err)
+			return
+		}
+		if others == 0 {
+			s.adminError(w, r, "admin.error.last_admin")
+			return
+		}
+	}
+
+	// Close proxied connections first so the instance can be stopped even
+	// while a browser is still attached.
+	s.closeUserConnections(userID)
+	instances, err := s.store.ListInstancesByUser(r.Context(), userID)
+	if err != nil {
+		s.adminError(w, r, "admin.error.delete_user", err)
+		return
+	}
+	for _, instance := range instances {
+		if instance.State == string(runtime.StatusRunning) {
+			if err := s.manager.StopForced(r.Context(), instance.ID); err != nil {
+				s.adminError(w, r, "admin.error.delete_user", fmt.Errorf("stop instance %s: %w", instance.ID, err))
+				return
+			}
+		}
+		// Delete removes the container, network, volume and config files, then
+		// the instance row. A failure leaves the user record in place so the
+		// same request can be retried.
+		if err := s.manager.Delete(r.Context(), instance.ID); err != nil {
+			s.adminError(w, r, "admin.error.delete_user", fmt.Errorf("remove instance %s: %w", instance.ID, err))
+			return
+		}
+	}
+
+	// Shared-key deployments no-op here; per-user backends revoke the key and
+	// remove the remote user/budget before local rows are touched.
+	if err := s.manager.DeleteLLMKey(r.Context(), userID); err != nil {
+		s.adminError(w, r, "admin.error.delete_user", fmt.Errorf("revoke LLM key: %w", err))
+		return
+	}
+
+	// The user record is deleted last, only after every external resource is
+	// gone. The transaction also removes passkeys, ceremonies, sessions, setup
+	// tokens, stored LLM keys and any leftover instance rows.
+	if err := s.store.DeleteUser(r.Context(), userID); err != nil {
+		s.adminError(w, r, "admin.error.delete_user", err)
+		return
+	}
+	if err := s.audit(r.Context(), actor.UserID, "user_delete", userID, user.Username, ""); err != nil {
+		s.log.Warn("write user delete audit entry failed", "user", userID, "error", err)
+	}
+	s.renderAdmin(w, r, "admin.flash.user_deleted", "")
 }
 
 func (s *Server) handleInstanceStart(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +431,7 @@ func auditTargetKind(action string) string {
 
 func auditTone(action string) string {
 	switch action {
-	case "user_disable", "instance_delete", "csrf_reject", "passkey_deleted":
+	case "user_disable", "user_delete", "instance_delete", "csrf_reject", "passkey_deleted":
 		return "danger"
 	case "user_create", "instance_start", "admin_instance_access", "passkey_registered":
 		return "accent"

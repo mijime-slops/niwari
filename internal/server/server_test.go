@@ -33,10 +33,16 @@ type stubRuntime struct {
 	mu       sync.Mutex
 	states   map[string]runtime.Status
 	endpoint string
+	calls    []string
 }
 
 func newStubRuntime(endpoint string) *stubRuntime {
 	return &stubRuntime{states: make(map[string]runtime.Status), endpoint: endpoint}
+}
+
+// record appends a cleanup call to the shared order log. Callers hold mu.
+func (s *stubRuntime) record(call string) {
+	s.calls = append(s.calls, call)
 }
 
 func (s *stubRuntime) Ensure(_ context.Context, spec runtime.Spec) (string, error) {
@@ -55,6 +61,7 @@ func (s *stubRuntime) Stop(_ context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.states[name] = runtime.StatusStopped
+	s.record("stop:" + name)
 	return nil
 }
 func (s *stubRuntime) Inspect(_ context.Context, name string) (runtime.Status, string, error) {
@@ -70,6 +77,7 @@ func (s *stubRuntime) Delete(_ context.Context, spec runtime.Spec) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.states, spec.ContainerName)
+	s.record("delete:" + spec.ContainerName)
 	return nil
 }
 func (s *stubRuntime) LaunchToken(context.Context, runtime.Spec) (string, error) {
@@ -84,6 +92,7 @@ type testEnv struct {
 	gateway  *Server
 	db       *store.DB
 	manager  *manager.Manager
+	runtime  *stubRuntime
 	cipher   *auth.Cipher
 	admin    string
 	password string
@@ -139,10 +148,11 @@ func newTestEnvWith(t *testing.T, backend http.HandlerFunc, mutate func(*config.
 		}
 	}
 	var m *manager.Manager
+	rt := newStubRuntime(backendURL.Host)
 	if len(keys) > 0 {
-		m = manager.NewWithKeys(db, newStubRuntime(backendURL.Host), cipher, cfg, keys[0], slog.New(slog.NewTextHandler(io.Discard, nil)))
+		m = manager.NewWithKeys(db, rt, cipher, cfg, keys[0], slog.New(slog.NewTextHandler(io.Discard, nil)))
 	} else {
-		m = manager.New(db, newStubRuntime(backendURL.Host), cipher, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		m = manager.New(db, rt, cipher, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}
 	srv, err := New(cfg, db, m, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -155,7 +165,7 @@ func newTestEnvWith(t *testing.T, backend http.HandlerFunc, mutate func(*config.
 	hash, _ := auth.HashPassword(password)
 	adminID, _ := ids.New("usr")
 	_, _ = db.CreateUser(context.Background(), store.User{ID: adminID, Username: "admin", PasswordHash: hash, Role: auth.RoleAdmin, Status: auth.StatusActive})
-	return &testEnv{server: httpServer, gateway: srv, db: db, manager: m, cipher: cipher, admin: adminID, password: password}
+	return &testEnv{server: httpServer, gateway: srv, db: db, manager: m, runtime: rt, cipher: cipher, admin: adminID, password: password}
 }
 
 func (e *testEnv) client(t *testing.T) *http.Client {

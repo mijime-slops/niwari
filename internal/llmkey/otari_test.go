@@ -34,6 +34,9 @@ type otariFake struct {
 	budgetUSD      float64
 	budgetReset    string
 	budgetResponse map[string]any
+	// failUserDeletes makes the next N DELETE /users calls fail, exercising a
+	// partial cleanup that must be retryable.
+	failUserDeletes int
 }
 
 func (f *otariFake) record(r *http.Request) map[string]any {
@@ -160,6 +163,18 @@ func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
 			}
 			_ = json.NewEncoder(w).Encode(response)
 		case r.Method == http.MethodDelete:
+			if strings.HasPrefix(r.URL.Path, "/users/") {
+				f.mu.Lock()
+				fail := f.failUserDeletes > 0
+				if fail {
+					f.failUserDeletes--
+				}
+				f.mu.Unlock()
+				if fail {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
@@ -314,6 +329,31 @@ func TestDisableEnableAndDeleteKey(t *testing.T) {
 	}
 	if fake.count(http.MethodDelete, "/budgets/"+record.BudgetID) != 1 {
 		t.Fatal("remote budget was not deleted")
+	}
+}
+
+func TestDeleteUserCanRetryAfterPartialRemoteFailure(t *testing.T) {
+	provider, db, fake, userID := newFixture(t)
+	ctx := context.Background()
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.failUserDeletes = 1
+	fake.mu.Unlock()
+
+	if err := provider.DeleteUser(ctx, userID); err == nil {
+		t.Fatal("DeleteUser succeeded despite a remote user deletion failure")
+	}
+	// The local record must survive so a retry still knows the remote IDs.
+	if _, err := db.GetUserLLMKey(ctx, userID); err != nil {
+		t.Fatalf("local key record was lost after a partial failure: %v", err)
+	}
+	if err := provider.DeleteUser(ctx, userID); err != nil {
+		t.Fatalf("retry DeleteUser: %v", err)
+	}
+	if _, err := db.GetUserLLMKey(ctx, userID); err == nil {
+		t.Fatal("local key record survived a successful retry")
 	}
 }
 

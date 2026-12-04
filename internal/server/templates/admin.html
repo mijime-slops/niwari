@@ -99,6 +99,7 @@
         <td class="actions">
           <form method="post" action="/niwari/admin/users/{{.ID}}/setup" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.setup"}}" aria-label="{{$.T "admin.action.setup"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="btn-label">{{$.T "admin.action.setup"}}</span></button></form>
           {{if eq .Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.ID}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.enable"}}" aria-label="{{$.T "admin.action.enable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{$.T "admin.action.enable"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.ID}}/disable" class="inline">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "admin.action.disable"}}" aria-label="{{$.T "admin.action.disable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{$.T "admin.action.disable"}}</span></button></form>{{end}}
+          <form method="post" action="/niwari/admin/users/{{.ID}}/delete" class="inline" data-confirm-user="{{.Username}}" data-confirm-message="{{$.TF "admin.users.delete_confirm" .Username}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "admin.action.delete"}}" aria-label="{{$.T "admin.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "admin.action.delete"}}</span></button></form>
         </td>
       </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "admin.users.empty"}}</div></td></tr>{{end}}</tbody>
     </table></div>
@@ -155,4 +156,16 @@
     </table></div>
   </div>
 </section>
+
+<dialog class="confirm-dialog" id="confirm-delete-user" aria-labelledby="confirm-delete-title">
+  <form method="dialog" class="confirm-card">
+    <h2 id="confirm-delete-title">{{.T "admin.users.delete_heading"}}</h2>
+    <p id="confirm-delete-message"></p>
+    <label class="field"><span>{{.T "admin.users.delete_type"}}</span><input id="confirm-delete-username" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <div class="confirm-actions">
+      <button type="submit" value="cancel" class="button ghost">{{.T "admin.users.delete_cancel"}}</button>
+      <button type="button" id="confirm-delete-submit" class="button danger" disabled>{{.T "admin.users.delete_submit"}}</button>
+    </div>
+  </form>
+</dialog>
 {{end}}
