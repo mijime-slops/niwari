@@ -249,6 +249,7 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_PODMAN` | `podman` | Podmanバイナリ |
 | `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCodeイメージ（サービス定義ファイルがない場合の既定） |
 | `NIWARI_OPENCODE_WORKTREE_DIR` | 未設定 | OpenCodeの `worktree.directory`。worktreeセッションの親ディレクトリ（絶対パス推奨。例: `/data/worktrees`）。未設定ならOpenCode既定 |
+| `NIWARI_OPENCODE_DISABLE_TERMINAL` | `false` | OpenCodeのエージェント用シェルツールを拒否する。OpenCodeのHTTP shell/PTY APIは設定で無効化できないため引き続き到達可能 |
 | `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harnessイメージ（同上） |
 | `NIWARI_SHARED_DIR` | 未設定 | `/mnt/shared:ro` のマウント元 |
 | `NIWARI_LLM_BASE_URL` | 未設定 | LLMゲートウェイのOpenAI-compatible Base URL |

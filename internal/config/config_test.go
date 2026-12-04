@@ -319,6 +319,25 @@ func TestWebAuthnDisabledWithoutRPID(t *testing.T) {
 	}
 }
 
+func TestOpenCodeDisableTerminalConfig(t *testing.T) {
+	t.Setenv("NIWARI_OPENCODE_DISABLE_TERMINAL", "")
+	if cfg := Default(); cfg.OpenCodeDisableTerminal {
+		t.Fatal("terminal disable enabled by default")
+	}
+	for _, value := range []string{"1", "true", "yes", "on"} {
+		t.Setenv("NIWARI_OPENCODE_DISABLE_TERMINAL", value)
+		if cfg := Default(); !cfg.OpenCodeDisableTerminal {
+			t.Fatalf("value %q did not enable terminal disable", value)
+		}
+	}
+	for _, value := range []string{"0", "false", "no", "off"} {
+		t.Setenv("NIWARI_OPENCODE_DISABLE_TERMINAL", value)
+		if cfg := Default(); cfg.OpenCodeDisableTerminal {
+			t.Fatalf("value %q did not disable terminal disable", value)
+		}
+	}
+}
+
 func TestWebAuthnOriginDefaultsToHTTPS(t *testing.T) {
 	t.Setenv("NIWARI_WEBAUTHN_RPID", "niwari.example.ts.net")
 	t.Setenv("NIWARI_WEBAUTHN_ORIGINS", "")

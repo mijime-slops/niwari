@@ -265,6 +265,125 @@ func TestBuildEnvDataWorktreeDir(t *testing.T) {
 	}
 }
 
+func TestBuildEnvDataDisableTerminal(t *testing.T) {
+	parseEnv := func(t *testing.T, data string) map[string]string {
+		t.Helper()
+		values := make(map[string]string)
+		for _, line := range strings.Split(strings.TrimSpace(data), "\n") {
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
+				t.Fatalf("invalid env line %q", line)
+			}
+			values[key] = value
+		}
+		return values
+	}
+	type renderedConfig struct {
+		Model     string                     `json:"model"`
+		Providers map[string]json.RawMessage `json:"providers"`
+		Worktree  struct {
+			Directory string `json:"directory"`
+		} `json:"worktree"`
+		Permission struct {
+			Bash string `json:"bash"`
+		} `json:"permission"`
+		Permissions []struct {
+			Action   string `json:"action"`
+			Resource string `json:"resource"`
+			Effect   string `json:"effect"`
+		} `json:"permissions"`
+	}
+
+	spec := Spec{
+		ServiceName: "opencode", BackendPassword: "pw", Port: 4096,
+		ServiceAuth:             ServiceAuthBasic,
+		LLMBaseURL:              "http://100.64.0.1:8000/api/v1",
+		LLMAPIKey:               "tk-test",
+		LLMModel:                "longcat-2.5",
+		LLMProviderName:         "LLM",
+		OpenCodeWorktreeDir:     "/data/worktrees",
+		OpenCodeDisableTerminal: true,
+	}
+	data, err := buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := parseEnv(t, data)
+	var cfg renderedConfig
+	if err := json.Unmarshal([]byte(values["OPENCODE_CONFIG_CONTENT"]), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Permission.Bash != "deny" {
+		t.Fatalf("permission.bash = %q", cfg.Permission.Bash)
+	}
+	if len(cfg.Permissions) != 1 {
+		t.Fatalf("permissions = %+v", cfg.Permissions)
+	}
+	if rule := cfg.Permissions[0]; rule.Action != "shell" || rule.Resource != "*" || rule.Effect != "deny" {
+		t.Fatalf("permissions rule = %+v", rule)
+	}
+	// Existing LLM and worktree settings must still be rendered alongside it.
+	if cfg.Model != "openai/longcat-2.5" || cfg.Worktree.Directory != "/data/worktrees" {
+		t.Fatalf("existing config lost: %+v", cfg)
+	}
+	if _, ok := cfg.Providers["openai"]; !ok {
+		t.Fatal("existing provider config lost")
+	}
+	if values["NIWARI_LLM_API_KEY"] != "tk-test" {
+		t.Fatal("existing LLM API key lost")
+	}
+
+	// The disable flag alone must emit config content, and must not hand out
+	// an API key when no LLM gateway is configured.
+	spec.LLMBaseURL = ""
+	spec.LLMAPIKey = ""
+	spec.OpenCodeWorktreeDir = ""
+	data, err = buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values = parseEnv(t, data)
+	if _, ok := values["OPENCODE_CONFIG_CONTENT"]; !ok {
+		t.Fatal("disable-only config was not generated")
+	}
+	if _, ok := values["NIWARI_LLM_API_KEY"]; ok {
+		t.Fatal("disable-only config handed out an API key")
+	}
+
+	// Flag off with nothing else configured stays exactly as before: no
+	// OPENCODE_CONFIG_CONTENT at all.
+	spec.OpenCodeDisableTerminal = false
+	data, err = buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(data, "OPENCODE_CONFIG_CONTENT=") {
+		t.Fatal("disabled setting still generated a config")
+	}
+}
+
+func TestSpecHashIncludesDisableTerminal(t *testing.T) {
+	spec := Spec{
+		InstanceID: "ins_test", UserID: "usr_test", ServiceID: "svc_test", ServiceName: "opencode",
+		ContainerName: "niwari-opencode-test", VolumeName: "niwari-opencode-test-data", NetworkName: "niwari-opencode-test-net",
+		Image: "example/image:1", Port: 4096, BackendPassword: "secret",
+	}
+	off := specHash(spec)
+	spec.OpenCodeDisableTerminal = true
+	if specHash(spec) == off {
+		t.Fatal("spec hash does not account for the terminal disable setting")
+	}
+	// Off is omitted from the hashed JSON so deployments that leave the
+	// opt-in off keep their existing container hashes.
+	data, err := json.Marshal(Spec{InstanceID: "ins_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "OpenCodeDisableTerminal") {
+		t.Fatalf("zero value is not omitted from the spec hash: %s", data)
+	}
+}
+
 func TestBuildEnvDataForDSH(t *testing.T) {
 	spec := Spec{
 		ServiceName: "dsh", BackendPassword: "unused", Port: 3080,

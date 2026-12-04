@@ -365,7 +365,7 @@ func buildEnvData(spec Spec) (string, error) {
 		return strings.Join(lines, "\n") + "\n", nil
 	}
 	lines = append(lines, "OPENCODE_PASSWORD="+spec.BackendPassword)
-	if spec.LLMBaseURL != "" || spec.OpenCodeWorktreeDir != "" {
+	if spec.LLMBaseURL != "" || spec.OpenCodeWorktreeDir != "" || spec.OpenCodeDisableTerminal {
 		config := map[string]any{"$schema": "https://opencode.ai/config.json"}
 		if spec.LLMBaseURL != "" {
 			models := spec.LLMModels
@@ -394,6 +394,17 @@ func buildEnvData(spec Spec) (string, error) {
 		}
 		if spec.OpenCodeWorktreeDir != "" {
 			config["worktree"] = map[string]any{"directory": spec.OpenCodeWorktreeDir}
+		}
+		if spec.OpenCodeDisableTerminal {
+			// OpenCode 2.4.2 normalises the deprecated permission map to the
+			// V2 permissions ruleset (permission.bash=deny becomes a shell
+			// deny), so write both spellings for images from either config
+			// generation. This removes the agent's shell tool; OpenCode's
+			// HTTP shell and PTY routes have no config switch and stay up.
+			config["permission"] = map[string]any{"bash": "deny"}
+			config["permissions"] = []map[string]any{
+				{"action": "shell", "resource": "*", "effect": "deny"},
+			}
 		}
 		inlineConfig, err := json.Marshal(config)
 		if err != nil {

@@ -59,12 +59,16 @@ type Spec struct {
 	// directory for worktree sessions, an absolute path or one relative to
 	// the project's primary checkout. Empty leaves OpenCode's default.
 	OpenCodeWorktreeDir string
-	BaseURL             string
-	ConfigDir           string
-	SharedDir           string
-	Memory              string
-	CPUs                string
-	PIDs                int
+	// OpenCodeDisableTerminal denies OpenCode's agent shell tool. omitempty
+	// keeps the spec hash (and therefore existing containers) unchanged when
+	// the opt-in setting is off.
+	OpenCodeDisableTerminal bool `json:"OpenCodeDisableTerminal,omitempty"`
+	BaseURL                 string
+	ConfigDir               string
+	SharedDir               string
+	Memory                  string
+	CPUs                    string
+	PIDs                    int
 }
 
 // Auth kinds mirroring the config layer.
