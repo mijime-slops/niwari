@@ -29,6 +29,8 @@ func (s *Server) fillAdmin(r *http.Request, data *viewData) {
 	ctx := r.Context()
 	data.Users, _ = s.store.ListUsers(ctx)
 	data.Instances, _ = s.store.ListInstanceViews(ctx)
+	keys, _ := s.store.ListUserLLMKeys(ctx)
+	data.Usage = s.accountUsageFor(ctx, data.Users, data.Instances, keys)
 	logs, _ := s.store.ListAudit(ctx, 50)
 	data.Audit = s.auditEntries(r, logs, data.Users, data.Instances)
 }
