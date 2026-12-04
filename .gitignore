@@ -6,3 +6,4 @@
 *.db-wal
 master.key
 .env
+.issues/
