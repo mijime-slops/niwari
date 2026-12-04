@@ -312,39 +312,63 @@ func TestAdminCSRFAndAuthorization(t *testing.T) {
 	}
 }
 
-func TestAdminSectionsAreTabs(t *testing.T) {
+func TestAdminUserCentricLayout(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
 	client := login(t, e, "admin", e.password)
 	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if !strings.Contains(body, `class="tabs" role="tablist"`) {
-		t.Fatal("admin page has no tab bar")
+	if strings.Contains(body, `class="tabs"`) {
+		t.Fatal("admin page still has a tab bar")
+	}
+	if !strings.Contains(body, `class="pill"`) {
+		t.Fatal("admin page has no summary pill")
 	}
 
-	for _, icon := range []string{"i-home", "i-admin", "i-logout", "i-overview", "i-users", "i-instances", "i-audit"} {
-		if !strings.Contains(body, `href="#`+icon+`"`) {
-			t.Errorf("icon %q is not used", icon)
+	// The list stays lean: identity, state, instances, spend, and a detail
+	// link per row. Per-user operations live on the detail page only.
+	if !strings.Contains(body, `class="data-table user-table"`) {
+		t.Fatal("admin page has no user table")
+	}
+	for _, unwanted := range []string{
+		`/users/` + e.admin + `/delete"`,
+		`/users/` + e.admin + `/disable"`,
+		`/users/` + e.admin + `/setup"`,
+		`/admin/instances/`,
+	} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("list page still carries action form %q", unwanted)
 		}
 	}
 
-	for _, section := range []string{"overview", "users", "instances", "audit"} {
-		if !regexp.MustCompile(`id="tab-` + section + `"[^>]*aria-controls="` + section + `"`).MatchString(body) {
-			t.Errorf("tab %q does not control its panel", section)
+	detail := regexp.MustCompile(`href="/niwari/admin/users/(` + e.admin + `)"`).FindString(body)
+	if detail == "" {
+		t.Fatal("user row has no detail link")
+	}
+
+	// The detail page gathers the account's instances, usage, actions, and
+	// its own audit trail in one place.
+	resp, page := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users/"+e.admin, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("detail status = %d", resp.StatusCode)
+	}
+	for _, want := range []string{
+		`action="/niwari/admin/users/` + e.admin + `/delete"`,
+		`action="/niwari/admin/users/` + e.admin + `/setup"`,
+		`name="view" value="user"`,
+		"このユーザーの監査ログ",
+		`href="/niwari/admin"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("detail page is missing %q", want)
 		}
-		panel := regexp.MustCompile(`<section class="tab-panel" id="` + section + `"[^>]*>`).FindString(body)
-		if panel == "" {
-			t.Errorf("panel %q is missing", section)
-			continue
-		}
-		hidden := strings.Contains(panel, " hidden>")
-		if section == "overview" && hidden {
-			t.Errorf("overview panel is hidden by default")
-		}
-		if section != "overview" && !hidden {
-			t.Errorf("panel %q is visible without being selected", section)
-		}
+	}
+
+	// A missing account answers with the error page, not a broken render.
+	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users/usr_nope", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing user status = %d", resp.StatusCode)
 	}
 }
 

@@ -185,7 +185,7 @@ func saveReadyKey(t *testing.T, e *testEnv) {
 	}
 }
 
-func TestAdminUsageTabShowsBudgetAndLimitationNote(t *testing.T) {
+func TestAdminListShowsCompactBudgetAndDetailShowsFullBudget(t *testing.T) {
 	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") },
 		func(cfg *config.Config) {
 			cfg.LLMBaseURL = "http://llm.invalid/api/v1"
@@ -198,17 +198,28 @@ func TestAdminUsageTabShowsBudgetAndLimitationNote(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin status = %d", resp.StatusCode)
 	}
-	for _, want := range []string{
-		`id="tab-usage"`, `id="usage"`, "アカウントの使用状況", "トークン消費数",
-		"使用料 <strong>$0.14</strong>", "$5.00", "$4.86", "2026-12-01", "準備完了",
-	} {
+	// The list row carries only the spend figure; the detail page has the
+	// full budget breakdown and the note explaining what Otari reports.
+	for _, want := range []string{"$0.14 / $5.00"} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("admin usage view is missing %q", want)
+			t.Fatalf("admin list row is missing %q", want)
+		}
+	}
+
+	resp, page := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users/"+e.admin, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("detail status = %d", resp.StatusCode)
+	}
+	for _, want := range []string{
+		"使用料 <strong>$0.14</strong>", "$5.00", "$4.86", "2026-12-01", "トークン消費数", "準備完了",
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("detail page is missing %q", want)
 		}
 	}
 }
 
-func TestAdminUsageTabDegradesOnBackendError(t *testing.T) {
+func TestAdminUsageDegradesOnBackendError(t *testing.T) {
 	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") },
 		func(cfg *config.Config) {
 			cfg.LLMBaseURL = "http://llm.invalid/api/v1"
@@ -221,9 +232,13 @@ func TestAdminUsageTabDegradesOnBackendError(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin status = %d, want a rendered page", resp.StatusCode)
 	}
-	for _, want := range []string{"アカウントの使用状況", "取得できません", "admin"} {
+	for _, want := range []string{"取得できません", "admin"} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("degraded admin usage view is missing %q", want)
+			t.Fatalf("degraded admin list row is missing %q", want)
 		}
+	}
+	resp, page := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users/"+e.admin, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(page, "取得できません") {
+		t.Fatalf("degraded detail page status=%d missing note: %s", resp.StatusCode, page)
 	}
 }

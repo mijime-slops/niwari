@@ -5,8 +5,7 @@
   <p class="muted">{{.T "home.budget.used"}} <strong>${{printf "%.2f" .Budget.UsedUSD}}</strong> / {{.T "home.budget.limit"}} ${{printf "%.2f" .Budget.LimitUSD}}　{{.T "home.budget.remaining"}} <strong>${{printf "%.2f" .Budget.RemainingUSD}}</strong>{{if .Budget.ResetAt}}{{.TF "home.budget.reset" .Budget.ResetAt}}{{end}}</p>
 </section>{{end}}
 <section class="card">
-  <h1>{{.T "home.heading"}}</h1>
-  <p>{{.T "home.intro"}}</p>
+  <h1>{{.T "home.heading"}}{{.Hint "home.intro"}}</h1>
   <div class="grid">
     {{range .Services}}<article class="card">
       <h2>{{.Title}}{{if .IsDefault}} <span class="badge active">{{$.T "home.default"}}</span>{{end}}</h2>
@@ -19,8 +18,7 @@
 <section class="card" id="passkey-home" data-working="{{.T "home.passkey.working"}}" data-unsupported="{{.T "home.passkey.unsupported"}}" data-failed="{{.T "error.passkey_generic"}}">
   <div class="section-head">
     <div>
-      <h1>{{.T "home.passkey.heading"}}</h1>
-      <p class="section-sub">{{.T "home.passkey.intro"}}</p>
+      <h1>{{.T "home.passkey.heading"}}{{.Hint "home.passkey.intro"}}</h1>
     </div>
   </div>
   {{if .Passkeys}}

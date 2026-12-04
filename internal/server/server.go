@@ -127,6 +127,13 @@ type viewData struct {
 	ViewAsService  string
 	Lang           string
 	LangNext       string
+
+	// Admin user detail page. AdminUser is the account the page is about;
+	// UserInstances, UserUsage and UserAudit are its own rows.
+	AdminUser     *store.User
+	UserInstances []store.InstanceView
+	UserUsage     *accountUsage
+	UserAudit     []auditEntry
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -163,7 +170,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		},
 	}
 	templates := make(map[string]*template.Template)
-	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "error.html"} {
+	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "error.html"} {
 		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -228,7 +235,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
 	mux.HandleFunc("GET /niwari/admin", s.requireAdmin(s.handleAdmin))
-	mux.HandleFunc("GET /niwari/admin/", s.requireAdmin(s.handleAdmin))
+	mux.HandleFunc("GET /niwari/admin/users/{id}", s.requireAdmin(s.handleAdminUser))
 	mux.HandleFunc("POST /niwari/admin/users", s.requireAdmin(s.handleCreateUser))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/setup", s.requireAdmin(s.handleUserSetup))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/disable", s.requireAdmin(s.handleUserDisable))

@@ -435,13 +435,6 @@ h2 {
   letter-spacing: -0.022em;
 }
 
-.page-sub {
-  max-width: 64ch;
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 13.5px;
-}
-
 .page-actions {
   display: flex;
   align-items: center;
@@ -454,123 +447,6 @@ h2 {
   color: var(--muted);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-/* ---------- Tabs ---------- */
-
-/* One row of switches, underlined by the active section. The bar scrolls
-   instead of wrapping once the labels no longer fit. */
-.tabs {
-  display: flex;
-  gap: 4px;
-  margin: 0 0 20px;
-  border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: -1px;
-  padding: 9px 12px;
-  border-bottom: 2px solid transparent;
-  color: var(--muted);
-  font-size: 13.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: color 120ms ease, border-color 120ms ease;
-}
-
-.tab:hover {
-  color: var(--text);
-  text-decoration: none;
-}
-
-.tab[aria-selected="true"] {
-  border-bottom-color: var(--accent);
-  color: var(--text);
-}
-
-.tab[aria-selected="true"] .icon {
-  color: var(--accent);
-}
-
-.tab-count {
-  min-width: 20px;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-subtle);
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.6;
-  text-align: center;
-}
-
-.tab[aria-selected="true"] .tab-count {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-/* ---------- Metrics ---------- */
-
-.stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 0 0 24px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-
-/* .stat-users / .stat-running / .stat-stopped / .stat-audit are semantic
-   hooks only. Every metric is styled identically on purpose. */
-.stat {
-  padding: 16px 22px;
-  border-left: 1px solid var(--line);
-}
-
-.stat:first-child {
-  border-left: 0;
-}
-
-.stat-body {
-  min-width: 0;
-}
-
-.stat-label {
-  display: block;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.stat-value {
-  display: block;
-  margin: 4px 0 2px;
-  font-size: 26px;
-  font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-
-.stat-note {
-  display: block;
-  overflow: hidden;
-  color: var(--faint);
-  font-size: 12px;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -590,12 +466,6 @@ h2 {
 
 .section-head h1 {
   margin: 0;
-}
-
-.section-sub {
-  margin: 4px 0 0;
-  color: var(--muted);
-  font-size: 13px;
 }
 
 .count-chip {
@@ -1242,17 +1112,10 @@ tbody tr:hover {
 
 /* ---------- Account usage ---------- */
 
-.usage-note {
-  margin: -2px 0 14px;
-  padding: 9px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-  color: var(--muted);
-  font-size: 12.5px;
-}
-
-.usage-instances {
+/* The list page folds each account's instances into one compact cell; the
+   detail page expands the same data into labelled rows. */
+.usage-instances,
+.mini-instances {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
@@ -1277,19 +1140,107 @@ tbody tr:hover {
   font-size: 12px;
 }
 
+/* ---------- Hints ---------- */
+
+/* Long explanations ride on a small info mark next to their heading instead
+   of an inline paragraph, so pages carry data, not prose. The native title
+   tooltip appears on hover and on keyboard focus (tabindex), and the label
+   keeps the text available to screen readers. */
+.hint {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: 6px;
+  color: var(--faint);
+  cursor: help;
+}
+
+.hint .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.hint:hover,
+.hint:focus-visible {
+  color: var(--muted);
+}
+
+/* ---------- User detail page ---------- */
+
+.back-link {
+  display: inline-block;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.detail-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  font-size: 22px;
+}
+
+.avatar.lg {
+  width: 34px;
+  height: 34px;
+  font-size: 14px;
+}
+
+.kv {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.kv-row {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.kv-row:last-child {
+  border-bottom: 0;
+}
+
+.kv dt {
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.kv dd {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.usage-detail {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.usage-detail h3 {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 980px) {
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .stat:nth-child(odd) {
-    border-left: 0;
-  }
-
-  .stat:nth-child(n + 3) {
-    border-top: 1px solid var(--line);
+  .kv-row {
+    grid-template-columns: 130px 1fr;
   }
 }
 
@@ -1329,21 +1280,6 @@ tbody tr:hover {
 
   .user-name {
     display: none;
-  }
-
-  .tabs {
-    gap: 0;
-  }
-
-  .tab {
-    flex: 1 1 0;
-    justify-content: center;
-    padding: 12px 6px;
-  }
-
-  .tab .icon {
-    width: 18px;
-    height: 18px;
   }
 
   .lang-switch a {
@@ -1394,13 +1330,17 @@ tbody tr:hover {
   .row {
     display: grid;
   }
+
+  .kv-row {
+    grid-template-columns: 110px 1fr;
+  }
 }
 
 @media (max-width: 640px) {
-  /* Phone widths: navigation, tabs, and the dense action rows lose their
-     labels; full-width form buttons keep theirs. The top bar shrinks to its
-     marks and the admin row actions become square icon buttons. Icon-only
-     controls keep their names through aria-label/title. */
+  /* Phone widths: navigation and the dense action rows lose their labels;
+     full-width form buttons keep theirs. The top bar shrinks to its marks
+     and the row actions become square icon buttons. Icon-only controls keep
+     their names through aria-label/title. */
   .topbar-inner {
     height: 48px;
     padding: 0 12px;
@@ -1417,8 +1357,6 @@ tbody tr:hover {
 
   .brand-name,
   .nav-label,
-  .tab-label,
-  .tab-count,
   .page-actions .button .btn-label,
   .act .btn-label {
     display: none;
@@ -1431,10 +1369,6 @@ tbody tr:hover {
 
   .page-head h1 {
     font-size: 21px;
-  }
-
-  .tabs {
-    margin-bottom: 16px;
   }
 
   .act {
@@ -1456,25 +1390,5 @@ tbody tr:hover {
   th,
   td {
     padding: 9px 10px;
-  }
-}
-
-@media (max-width: 560px) {
-  .stats {
-    grid-template-columns: 1fr;
-  }
-
-  .stats .stat {
-    border-left: 0;
-  }
-
-  .stat + .stat {
-    border-top: 1px solid var(--line);
-  }
-}
-
-@media (max-width: 480px) {
-  .stat-value {
-    font-size: 22px;
   }
 }

@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -104,23 +105,9 @@ var translations = map[string]map[string]string{
 		// Admin page
 		"admin.title":                    "管理画面 - Niwari",
 		"admin.heading":                  "管理画面",
-		"admin.sub":                      "ユーザー、インスタンス、監査ログをひとつの画面から管理できます。",
+		"admin.sub":                      "ユーザー一覧から全体を俯瞰し、「詳細」で各ユーザーのインスタンス・使用状況・操作を確認します。",
 		"admin.reload":                   "再読み込み",
-		"admin.tabs.label":               "管理画面のセクション",
-		"admin.tab.overview":             "概要",
-		"admin.tab.users":                "ユーザー",
-		"admin.tab.usage":                "使用状況",
-		"admin.tab.instances":            "インスタンス",
-		"admin.tab.audit":                "監査ログ",
-		"admin.pill.users":               "%d ユーザー",
-		"admin.stat.users":               "ユーザー",
-		"admin.stat.users_note":          "有効 %d · 招待 %d",
-		"admin.stat.running":             "稼働中",
-		"admin.stat.running_note":        "全 %d インスタンス",
-		"admin.stat.stopped":             "停止中",
-		"admin.stat.failed_note":         "失敗 %d",
-		"admin.stat.audit":               "監査ログ",
-		"admin.stat.audit_note":          "直近の記録",
+		"admin.summary":                  "ユーザー %d · 稼働中 %d · 停止 %d",
 		"admin.create.heading":           "ユーザー作成",
 		"admin.create.sub":               "初期設定URLを発行して、本人にパスワードを設定してもらいます。",
 		"admin.create.username":          "ユーザー名",
@@ -131,8 +118,10 @@ var translations = map[string]map[string]string{
 		"admin.setup.once":               "1回限り",
 		"admin.setup.copy":               "コピー",
 		"admin.users.heading":            "ユーザー",
-		"admin.users.sub":                "アカウント、権限、状態、最終ログインを確認できます。",
+		"admin.users.sub":                "全アカウントの状態、インスタンス、LLM使用料をひとつの行にまとめています。",
 		"admin.users.count":              "全 %d 件",
+		"admin.users.detail":             "詳細",
+		"admin.users.detail_named":       "%s の詳細",
 		"admin.col.username":             "ユーザー名",
 		"admin.col.role":                 "権限",
 		"admin.col.status":               "状態",
@@ -147,13 +136,8 @@ var translations = map[string]map[string]string{
 		"admin.users.delete_cancel":      "キャンセル",
 		"admin.users.delete_submit":      "アカウントを削除",
 		"admin.users.empty":              "ユーザーはいません",
-		"admin.usage.heading":            "アカウントの使用状況",
-		"admin.usage.sub":                "アカウントごとのインスタンス状態、最終アクセス、LLMの予算状況をまとめて表示します。",
-		"admin.usage.note":               "Otariはキーごとのトークン消費数を公開していません。LLM欄は、Otariがそのキーに適用している使用料と予算を取得できた場合のみ表示し、取得できない場合は「取得できません」と表示します。",
-		"admin.usage.col.account":        "アカウント",
 		"admin.usage.col.instances":      "インスタンス",
 		"admin.usage.col.last_activity":  "最終アクセス",
-		"admin.usage.col.last_login":     "最終ログイン",
 		"admin.usage.col.llm":            "LLM使用状況",
 		"admin.usage.used":               "使用料",
 		"admin.usage.limit":              "上限",
@@ -165,20 +149,14 @@ var translations = map[string]map[string]string{
 		"admin.usage.unavailable":        "取得できません",
 		"admin.usage.key":                "キー",
 		"admin.usage.configured_limit":   "設定上限 $%.2f (%s)",
-		"admin.usage.empty":              "表示できるアカウントはありません",
-		"admin.instances.heading":        "インスタンス",
-		"admin.instances.sub":            "各ユーザーのコンテナを起動・停止・閲覧できます。",
-		"admin.instances.count":          "全 %d 件",
-		"admin.col.user":                 "ユーザー",
+		"admin.usage.note":               "Otariはキーごとのトークン消費数を公開していません。使用料と予算はOtariから取得できた場合のみ表示し、取得できない場合は「取得できません」と表示します。",
 		"admin.col.service":              "サービス",
 		"admin.col.last_access":          "最終アクセス",
-		"admin.instances.viewing":        "表示中",
 		"admin.action.open":              "開く",
 		"admin.action.start":             "起動",
 		"admin.action.stop":              "停止",
 		"admin.action.delete":            "削除",
 		"admin.instances.delete_confirm": "Volumeも削除されます。よろしいですか？",
-		"admin.instances.empty":          "インスタンスはまだありません",
 		"admin.audit.heading":            "監査ログ",
 		"admin.audit.sub":                "管理操作の履歴を新しい順に表示します。",
 		"admin.audit.count":              "直近 %d 件",
@@ -187,6 +165,19 @@ var translations = map[string]map[string]string{
 		"admin.col.action":               "操作",
 		"admin.col.target":               "対象",
 		"admin.audit.empty":              "ログはありません",
+
+		// Admin user detail page
+		"admin.user.title":             "ユーザー詳細 - Niwari",
+		"admin.user.back":              "← ユーザー一覧",
+		"admin.user.account.heading":   "アカウント",
+		"admin.user.account.sub":       "状態、最終ログイン、LLM予算を確認できます。",
+		"admin.user.instances.heading": "インスタンス",
+		"admin.user.instances.sub":     "このユーザーのコンテナを起動・停止・閲覧できます。",
+		"admin.user.instances.empty":   "インスタンスはまだありません",
+		"admin.user.actions.heading":   "操作",
+		"admin.user.actions.sub":       "このアカウントに対する管理操作を行います。",
+		"admin.user.audit.heading":     "このユーザーの監査ログ",
+		"admin.user.audit.sub":         "このアカウントに関わる操作を新しい順に表示します。",
 
 		// Audit action labels
 		"audit.action.user_create":               "ユーザー作成",
@@ -351,23 +342,9 @@ var translations = map[string]map[string]string{
 		// Admin page
 		"admin.title":                    "Admin - Niwari",
 		"admin.heading":                  "Admin",
-		"admin.sub":                      "Manage users, instances, and the audit log from a single screen.",
+		"admin.sub":                      "Scan the account list for an overview; Details opens each user's instances, usage, and actions.",
 		"admin.reload":                   "Reload",
-		"admin.tabs.label":               "Admin sections",
-		"admin.tab.overview":             "Overview",
-		"admin.tab.users":                "Users",
-		"admin.tab.usage":                "Usage",
-		"admin.tab.instances":            "Instances",
-		"admin.tab.audit":                "Audit log",
-		"admin.pill.users":               "%d users",
-		"admin.stat.users":               "Users",
-		"admin.stat.users_note":          "Active %d · Invited %d",
-		"admin.stat.running":             "Running",
-		"admin.stat.running_note":        "%d instances total",
-		"admin.stat.stopped":             "Stopped",
-		"admin.stat.failed_note":         "Failed %d",
-		"admin.stat.audit":               "Audit log",
-		"admin.stat.audit_note":          "Recent entries",
+		"admin.summary":                  "Users %d · Running %d · Stopped %d",
 		"admin.create.heading":           "Create user",
 		"admin.create.sub":               "Issue a setup URL so the user can set their own password.",
 		"admin.create.username":          "Username",
@@ -378,8 +355,10 @@ var translations = map[string]map[string]string{
 		"admin.setup.once":               "One-time",
 		"admin.setup.copy":               "Copy",
 		"admin.users.heading":            "Users",
-		"admin.users.sub":                "View accounts, roles, status, and last login.",
+		"admin.users.sub":                "Each row folds the account's status, instances, and LLM spend into one line.",
 		"admin.users.count":              "%d total",
+		"admin.users.detail":             "Details",
+		"admin.users.detail_named":       "Details for %s",
 		"admin.col.username":             "Username",
 		"admin.col.role":                 "Role",
 		"admin.col.status":               "Status",
@@ -394,13 +373,8 @@ var translations = map[string]map[string]string{
 		"admin.users.delete_cancel":      "Cancel",
 		"admin.users.delete_submit":      "Delete account",
 		"admin.users.empty":              "No users.",
-		"admin.usage.heading":            "Account usage",
-		"admin.usage.sub":                "Instance state, last activity, and LLM budget status for each account.",
-		"admin.usage.note":               "Otari does not expose per-key token counts. The LLM column shows cost usage and budget as reported by Otari when available; otherwise it shows \"Unavailable\".",
-		"admin.usage.col.account":        "Account",
 		"admin.usage.col.instances":      "Instances",
 		"admin.usage.col.last_activity":  "Last activity",
-		"admin.usage.col.last_login":     "Last login",
 		"admin.usage.col.llm":            "LLM usage",
 		"admin.usage.used":               "Used",
 		"admin.usage.limit":              "Limit",
@@ -412,20 +386,14 @@ var translations = map[string]map[string]string{
 		"admin.usage.unavailable":        "Unavailable",
 		"admin.usage.key":                "Key",
 		"admin.usage.configured_limit":   "Configured limit $%.2f (%s)",
-		"admin.usage.empty":              "No accounts to show.",
-		"admin.instances.heading":        "Instances",
-		"admin.instances.sub":            "Start, stop, and open each user's container.",
-		"admin.instances.count":          "%d total",
-		"admin.col.user":                 "User",
+		"admin.usage.note":               "Otari does not expose per-key token counts. Usage and budget appear only when Otari reports them; otherwise the cell shows \"Unavailable\".",
 		"admin.col.service":              "Service",
 		"admin.col.last_access":          "Last access",
-		"admin.instances.viewing":        "Viewing",
 		"admin.action.open":              "Open",
 		"admin.action.start":             "Start",
 		"admin.action.stop":              "Stop",
 		"admin.action.delete":            "Delete",
 		"admin.instances.delete_confirm": "This also deletes the volume. Continue?",
-		"admin.instances.empty":          "No instances yet.",
 		"admin.audit.heading":            "Audit log",
 		"admin.audit.sub":                "Show administrative actions, newest first.",
 		"admin.audit.count":              "Last %d",
@@ -434,6 +402,19 @@ var translations = map[string]map[string]string{
 		"admin.col.action":               "Action",
 		"admin.col.target":               "Target",
 		"admin.audit.empty":              "No log entries.",
+
+		// Admin user detail page
+		"admin.user.title":             "User - Niwari",
+		"admin.user.back":              "← Users",
+		"admin.user.account.heading":   "Account",
+		"admin.user.account.sub":       "Status, last login, and the LLM budget.",
+		"admin.user.instances.heading": "Instances",
+		"admin.user.instances.sub":     "Start, stop, and open this user's containers.",
+		"admin.user.instances.empty":   "No instances yet.",
+		"admin.user.actions.heading":   "Actions",
+		"admin.user.actions.sub":       "Administrative actions for this account.",
+		"admin.user.audit.heading":     "Audit trail",
+		"admin.user.audit.sub":         "Actions involving this account, newest first.",
 
 		// Audit action labels
 		"audit.action.user_create":               "Create user",
@@ -673,4 +654,13 @@ func (d viewData) T(key string) string {
 // TF is T with fmt.Sprintf arguments: {{.TF "admin.users.count" (len .Users)}}.
 func (d viewData) TF(key string, args ...any) string {
 	return translate(d.Lang, key, args...)
+}
+
+// Hint renders the small info mark that carries a long explanation as a
+// tooltip instead of an inline paragraph: {{.Hint "admin.usage.note"}}. The
+// icon is focusable so keyboard users get the native title tooltip too, and
+// the label keeps the text available to screen readers.
+func (d viewData) Hint(key string) template.HTML {
+	text := template.HTMLEscapeString(translate(d.Lang, key))
+	return template.HTML(`<span class="hint" tabindex="0" role="img" title="` + text + `" aria-label="` + text + `"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-info"/></svg></span>`)
 }

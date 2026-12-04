@@ -1,0 +1,120 @@
+{{define "title"}}{{.T "admin.user.title"}}{{end}}
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <a class="link back-link" href="/niwari/admin">{{.T "admin.user.back"}}</a>
+    <h1 class="detail-title"><span class="avatar lg" aria-hidden="true">{{initial .AdminUser.Username}}</span><span class="identity-name">{{.AdminUser.Username}}</span> <span class="role role-{{.AdminUser.Role}}">{{.T (printf "role.%s" .AdminUser.Role)}}</span> <span class="badge {{.AdminUser.Status}}">{{.T (printf "status.%s" .AdminUser.Status)}}</span></h1>
+  </div>
+  <div class="page-actions">
+    <a class="button ghost" href="/niwari/admin/users/{{.AdminUser.ID}}" title="{{.T "admin.reload"}}" aria-label="{{.T "admin.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "admin.reload"}}</span></a>
+  </div>
+</div>
+
+{{if .SetupURL}}<section class="card secret-card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "admin.setup.heading"}}{{.Hint "admin.setup.sub"}}</h2>
+    </div>
+    <span class="badge warn">{{.T "admin.setup.once"}}</span>
+  </div>
+  <div class="secret-row">
+    <input class="mono" value="{{.SetupURL}}" readonly onclick="this.select()">
+    <button type="button" class="button ghost" data-copy="{{.SetupURL}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
+  </div>
+</section>{{end}}
+
+<section class="card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "admin.user.account.heading"}}{{.Hint "admin.user.account.sub"}}</h2>
+    </div>
+  </div>
+  <dl class="kv">
+    <div class="kv-row"><dt>{{.T "admin.col.status"}}</dt><dd><span class="badge {{.AdminUser.Status}}">{{.T (printf "status.%s" .AdminUser.Status)}}</span></dd></div>
+    <div class="kv-row"><dt>{{.T "admin.col.last_login"}}</dt><dd>{{if .AdminUser.LastLoginAt}}<span class="ts">{{time .AdminUser.LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</dd></div>
+    {{if .UserUsage}}<div class="kv-row"><dt>{{.T "admin.usage.col.last_activity"}}</dt><dd>{{if .UserUsage.LastActivityAt}}<span class="ts">{{time .UserUsage.LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</dd></div>{{end}}
+  </dl>
+  {{if .UserUsage}}<div class="usage-detail">
+    <h3>{{.T "admin.usage.col.llm"}}{{.Hint "admin.usage.note"}}</h3>
+    {{if .UserUsage.Budget}}
+    <div class="usage-llm">
+      <span class="usage-line">{{.T "admin.usage.used"}} <strong>${{printf "%.2f" .UserUsage.Budget.UsedUSD}}</strong> / {{.T "admin.usage.limit"}} ${{printf "%.2f" .UserUsage.Budget.LimitUSD}}</span>
+      <span class="usage-line muted">{{.T "admin.usage.remaining"}} <strong>${{printf "%.2f" .UserUsage.Budget.RemainingUSD}}</strong>{{if .UserUsage.Budget.ResetAt}} · {{.TF "admin.usage.resets" .UserUsage.Budget.ResetAt}}{{end}}</span>
+      {{if .UserUsage.Key}}<span class="usage-line usage-key">{{.T "admin.usage.key"}}: <span class="badge {{.UserUsage.Key.State}}">{{.T (printf "status.%s" .UserUsage.Key.State)}}</span>{{if gt .UserUsage.Key.BudgetUSD 0.0}} · {{.TF "admin.usage.configured_limit" .UserUsage.Key.BudgetUSD .UserUsage.Key.BudgetReset}}{{end}}</span>{{end}}
+    </div>
+    {{else if eq .UserUsage.BudgetState "not_provisioned"}}<span class="muted">{{.T "admin.usage.not_provisioned"}}</span>
+    {{else if eq .UserUsage.BudgetState "key_inactive"}}<span class="muted">{{.T "admin.usage.key_inactive"}}</span>
+    {{else if eq .UserUsage.BudgetState "not_enforced"}}<span class="muted">{{.T "admin.usage.not_enforced"}}</span>
+    {{else}}<span class="muted">{{.T "admin.usage.unavailable"}}</span>{{end}}
+  </div>{{end}}
+</section>
+
+<section class="card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "admin.user.instances.heading"}}{{.Hint "admin.user.instances.sub"}}</h2>
+    </div>
+    <span class="count-chip">{{.TF "admin.users.count" (len .UserInstances)}}</span>
+  </div>
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr><th>{{.T "admin.col.service"}}</th><th>{{.T "admin.col.status"}}</th><th>{{.T "admin.col.last_access"}}</th><th>{{.T "admin.col.actions"}}</th></tr></thead>
+    <tbody>{{range .UserInstances}}<tr>
+      <td><span class="mono-sm">{{.Service}}</span></td>
+      <td><span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></td>
+      <td>{{if .LastActivityAt}}<span class="ts">{{time .LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td class="actions">
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank"><input type="hidden" name="view" value="user">{{$.CSRF}}<button class="act primary" type="submit" title="{{$.T "admin.action.open"}}" aria-label="{{$.T "admin.action.open"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-external"/></svg><span class="btn-label">{{$.T "admin.action.open"}}</span></button></form>
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline"><input type="hidden" name="view" value="user">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.start"}}" aria-label="{{$.T "admin.action.start"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-play"/></svg><span class="btn-label">{{$.T "admin.action.start"}}</span></button></form>
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline"><input type="hidden" name="view" value="user">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.stop"}}" aria-label="{{$.T "admin.action.stop"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-stop"/></svg><span class="btn-label">{{$.T "admin.action.stop"}}</span></button></form>
+        <form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline" data-confirm="{{$.T "admin.instances.delete_confirm"}}"><input type="hidden" name="view" value="user">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "admin.action.delete"}}" aria-label="{{$.T "admin.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "admin.action.delete"}}</span></button></form>
+      </td>
+    </tr>{{else}}<tr><td colspan="4"><div class="empty">{{$.T "admin.user.instances.empty"}}</div></td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "admin.user.actions.heading"}}{{.Hint "admin.user.actions.sub"}}</h2>
+    </div>
+  </div>
+  <div class="user-actions">
+    <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/setup" class="inline"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button ghost" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="btn-label">{{.T "admin.action.setup"}}</span></button></form>
+    {{if eq .AdminUser.Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/enable" class="inline"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button ghost" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{.T "admin.action.enable"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/disable" class="inline"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button ghost" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{.T "admin.action.disable"}}</span></button></form>{{end}}
+    <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/delete" class="inline" data-confirm-user="{{.AdminUser.Username}}" data-confirm-message="{{.TF "admin.users.delete_confirm" .AdminUser.Username}}"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button danger" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{.T "admin.action.delete"}}</span></button></form>
+  </div>
+</section>
+
+<section class="card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "admin.user.audit.heading"}}{{.Hint "admin.user.audit.sub"}}</h2>
+    </div>
+    <span class="count-chip">{{.TF "admin.audit.count" (len .UserAudit)}}</span>
+  </div>
+  <div class="table-wrap scroll-y"><table class="data-table audit-table">
+    <thead><tr><th>{{.T "admin.col.time"}}</th><th>{{.T "admin.col.actor"}}</th><th>{{.T "admin.col.action"}}</th><th>{{.T "admin.col.target"}}</th></tr></thead>
+    <tbody>{{range .UserAudit}}<tr>
+      <td><span class="ts">{{time .CreatedAt}}</span></td>
+      <td>{{if .ActorName}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .ActorName}}</span><span class="identity-name">{{.ActorName}}</span></span>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td><span class="tag audit-action{{if .Tone}} audit-{{.Tone}}{{end}}" title="{{.Action}}">{{.ActionLabel}}</span></td>
+      <td>
+        {{if .TargetName}}{{if eq .TargetKind "user"}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .TargetName}}</span><span class="identity-name">{{.TargetName}}</span></span>{{else if eq .TargetKind "instance"}}<span class="audit-target"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-instances"/></svg>{{.TargetName}}</span>{{else}}<span class="mono-sm">{{.TargetName}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}
+        {{if .Detail}}<span class="audit-detail">{{.Detail}}</span>{{end}}
+      </td>
+    </tr>{{else}}<tr><td colspan="4"><div class="empty">{{$.T "admin.audit.empty"}}</div></td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+
+<dialog class="confirm-dialog" id="confirm-delete-user" aria-labelledby="confirm-delete-title">
+  <form method="dialog" class="confirm-card">
+    <h2 id="confirm-delete-title">{{.T "admin.users.delete_heading"}}</h2>
+    <p id="confirm-delete-message"></p>
+    <label class="field"><span>{{.T "admin.users.delete_type"}}</span><input id="confirm-delete-username" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <div class="confirm-actions">
+      <button type="submit" value="cancel" class="button ghost">{{.T "admin.users.delete_cancel"}}</button>
+      <button type="button" id="confirm-delete-submit" class="button danger" disabled>{{.T "admin.users.delete_submit"}}</button>
+    </div>
+  </form>
+</dialog>
+{{end}}

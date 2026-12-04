@@ -889,7 +889,16 @@ func (db *DB) GetInstanceView(ctx context.Context, id string) (InstanceView, err
 }
 
 func (db *DB) ListInstanceViews(ctx context.Context) ([]InstanceView, error) {
-	rows, err := db.conn.QueryContext(ctx, instanceViewSelect+` ORDER BY i.created_at DESC`)
+	return db.listInstanceViews(ctx, "")
+}
+
+// ListInstanceViewsByUser returns the instance rows of one user, newest first.
+func (db *DB) ListInstanceViewsByUser(ctx context.Context, userID string) ([]InstanceView, error) {
+	return db.listInstanceViews(ctx, ` WHERE i.user_id=?`, userID)
+}
+
+func (db *DB) listInstanceViews(ctx context.Context, where string, args ...any) ([]InstanceView, error) {
+	rows, err := db.conn.QueryContext(ctx, instanceViewSelect+where+` ORDER BY i.created_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1223,6 +1232,33 @@ ORDER BY a.created_at DESC LIMIT ?`, limit)
 		return nil, err
 	}
 	defer rows.Close()
+	return db.scanAuditRows(rows)
+}
+
+// ListAuditByUser returns the entries one account is involved in: actions the
+// user performed, admin actions on the account, and actions on the user's
+// current instance rows. Instance rows removed with the instance are not
+// matched, so the trail is a recent-activity view, not a full history.
+func (db *DB) ListAuditByUser(ctx context.Context, userID string, limit int) ([]AuditLog, error) {
+	if userID == "" {
+		return nil, fmt.Errorf("ListAuditByUser: empty user ID")
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := db.conn.QueryContext(ctx, `
+SELECT a.id,a.user_id,COALESCE(u.username,''),a.action,a.target,a.target_name,a.detail,a.created_at
+FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+WHERE a.user_id=?1 OR a.target=?1 OR a.target IN (SELECT id FROM instances WHERE user_id=?1)
+ORDER BY a.created_at DESC LIMIT ?2`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return db.scanAuditRows(rows)
+}
+
+func (db *DB) scanAuditRows(rows *sql.Rows) ([]AuditLog, error) {
 	var logs []AuditLog
 	for rows.Next() {
 		var l AuditLog

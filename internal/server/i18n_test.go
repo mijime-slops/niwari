@@ -45,7 +45,7 @@ func TestAdminPageSwitchesToEnglish(t *testing.T) {
 	if !strings.Contains(body, `<html lang="en">`) {
 		t.Fatalf("html lang is not English: %s", body)
 	}
-	for _, want := range []string{"Create user", "Audit log", "Last login", "Setup URL", "Log out"} {
+	for _, want := range []string{"Create user", "Audit log", "Last login", "Details", "Log out"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("English admin page is missing %q: %s", want, body)
 		}

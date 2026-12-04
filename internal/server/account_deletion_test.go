@@ -183,7 +183,7 @@ func TestAdminCannotDeleteOwnAccount(t *testing.T) {
 	}
 }
 
-func TestAdminUsersTabHasTypedDeleteConfirmation(t *testing.T) {
+func TestAdminUserPageHasTypedDeleteConfirmation(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	})
@@ -193,7 +193,8 @@ func TestAdminUsersTabHasTypedDeleteConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := login(t, e, "admin", e.password)
-	_, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	// Account deletion lives on the account's own page, not the list.
+	_, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
 	for _, want := range []string{
 		`action="/niwari/admin/users/` + memberID + `/delete"`,
 		`data-confirm-user="alice"`,
@@ -202,7 +203,7 @@ func TestAdminUsersTabHasTypedDeleteConfirmation(t *testing.T) {
 		`id="confirm-delete-submit"`,
 	} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("admin users tab is missing %q", want)
+			t.Fatalf("admin user page is missing %q", want)
 		}
 	}
 	// The destructive form must carry the same CSRF field as the other admin
