@@ -22,6 +22,7 @@ FROM ghcr.io/anomalyco/opencode:2.4.2
 ARG MISE_VERSION=2026.11.15
 
 RUN apk add --no-cache \
+      bash \
       ca-certificates \
       gcc \
       git \
@@ -37,7 +38,13 @@ RUN apk add --no-cache \
 # instance volume so they survive container recreation; configs under the
 # shared workspace are trusted so non-interactive agents do not have to run
 # `mise trust` in every repository.
-ENV PATH=/data/.local/share/mise/shims:$PATH \
+
+# Bash is the default shell for the agent. POSIX sh has no `time` keyword, so
+# an agent writing `time VAR=value cmd` would run /usr/bin/time with the
+# assignment as its program; under BusyBox 1.37 + musl 1.2.6 that vfork child
+# then calls exit() and crashes. With bash the same line is a shell keyword.
+ENV SHELL=/bin/bash \
+    PATH=/data/.local/share/mise/shims:$PATH \
     CGO_ENABLED=1 \
     MISE_DATA_DIR=/data/.local/share/mise \
     MISE_CACHE_DIR=/data/.cache/mise \
