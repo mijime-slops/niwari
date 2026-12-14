@@ -1,6 +1,6 @@
 # Niwari
 
-Tailnet内で、ユーザーごとに隔離されたOpenCode／DeepSeek Harness環境を提供する小さなGo製ゲートウェイです。
+Tailnet内で、ユーザーごとに隔離されたOpenCode／DeepSeek Harness／Hermes Agent環境を提供する小さなGo製ゲートウェイです。
 
 - 管理者がユーザーを作成し、一度きりの初期設定URLを発行
 - ID／パスワード認証（Argon2id）
@@ -21,9 +21,11 @@ Tailnet内で、ユーザーごとに隔離されたOpenCode／DeepSeek Harness�
 | `/niwari/home` | サービス選択画面 |
 | `/niwari/login` | ログイン |
 | `/niwari/admin` | 管理画面（管理者のみ） |
-| `/` | OpenCode |
-| `/opencode` | `/` へのリダイレクトエイリアス |
+| `/` | そのユーザーの既定rootサービス（初期値はOpenCode） |
+| `/opencode` | OpenCodeを既定rootにして `/` を開く |
 | `/dsh/` | DeepSeek Harness（dsh） |
+| `/hermes` | Hermes Agentを既定rootにして `/` を開く |
+| `/otari` | Otariダッシュボードを既定rootにして `/` を開く（管理者のみ。LLMバックエンドがotariのとき自動追加） |
 
 Niwariの画面は `/niwari/*` に集約され、それ以外のパスはプロキシです。旧パス（`/login`、`/home`、`/admin`、`/setup?token=...`）は `/niwari/*` へリダイレクトするため、発行済みの初期設定URLもそのまま使えます。
 
@@ -45,9 +47,11 @@ OpenCode v2のHTTP APIは `/api/*` 配下に集約されています。v1のス�
 
 **API/自動化向けヘッダールーティング**：`X-Niwari-Service: <name>` ヘッダーでrootへのリクエストを任意の有効なbasicサービスに振り替えられます（パスはそのまま転送、パスマウントが常に優先、`Vary: X-Niwari-Service, Cookie` 付き、ヘッダーはバックエンドに転送されません）。ブラウザの画面遷移では任意ヘッダーを付けられないため、UI側はエイリアス／マウントパスを使います。
 
-OpenCodeとdshは別のコンテナ・Volume・ネットワークです。あるユーザーのdshデータが別ユーザーやOpenCodeから見えることはありません。
+OpenCode・dsh・Hermes Agentは別のコンテナ・Volume・ネットワークです。あるユーザーのデータが別ユーザーや別サービスから見えることはありません。
 
 dshはNiwariのログイン認証に加えて、dsh独自の起動時トークンと署名Cookieも使用します。起動トークンはdshプロセスの存続中に再利用され、Niwariがトークン交換を代行します。CookieのPathは `/dsh/` に隔離されます。
+
+Hermes Agentはrootサービスとして追加します（ダッシュボードがルート絶対パスの資産を配信するため）。コンテナ内のnginxがNiwariのBasic認証を検証し、ループバックのHermesダッシュボードへ転送するので、Hermes自身のログイン画面は出ません。データは他サービスと同じくユーザー×サービスごとのVolumeに隔離されます。
 
 ## 多言語表示
 
@@ -67,8 +71,12 @@ Browser
   ↓ HTTPS / Tailscale Serve
 Go Gateway (127.0.0.1:8080)
   ├─ /niwari/*  Niwari本体（login / setup / admin / static）
-  ├─ /          OpenCodeへProxy（/api/* を含む全パス）
-  └─ /dsh/      DeepSeek HarnessへProxy
+  ├─ /          OpenCode / Hermes Agentなど既定rootへProxy
+  ├─ /dsh/      DeepSeek HarnessへProxy
+  ├─ /hermes    Hermes Agentを既定rootへ切り替え
+  ├─ /otari     Otariダッシュボードを既定rootへ切り替え（管理者のみ）
+  │             ↑コンテナを持たないproxyサービスは既存upstreamへ直接転送
+  └─ /tool/     services.tomlで宣言した任意のproxyサービス
                       ↓
               rootless Podman
               ユーザー×サービス別コンテナ＋Volume
@@ -83,6 +91,7 @@ Go Gateway (127.0.0.1:8080)
 - Podman 6+
 - Tailscale
 - dsh用イメージ（後述）
+- Hermes Agent用イメージ（任意。後述）
 - systemd user service（常時起動する場合）
 
 Podmanはrootlessで動かしてください。ゲートウェイもPodmanを実行するのと同じUnixユーザーで実行します。
@@ -101,6 +110,23 @@ podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
 別のイメージを使う場合は `NIWARI_DSH_IMAGE` を指定してください。イメージはNode 24.22.3以上または26.13.1以上と、Linux x64ネイティブアドオンに対応している必要があります。
 
 このイメージには mise が入っており、`/data/workspace` 配下のリポジトリは `.mise.toml` に従ってツールチェーンを導入できます（初回は `mise install`）。インストール先は `/data` のインスタンスボリュームなので、コンテナを作り直しても残ります。Go などはイメージに焼いていません。
+
+### Hermes Agentイメージ
+
+[`deploy/hermes.Containerfile`](deploy/hermes.Containerfile) が、公式の [`nousresearch/hermes-agent`](https://hub.docker.com/r/nousresearch/hermes-agent) イメージをNiwari向けに変換します。
+
+```bash
+cd ~/src/niwari
+podman build -f deploy/hermes.Containerfile -t localhost/hermes-agent:local .
+```
+
+公式イメージはroot+s6前提で `--user` を拒否しますが、Niwariは `1000:1000`・read-only rootfs・`/data` Volumeで動かします。この派生イメージはs6の代わりに小さな非rootランチャーを使い、状態をすべて `/data` に置きます。ダッシュボードは `127.0.0.1:9119` にバインドし、コンテナ内のnginxがNiwariのBasic認証を検証して転送します。そのためHermes側の追加ログインはありません。
+
+サービス定義は [`deploy/services.example.toml`](deploy/services.example.toml) の `hermes` ブロックを参照してください。`path = "/"` のrootサービスで、`/hermes` が切替エイリアスです。初回起動時だけ `config_file` が `/data/config.yaml` にコピーされ、以降はダッシュボードでの編集が優先されます。メール連携（GmailのIMAP/SMTPなど）やメッセージングの認証情報は、初回ログイン後にダッシュボードまたはシェルAPIで設定してください。
+
+例では `idle_timeout = "2h"` にしていますが、Hermesのgatewayはcronとメッセージングのポーリングも回します。定期実行やメール受信を常時動かす場合は `idle_timeout` を長くする（例: `"8760h"`）か、インスタンスを起動したままにしてください。Niwariはアイドル状態のコンテナを止め、gatewayも一緒に止まります。
+
+イメージは上流 `v0.23.6` のマニフェストダイジェストに固定しています。上流を追う場合はContainerfileのタグとダイジェストを更新して再ビルドしてください。
 
 ## ビルド
 
@@ -258,10 +284,9 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_LLM_KEY_FALLBACK` | `fail` | per-user発行失敗時。`fail`（起動失敗）か `shared`（共有キーへ退避） |
 | `NIWARI_LLM_USER_BUDGET_USD` | `5` | ユーザー毎の月次予算（USD）。`0`で上限なし |
 | `NIWARI_LLM_USER_BUDGET_RESET` | `calendar_month` | 予算のリセット境界（`calendar_day` / `calendar_week` / `calendar_month`） |
-| `NIWARI_OTARI_ADMIN_URL` | `NIWARI_LLM_BASE_URL` | Otari管理APIのBase URL |
+| `NIWARI_OTARI_ADMIN_URL` | `NIWARI_LLM_BASE_URL` | Otari管理APIのBase URL（ゲートウェイからのみ使用。ダッシュボードのupstreamもここから導出） |
 | `NIWARI_OTARI_MASTER_KEY` | 未設定 | Otari管理API用master key（コンテナには渡さない） |
 | `NIWARI_OTARI_TENANT` | `niwari` | Otari上のユーザー／予算IDの接頭辞 |
-| `NIWARI_OTARI_PROXY_ADDR` | 未設定 | Otariダッシュボード転送用の追加待ち受けアドレス（例: `127.0.0.1:8081`）。Niwari管理者のみアクセス可 |
 | `NIWARI_OTARI_SIGNIN_EMAIL` | 未設定 | ダッシュボード自動ログイン用のoperatorメールアドレス（`_PASSWORD`とセットで設定） |
 | `NIWARI_OTARI_SIGNIN_PASSWORD` | 未設定 | ダッシュボード自動ログイン用のoperatorパスワード |
 | `NIWARI_OTARI_ALLOWED_MODELS` | 未設定 | 発行キーへ押し込むモデルallow-list（`instance:model`セレクターをそのままOtariへ送る。未設定なら適用しない） |
@@ -288,8 +313,15 @@ niwari serve
 
 ## サービス定義ファイル
 
-`~/.config/niwari/services.toml` に各サービスのコンテナとURLを定義できます。ファイルがなければ内蔵の既定（OpenCodeを`/`に、dshを`/dsh/`に、`/opencode`を`/`へのエイリアスとして）を使います。書式は [`deploy/services.example.toml`](deploy/services.example.toml) を参照してください。
+`~/.config/niwari/services.toml` に各サービスのコンテナとURLを定義できます。ファイルがなければ内蔵の既定（OpenCodeを`/`に、dshを`/dsh/`に、`/opencode`を`/`へのエイリアスとして）を使います。Hermes Agentは [`deploy/services.example.toml`](deploy/services.example.toml) の `hermes` ブロックのように、このファイルへ追加します。書式は同ファイルを参照してください。
 
+- `kind`：サービス種別。省略時は `container`（ユーザーごとにPodmanコンテナを起動）。`proxy` はコンテナを持たず、`upstream`（絶対http(s) URL、base path付き可）へそのまま転送します。共有Hermesや内部ダッシュボードなど、どこかで既に動いているものをNiwariの認証・ロール制御の内側に出すときに使います
+  - proxyサービスでは `image`/`port`/`command`/`env`/`health`/`idle_timeout`/`mount` などのコンテナ専用フィールドは設定エラーになります（何も起動しないので）
+  - `path = "/"`（rootサービス）は絶対パスSPA（HermesやOtariダッシュボードなど）向け。エイリアス（例: `/hermes-shared`）を開いたユーザーの既定rootになり、originルートに置かれるため壊れません。`root_default = true` は不可
+  - `path = "/prefix/"` はサブパス耐性のある上流向け。マウント接頭辞を剥がして転送します
+  - `auth = "basic"`（任意）は固定資格情報を注入します。ユーザー名は `username`（既定はサービス名）、パスワードは `password_env` に指定した**gateway起動時の環境変数**から読みます（services.tomlに秘密を書かない）。niwariのHermesイメージから共有インスタンスを立てた場合、entrypointが `OPENCODE_PASSWORD` からhtpasswdを作るため、同じ値を注入すればそのまま使えます
+  - `upstream` はゲートウェイプロセスからのみ使われます。`127.0.0.1` でも構いません（コンテナへ注入される `NIWARI_LLM_BASE_URL` とは無関係）
+- `roles`：サービスを開けるロール。`["admin"]`、`["member"]`、`["member","admin"]` の部分集合で、省略時は全ユーザー。**containerサービスでも使えます**。対象ロール以外にはホーム画面のカードが出ず、エイリアス・パス・`X-Niwari-Service` いずれの入口も403になります
 - `path`：サービスのマウント先。`"/"`（rootサービス）か `"/prefix/"` 形式。rootサービスは複数可（1つだけ `root_default = true`、各ユーザーはエイリアス経由で自分の既定rootを選択）
 - `aliases`：エイリアス。rootサービスでは「そのサービスを自分の既定にして `/` を開く」切替入口（例：`/opencode`）、パスサービスではマウント先へのリダイレクト
 - `auth`：`basic`（ゲートウェイがインスタンスごとのパスワードでBasic認証を注入）か `token`（起動トークン交換。下記契約）
@@ -306,11 +338,11 @@ niwari serve
 
 **token系の契約**（dshがリファレンス実装）：コンテナは起動ログにトークンを含む行を出力し（`token_pattern` のキャプチャグループ1がトークン）、`{path}?token=` を自分のCookie（`<auth_cookie_prefix>*`）に交換、期限切れは401を返します（ゲートウェイが再取得してリダイレクト）。LLM設定は不要なtokenサービスにも対応します。秘密を含む `env` を書けるため、services.tomlは0600推奨です。
 
-OpenCodeのWeb UIは資産もAPIもルート絶対パス（`/_assets/*`、`/api/*`）で配信されるため、`path = "/opencode/"` のような真のサブパス配置はできません。ルートに置き、`aliases = ["/opencode"]` を入口として使ってください。dshはNiwariが `--public-url` / `--trusted-host` を渡すためサブパス運用が可能です。設定を変更したら `systemctl --user restart niwari` で反映します（既存コンテナはspecハッシュが変わるため、次回アクセス時に再作成されます）。
+OpenCodeのWeb UIは資産もAPIもルート絶対パス（`/_assets/*`、`/api/*`）で配信されるため、`path = "/opencode/"` のような真のサブパス配置はできません。ルートに置き、`aliases = ["/opencode"]` を入口として使ってください。Hermes Agentも同じ理由でrootサービス＋`/hermes` エイリアスにします。dshはNiwariが `--public-url` / `--trusted-host` を渡すためサブパス運用が可能です。設定を変更したら `systemctl --user restart niwari` で反映します（既存コンテナはspecハッシュが変わるため、次回アクセス時に再作成されます）。
 
 ## niwariをniwari経由で開発する（セルフホスティング）
 
-OpenCode／dshのワークスペースへ同じホストディレクトリ（例: `~/src`）を `mount` すると、どちらのIDEからも同じチェックアウトを編集できます。管理者とmuseのように、同じサービスのインスタンスを持つ全ユーザーが**同一の作業ツリー**を共有します。
+OpenCode／dsh／Hermes Agentのワークスペースへ同じホストディレクトリ（例: `~/src`）を `mount` すると、どのサービスからも同じチェックアウトを編集できます。管理者とmuseのように、同じサービスのインスタンスを持つ全ユーザーが**同一の作業ツリー**を共有します。
 
 ```bash
 # 1. 開発ツール入りイメージ（mise・git・Cコンパイラ入り。Goなどは各リポジトリで導入する）
@@ -332,7 +364,7 @@ host   = "/home/<user>/src"
 target = "/data/workspace/src"
 ```
 
-dshでも同じ `[[service.mount]]` を書けば、`/data/workspace/src` が両方のIDEで同じ内容になります（dsh側は `auth = "token"` などの既存設定を残したまま追記）。
+dshやHermes Agentでも同じ `[[service.mount]]` を書けば、`/data/workspace/src` が同じ内容になります（dsh側は `auth = "token"` などの既存設定を残したまま追記）。
 
 ```toml
 [[service]]
@@ -415,27 +447,20 @@ OpenCode GoをOtariのOpenAI-compatible providerとして使う場合、Otariの
 
 ### Otariダッシュボードを開く（管理者のみ）
 
-Otariの設定画面（Provider・価格・予算・アカウントなど）は、Niwariが専用ポートでそのまま転送できます。ダッシュボードはSPAで絶対パス（`/assets`、`/api/v1`）を使うため、Niwariのパスの下に置くと壊れます。そのため**別ポートでoriginごと**転送します。
+LLMバックエンドがotariのとき、Niwariは**Otariダッシュボードを内蔵のproxyサービスとして自動追加**します。追加のポートも設定も不要です。
 
-```dotenv
-# gateway.env
-NIWARI_OTARI_PROXY_ADDR=127.0.0.1:8081
-```
-
-Tailscale Serveで2つ目のHTTPSポートを公開します:
-
-```bash
-tailscale serve --bg --https=8444 127.0.0.1:8081
-```
-
-- `https://<ホスト>.ts.net:8444/` を開くと、Niwariの**管理者セッションでのみ**Otariダッシュボードに届きます。未ログインなら通常のログインページへ、管理者以外は403です
-- NiwariのセッションCookieはOtariへ転送されません
+- ホーム画面（`/niwari/home`）に管理者だけへ「Otari」カードが出ます
+- `/otari` を開くとダッシュボードがそのユーザーの既定rootになります（既存rootサービスと同じ仕組み）。ダッシュボードはSPAで絶対パス（`/assets`、`/api/v1`）を使うため、originルートに置くことで壊れずに動きます。OpenCodeへ戻るときは `/opencode` を開いてください
+- Memberロールにはカードも `/otari` も出ません（403）
+- upstreamは `NIWARI_OTARI_ADMIN_URL`（未設定なら `NIWARI_LLM_BASE_URL`）から導出します。ゲートウェイプロセムからのみ使われるため、`NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000` を指定すれば転送はloopback経由にできます（コンテナへ渡される `NIWARI_LLM_BASE_URL` は別変数なので影響なし）
+- NiwariのセッションCookieはOtariへ転送されません。Otari側のセッションCookie（`otari_*`）がユーザーコンテナへ流れることもありません（コンテナ転送時に除去します）
+- `services.toml` に自分で `name = "otari"` のサービスを書くと内蔵定義は追加されません（upstreamやロールのカスタマイズ、`enabled = false` での非表示も可能。ただし自動ログインは付きません）
 
 **ログインなしで開く（自動ログイン）**: `NIWARI_OTARI_SIGNIN_EMAIL` と `NIWARI_OTARI_SIGNIN_PASSWORD` にOtariのoperatorアカウント（セットアップで登録したもの）を設定すると、Niwariがサーバー側でサインインしてセッションCookieを同じレスポンスで渡します。ブラウザ側にOtariのログイン画面は出ません。ページを開くたびにNiwariがセッションの有効性を確認し、切れていれば再サインインします。credentialはgateway.env（0600推奨）に置かれ、ブラウザへ送られることはありません。未設定の場合、またはOtariが拒否した場合は、これまでどおりOtari自身のログイン画面が出ます
 
   - セットアップ直後（operatorをまだclaimしていない）状態なら `NIWARI_OTARI_MASTER_KEY` だけでもサインインできます。一度でもemail/パスワードでclaimするとmaster keyでのサインインは拒否されるため、その後は `_SIGNIN_EMAIL` / `_SIGNIN_PASSWORD` を使ってください
-- Otari側のセッションCookieがユーザーコンテナへ流れることもありません（`otari_*` Cookieはコンテナ転送時に除去します）
-- 待ち受けアドレスのバインドに失敗するとゲートウェイは起動しません
+
+**旧方式（専用ポート）からの移行**: `NIWARI_OTARI_PROXY_ADDR` と2つ目の `tailscale serve --https=8444` は廃止されました。gateway.envから変数を削除し、該当するtailscale serveのエントリを削除してください（残っていると起動時に警告が出ます）。
 
 ### OtariでDeepSeek Flash／GLM＋contributor系だけを許可
 
@@ -593,8 +618,8 @@ dshはエージェントのコード実行・ネットワークアクセスが�
 
 ## 制限事項
 
-- 対応サービスはOpenCodeとDeepSeek Harness
-- ユーザーごとの権限はMember／Adminの2種類
+- 内蔵既定はOpenCodeとDeepSeek Harness。`services.toml` でHermes Agentなど任意のbasic／tokenサービスを追加可能。`kind = "proxy"` でコンテナを持たない転送サービスも定義可能（LLMバックエンドがotariならOtariダッシュボードを自動追加）
+- ユーザーごとの権限はMember／Adminの2種類。`roles` でサービス単位のアクセス制限が可能（proxy／container両方）
 - メール送信、SSO、SCIMは未対応
 - 単一ホストのSQLite／Podman構成
 - コンテナのディスク使用量はPodman Volumeに依存

@@ -72,6 +72,9 @@ func serve(cfg config.Config) error {
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if strings.TrimSpace(os.Getenv("NIWARI_OTARI_PROXY_ADDR")) != "" {
+		logger.Warn("NIWARI_OTARI_PROXY_ADDR is no longer used: the Otari dashboard is now the /otari service on the main port; remove the variable and the second tailscale serve entry")
+	}
 	// Telemetry is opt-in through OTEL_EXPORTER_OTLP_ENDPOINT. A failure to
 	// set it up must never keep the gateway from serving, so fall back to the
 	// disabled (no-op) setup and keep going.
@@ -96,6 +99,11 @@ func serve(cfg config.Config) error {
 		return err
 	}
 	for _, svc := range cfg.Services {
+		// Proxy services own no container and therefore no DB row; the
+		// services table tracks what may hold instances.
+		if svc.Kind == config.ServiceKindProxy {
+			continue
+		}
 		serviceID, err := ids.New("svc")
 		if err != nil {
 			return err

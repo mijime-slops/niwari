@@ -193,31 +193,10 @@ func (m *Manager) UserBudget(ctx context.Context, userID string) (llmkey.KeyBudg
 	return budget, true
 }
 
-// DashboardConfig reports the backend administration UI. The bool is false
-// when the provider does not expose a dashboard or its origin cannot be
-// resolved; in the latter case the returned Dashboard keeps the configured
-// address so the caller can distinguish "disabled" from "misconfigured" and
-// fail startup as before.
-func (m *Manager) DashboardConfig() (llmkey.Dashboard, bool) {
-	provider, ok := m.keys.(llmkey.DashboardProvider)
-	if !ok {
-		return llmkey.Dashboard{}, false
-	}
-	dashboard, err := provider.DashboardConfig()
-	if err != nil {
-		m.log.Warn("read LLM dashboard config failed", "error", err)
-		if dashboard.Addr == "" {
-			dashboard.Addr = m.cfg.OtariProxyAddr
-		}
-		return dashboard, false
-	}
-	return dashboard, true
-}
-
 // DashboardCredential returns the backend sign-in credential used for the
-// dashboard proxy's invisible operator sign-in.
+// Otari dashboard service's invisible operator sign-in.
 func (m *Manager) DashboardCredential() map[string]any {
-	provider, ok := m.keys.(llmkey.DashboardProvider)
+	provider, ok := m.keys.(llmkey.CredentialProvider)
 	if !ok {
 		return nil
 	}

@@ -148,6 +148,12 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "no service is mounted here")
 		return
 	}
+	// Proxy services own no container; everything below is the per-instance
+	// container flow.
+	if def.Kind == config.ServiceKindProxy {
+		s.handleServiceProxy(w, r, def, trimmed, matchedMount)
+		return
+	}
 	trackActive := !isEventStream(trimmed)
 	// An admin viewing another user's containers proxies as that user.
 	proxyUser := effectiveUser(session)
@@ -261,6 +267,142 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// handleServiceProxy forwards one request to a proxy-kind service's
+// upstream. The gateway contributes its session and role gates and otherwise
+// stays out of the way: the gateway's own cookies and CSRF token never
+// leave, every other cookie (the upstream's own session above all) passes
+// through untouched, and so do the upstream's Set-Cookie headers.
+func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def config.ServiceDef, trimmed string, matchedMount bool) {
+	session := sessionFrom(r)
+	if !def.AllowsRole(session.User.Role) {
+		if isNavigation(r) {
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.service_forbidden", def.Title)
+			s.render(w, r, http.StatusForbidden, "error.html", data)
+			return
+		}
+		writeJSONError(w, http.StatusForbidden, s.tr(r, "error.service_forbidden", def.Title))
+		return
+	}
+	if !def.Enabled {
+		s.log.Warn("disabled proxy service requested", "user", session.UserID, "service", def.Name)
+		data := s.viewDataFor(r, session)
+		data.Error = s.tr(r, "error.service_start", def.Title)
+		s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
+		return
+	}
+	if def.OtariDashboard {
+		s.ensureOtariSession(w, r, def.Upstream)
+	}
+	target := &url.URL{Scheme: def.Upstream.Scheme, Host: def.Upstream.Host, Path: def.Upstream.Path}
+	user, password, injectBasic := def.BasicCredential()
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			// SetURL joins the upstream's base path (if any) with the
+			// mount-stripped request path. The outbound Host header keeps
+			// the upstream's own host, as the old dashboard listener did:
+			// the upstream is its own origin, not a backend generated for
+			// the gateway's public host.
+			pr.SetURL(target)
+			proxyCookies(pr.Out.Header)
+			pr.Out.Header.Del("X-CSRF-Token")
+			pr.Out.Header.Del(serviceHeader)
+			if injectBasic {
+				pr.Out.SetBasicAuth(user, password)
+			}
+			pr.SetXForwarded()
+			// SetXForwarded derives the scheme from the direct connection,
+			// which is the local TLS terminator; keep honoring the scheme
+			// it reports, as everywhere else.
+			pr.Out.Header.Set("X-Forwarded-Proto", forwardedProto(pr.In))
+			if s.cfg.ControlPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
+				// The panel is injected into HTML navigations, which needs
+				// the body uncompressed.
+				pr.Out.Header.Set("Accept-Encoding", "identity")
+			}
+		},
+		FlushInterval: -1,
+	}
+	transport, tracker := s.trackedTransport(session.UserID)
+	defer tracker.close()
+	proxy.Transport = telemetry.HTTPTransport(transport)
+	rootFallback := trimmed == r.URL.Path
+	secrets := proxyResponseSecrets(def)
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		// An injected credential is the gateway's own; hide its challenge.
+		// A service without one keeps its WWW-Authenticate so its sign-in
+		// flow (the Otari dashboard's) still works.
+		if injectBasic {
+			resp.Header.Del("WWW-Authenticate")
+		}
+		// Root responses depend on the caller (header selection, per-user
+		// default root), so keep any cache honest about it.
+		if rootFallback {
+			resp.Header.Add("Vary", serviceHeader)
+			resp.Header.Add("Vary", "Cookie")
+		}
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			tracker.setDeadline(time.Unix(session.ExpiresAt, 0))
+		}
+		scrubSecrets(resp, secrets)
+		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
+			injectControlPanel(resp, s.controlPanel(session, languageFrom(r)))
+		}
+		return nil
+	}
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		s.log.Warn("proxy service error", "user", session.UserID, "service", def.Name, "error", err)
+		http.Error(w, def.Title+" upstream is unavailable", http.StatusBadGateway)
+	}
+	if matchedMount {
+		http.StripPrefix(def.StripPrefix(), proxy).ServeHTTP(w, r)
+		return
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+// proxyResponseSecrets lists the values the gateway itself hands to a proxy
+// upstream: only the injected Basic password, when the service uses one. A
+// backend that echoes it back in JSON must not reach the client's browser.
+func proxyResponseSecrets(def config.ServiceDef) []string {
+	_, password, ok := def.BasicCredential()
+	if !ok || len(password) < minImplicitSecretLen {
+		return nil
+	}
+	return secretSpellings(password)
+}
+
+// proxyCookies removes the gateway session cookies from a forwarded request;
+// every other cookie (an upstream's own session above all) is passed through
+// untouched.
+func proxyCookies(header http.Header) {
+	values := header.Values("Cookie")
+	if len(values) == 0 {
+		return
+	}
+	drop := map[string]bool{sessionCookieName: true}
+	for _, name := range legacySessionCookieNames {
+		drop[name] = true
+	}
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, part := range strings.Split(value, ";") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
+			if !drop[name] {
+				kept = append(kept, part)
+			}
+		}
+	}
+	header.Del("Cookie")
+	if len(kept) > 0 {
+		header.Set("Cookie", strings.Join(kept, "; "))
+	}
 }
 
 // touchWhileStreaming bumps an instance's activity clock once a minute

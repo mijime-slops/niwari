@@ -1,5 +1,5 @@
 [Unit]
-Description=Niwari - tailnet-only multi-user OpenCode and DeepSeek Harness gateway
+Description=Niwari - tailnet-only multi-user OpenCode, DeepSeek Harness and Hermes Agent gateway
 After=network-online.target otari.service
 Wants=network-online.target otari.service
 

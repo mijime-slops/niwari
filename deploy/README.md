@@ -32,20 +32,21 @@ models users may call on the Otari dashboard's Hosted providers page; the
 optional `NIWARI_OTARI_ALLOWED_MODELS` pushes a key-level allow-list instead,
 which does not apply to models served only through a hosted provider instance.
 
-To reach the Otari dashboard itself through Niwari, set
-`NIWARI_OTARI_PROXY_ADDR=127.0.0.1:8081` in `gateway.env` and expose it with a
-second serve port:
+To reach the Otari dashboard itself through Niwari, no extra port is
+needed anymore: when the LLM backend is otari, Niwari automatically adds an
+admin-only "otari" root proxy service. Administrators open `/otari` (or the
+home card), which makes the dashboard their default root; the dashboard is a
+SPA with absolute paths, so it is served at the origin root rather than a
+sub-path. With `NIWARI_OTARI_SIGNIN_EMAIL` and `NIWARI_OTARI_SIGNIN_PASSWORD`
+set to the operator account, Niwari also signs the administrator in
+server-side and hands the dashboard session over on the same response, so no
+Otari login form appears; without them the dashboard keeps its own sign-in.
+The dashboard upstream is derived from `NIWARI_OTARI_ADMIN_URL` (default
+`NIWARI_LLM_BASE_URL`); set the admin URL to `http://127.0.0.1:8000` to keep
+containers on the Tailscale address while the proxy goes over loopback.
 
-```bash
-tailscale serve --bg --https=8444 127.0.0.1:8081
-```
-
-Only Niwari administrators get through. With `NIWARI_OTARI_SIGNIN_EMAIL`
-and `NIWARI_OTARI_SIGNIN_PASSWORD` set to the operator account, Niwari also
-signs the administrator in server-side and hands the dashboard session over on
-the same response, so no Otari login form appears; without them the dashboard
-keeps its own sign-in. The dashboard is a SPA with absolute paths, so it is
-proxied on a dedicated port instead of a sub-path.
+The retired `NIWARI_OTARI_PROXY_ADDR` second-listener setup should be
+removed from `gateway.env` and from `tailscale serve`.
 
 ## Niwari
 
@@ -137,3 +138,44 @@ first use:
 cd /data/workspace/src/niwari
 mise install
 ```
+
+## Hermes Agent image
+
+[`hermes.Containerfile`](hermes.Containerfile) adapts the official
+[`nousresearch/hermes-agent`](https://hub.docker.com/r/nousresearch/hermes-agent)
+image for Niwari:
+
+```bash
+cd ~/src/niwari
+podman build -f deploy/hermes.Containerfile -t localhost/hermes-agent:local .
+```
+
+The upstream image expects to start as root under s6 and rejects an arbitrary
+`--user`, while Niwari runs containers as `1000:1000` with a read-only root
+filesystem and a writable `/data` volume. The derived image replaces the s6
+entrypoint with a small non-root launcher, keeps all state under `/data`, and
+runs the dashboard on loopback. nginx listens on the service port, checks the
+per-instance Basic credential Niwari injects (`OPENCODE_PASSWORD`), and proxies
+to the dashboard over loopback, so the dashboard's own login form is not used.
+nginx also presents a loopback `Host`/`Origin` to Hermes' DNS-rebinding guard;
+using `dashboard.public_url` instead would satisfy the guard but re-enable
+Hermes' own login gate, defeating the single sign-in.
+
+The service definition is in
+[`services.example.toml`](services.example.toml). It is a root service with
+`aliases = ["/hermes"]` because the dashboard serves root-absolute assets.
+The first boot copies the rendered `config_file` to `/data/config.yaml`; it
+points the model at Niwari's OpenAI-compatible endpoint and leaves the key as
+`${NIWARI_LLM_API_KEY}`. Later edits made in the dashboard survive restarts.
+Set messaging credentials (for example Gmail IMAP/SMTP) from the dashboard or
+the shell API after the first login. Hermes Agent's data includes sessions,
+memories, skills, cron jobs, and `.env` secrets, so back up its instance volume
+like the gateway database.
+
+The example keeps `idle_timeout = "2h"` like the other services. Hermes' gateway
+also ticks cron jobs and messaging pollers, so if you rely on scheduled or email
+runs, raise `idle_timeout` (for example `"8760h"`) or keep the instance active;
+Niwari stops an idle container and its gateway with it.
+
+The image is pinned to the upstream `v0.23.6` manifest digest. To follow
+upstream, bump the tag and digest in the Containerfile and rebuild.

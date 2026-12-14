@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mijime-slops/niwari/internal/auth"
 )
 
 func TestDefaultServices(t *testing.T) {
@@ -51,6 +53,104 @@ func TestDefaultDSHEnabledRequiresLLM(t *testing.T) {
 	dsh, ok := cfg.ServiceByName("dsh")
 	if !ok || !dsh.Enabled || dsh.Auth != ServiceAuthToken {
 		t.Fatalf("dsh = %+v ok=%v", dsh, ok)
+	}
+}
+
+func TestParseHermesService(t *testing.T) {
+	data := []byte(`
+[[service]]
+name         = "hermes"
+image        = "localhost/hermes-agent:local"
+port         = 9120
+path         = "/"
+aliases      = ["/hermes"]
+auth         = "basic"
+health       = { method = "GET", path = "/api/health", auth = true }
+tmp_exec     = true
+
+[[service.config_file]]
+target = "/config/hermes-seed.yaml"
+content = '''
+{{- if .LLMBaseURL }}
+model:
+  default: "{{ .LLMModel }}"
+  provider: custom
+  base_url: "{{ .LLMBaseURL }}"
+  api_key: ${NIWARI_LLM_API_KEY}
+  context_length: 200000
+  extra_headers:
+    x-opencode-session: "ses_niwari_{{ .InstanceID }}"
+{{- end }}
+'''
+`)
+	defs, err := ParseServices(data, 30*time.Minute, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) != 1 {
+		t.Fatalf("defs = %d", len(defs))
+	}
+	hermes := defs[0]
+	if hermes.Name != "hermes" || hermes.Path != "/" || hermes.Auth != ServiceAuthBasic {
+		t.Fatalf("hermes = %+v", hermes)
+	}
+	if !hermes.RootCapable || hermes.RootDefault {
+		t.Fatalf("root flags = %+v", hermes)
+	}
+	if len(hermes.Aliases) != 1 || hermes.Aliases[0] != "/hermes" {
+		t.Fatalf("aliases = %v", hermes.Aliases)
+	}
+	if !hermes.TmpExec {
+		t.Fatal("tmp_exec must be honored")
+	}
+	if len(hermes.ConfigFiles) != 1 {
+		t.Fatalf("config files = %d", len(hermes.ConfigFiles))
+	}
+	rendered, err := hermes.ConfigFiles[0].Render(ConfigFileData{
+		LLMBaseURL: "http://127.0.0.1:8080/api/v1",
+		LLMModel:   "deepseek-v4.1-flash",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`default: "deepseek-v4.1-flash"`,
+		`base_url: "http://127.0.0.1:8080/api/v1"`,
+		"api_key: ${NIWARI_LLM_API_KEY}",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("rendered config missing %q:\n%s", want, rendered)
+		}
+	}
+	empty, err := hermes.ConfigFiles[0].Render(ConfigFileData{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(empty) != "" {
+		t.Fatalf("empty LLM config must render blank, got %q", empty)
+	}
+}
+
+func TestExampleServicesFileLoads(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "services.example.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs, err := ParseServices(data, 30*time.Minute, "")
+	if err != nil {
+		t.Fatalf("deploy/services.example.toml does not parse: %v", err)
+	}
+	found := false
+	for _, def := range defs {
+		if def.Name == "hermes" {
+			found = true
+			if def.Path != "/" || def.Auth != ServiceAuthBasic || len(def.ConfigFiles) != 1 {
+				t.Fatalf("hermes example = %+v", def)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("hermes example is missing")
 	}
 }
 
@@ -435,5 +535,225 @@ health = { method = "HEAD", path = "/manifest.webmanifest" }
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: err=%v want~%q", name, err, tc.want)
 		}
+	}
+}
+
+func TestParseProxyService(t *testing.T) {
+	const password = "shared-hermes-password"
+	t.Setenv("NIWARI_HERMES_PASSWORD", password)
+	data := []byte(`
+[[service]]
+name     = "hermes-shared"
+title    = "共有Hermes"
+kind     = "proxy"
+upstream = "http://100.64.0.1:9120"
+path     = "/"
+aliases  = ["/hermes-shared"]
+roles    = ["Member", "admin"]
+
+[[service]]
+name     = "tool"
+kind     = "proxy"
+upstream = "http://127.0.0.1:8000/base"
+path     = "/tool/"
+auth     = "basic"
+username = "tooluser"
+password_env = "NIWARI_HERMES_PASSWORD"
+roles    = ["admin"]
+enabled  = false
+`)
+	defs, err := ParseServices(data, 30*time.Minute, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) != 2 {
+		t.Fatalf("defs = %d", len(defs))
+	}
+	shared := defs[0]
+	if shared.Kind != ServiceKindProxy || shared.Path != "/" || !shared.RootCapable || shared.RootDefault {
+		t.Fatalf("shared = %+v", shared)
+	}
+	if shared.Upstream == nil || shared.Upstream.String() != "http://100.64.0.1:9120" {
+		t.Fatalf("upstream = %+v", shared.Upstream)
+	}
+	if shared.Auth != "" || shared.Image != "" || shared.Port != 0 {
+		t.Fatalf("container fields leaked in: %+v", shared)
+	}
+	// Roles are normalized to lower case; the empty list means everyone.
+	if len(shared.Roles) != 2 || shared.Roles[0] != auth.RoleMember || shared.Roles[1] != auth.RoleAdmin {
+		t.Fatalf("roles = %v", shared.Roles)
+	}
+	if !shared.AllowsRole(auth.RoleMember) || !shared.AllowsRole(auth.RoleAdmin) {
+		t.Fatal("shared hermes must allow both roles")
+	}
+	if shared.OtariDashboard {
+		t.Fatal("user-defined service must not run the otari sign-in")
+	}
+
+	tool := defs[1]
+	if tool.Enabled {
+		t.Fatal("enabled must be honored")
+	}
+	if !tool.AllowsRole(auth.RoleAdmin) || tool.AllowsRole(auth.RoleMember) {
+		t.Fatalf("tool roles = %v", tool.Roles)
+	}
+	user, pass, ok := tool.BasicCredential()
+	if !ok || user != "tooluser" || pass != password {
+		t.Fatalf("basic credential = %q/%q ok=%v", user, pass, ok)
+	}
+	if _, _, ok := shared.BasicCredential(); ok {
+		t.Fatal("credential-less proxy reports a credential")
+	}
+	// A base path on the upstream is preserved for the forwarder to join.
+	if tool.Upstream.Path != "/base" {
+		t.Fatalf("upstream base path = %q", tool.Upstream.Path)
+	}
+
+	cfg := Default()
+	cfg.Services = append(DefaultServices(cfg), defs...)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("proxy services invalid: %v", err)
+	}
+}
+
+func TestParseProxyServiceRejects(t *testing.T) {
+	bad := map[string]struct {
+		doc  string
+		want string
+	}{
+		"missing upstream":   {"kind = \"proxy\"\npath = \"/a/\"", "must be an absolute http or https URL"},
+		"relative upstream":  {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"otari:8000\"", "must be an absolute http or https URL"},
+		"query in upstream":  {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1/?x=1\"", "query or fragment"},
+		"image set":          {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nimage = \"x:1\"", "must not set image"},
+		"port set":           {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nport = 5000", "must not set port"},
+		"command set":        {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\ncommand = [\"x\"]", "must not set command"},
+		"env set":            {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nenv = { A = \"b\" }", "must not set env"},
+		"mount set":          {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\n[[service.mount]]\nhost = \"/tmp\"\ntarget = \"/x\"", "must not set mount"},
+		"health set":         {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nhealth = { method = \"GET\", path = \"/x\" }", "must not set health"},
+		"idle set":           {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nidle_timeout = \"2h\"", "must not set idle_timeout"},
+		"token auth":         {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nauth = \"token\"", "must use auth"},
+		"root_default":       {"kind = \"proxy\"\npath = \"/\"\nupstream = \"http://h:1\"\naliases = [\"/p\"]\nroot_default = true", "cannot set root_default"},
+		"basic without env":  {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nauth = \"basic\"", "requires password_env"},
+		"env not set in os":  {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nauth = \"basic\"\npassword_env = \"NIWARI_MISSING_PW\"", "is not set in the gateway environment"},
+		"password_env alone": {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\npassword_env = \"X\"", "password_env requires"},
+		"username alone":     {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nusername = \"u\"", "username requires"},
+		"bad role":           {"kind = \"proxy\"\npath = \"/a/\"\nupstream = \"http://h:1\"\nroles = [\"owner\"]", "must be"},
+		"bad kind":           {"kind = \"sidecar\"\npath = \"/a/\"\nupstream = \"http://h:1\"", "kind must be"},
+	}
+	for name, tc := range bad {
+		_, err := ParseServices([]byte("[[service]]\nname = \"svc\"\n"+tc.doc), time.Minute, "")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: err=%v want~%q", name, err, tc.want)
+		}
+	}
+}
+
+func TestAppendBuiltinServices(t *testing.T) {
+	base := func() *Config {
+		cfg := Default()
+		cfg.LLMBackend = "shared"
+		return &cfg
+	}
+
+	// A non-otari backend gets nothing.
+	cfg := base()
+	if err := AppendBuiltinServices(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.ServiceByName("otari"); ok {
+		t.Fatal("shared backend gained an otari service")
+	}
+
+	// The otari backend gains the admin-only dashboard service.
+	cfg = base()
+	cfg.LLMBackend = "otari"
+	cfg.LLMKeyMode = "per-user"
+	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
+	cfg.OtariMasterKey = "mk-test"
+	if err := AppendBuiltinServices(cfg); err != nil {
+		t.Fatal(err)
+	}
+	def, ok := cfg.ServiceByName("otari")
+	if !ok {
+		t.Fatal("built-in otari service missing")
+	}
+	if def.Kind != ServiceKindProxy || !def.OtariDashboard || def.Path != "/" || len(def.Aliases) != 1 || def.Aliases[0] != "/otari" {
+		t.Fatalf("otari def = %+v", def)
+	}
+	if !def.AllowsRole(auth.RoleAdmin) || def.AllowsRole(auth.RoleMember) {
+		t.Fatalf("otari roles = %v", def.Roles)
+	}
+	if def.Upstream == nil || def.Upstream.String() != "http://127.0.0.1:8000" {
+		t.Fatalf("otari upstream = %+v", def.Upstream)
+	}
+	if def.RootDefault {
+		t.Fatal("the built-in otari service must not be root_default")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("appended services invalid: %v", err)
+	}
+
+	// An OtariAdminURL pointing at loopback keeps containers on the shared
+	// address while the dashboard proxy goes direct.
+	cfg = base()
+	cfg.LLMBackend = "otari"
+	cfg.LLMKeyMode = "per-user"
+	cfg.LLMBaseURL = "http://100.64.0.1:8000/api/v1"
+	cfg.OtariAdminURL = "http://127.0.0.1:8000/api/v1"
+	cfg.OtariMasterKey = "mk-test"
+	if err := AppendBuiltinServices(cfg); err != nil {
+		t.Fatal(err)
+	}
+	def, _ = cfg.ServiceByName("otari")
+	if def.Upstream.String() != "http://127.0.0.1:8000" {
+		t.Fatalf("admin URL upstream = %q", def.Upstream)
+	}
+
+	// A user-defined otari service suppresses the built-in one.
+	cfg = base()
+	cfg.LLMBackend = "otari"
+	cfg.LLMKeyMode = "per-user"
+	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
+	cfg.OtariMasterKey = "mk-test"
+	cfg.Services = append(cfg.Services, ServiceDef{Name: "otari", Kind: ServiceKindProxy, Path: "/", Aliases: []string{"/otari"}, Enabled: true, RootCapable: true})
+	if err := AppendBuiltinServices(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Services) != 3 {
+		t.Fatalf("built-in appended over a user definition: %+v", cfg.Services)
+	}
+	if cfg.Services[2].OtariDashboard {
+		t.Fatal("the user definition was replaced by the built-in one")
+	}
+}
+
+func TestLoadServicesAppendsBuiltinOtari(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.toml")
+	data := []byte(`
+[[service]]
+name = "opencode"
+image = "ghcr.io/anomalyco/opencode:2.4.2"
+port = 4096
+path = "/"
+root_default = true
+aliases = ["/opencode"]
+`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NIWARI_SERVICES_FILE", path)
+	t.Setenv("NIWARI_LLM_BACKEND", "otari")
+	t.Setenv("NIWARI_LLM_BASE_URL", "http://127.0.0.1:8000/api/v1")
+	t.Setenv("NIWARI_OTARI_MASTER_KEY", "mk-test")
+	cfg := Default()
+	if err := LoadServices(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.ServiceByName("otari"); !ok {
+		t.Fatalf("file load dropped the built-in otari service: %+v", cfg.Services)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("services invalid: %v", err)
 	}
 }
