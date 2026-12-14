@@ -227,6 +227,46 @@ OpenCodeやdshの画面（HTMLの画面遷移）の最上部中央に、庭モ�
 - `NIWARI_CONTROL_PANEL=false` で無効化できます
 - サービスのCSPがインラインstyleを禁止している場合、パネルは素の見た目になります（リンク・ボタンは動作します）
 
+## 転送ファイルAPI（/niwari/transfer）
+
+Museなどの外部エージェントとインスタンス間でファイルを受け渡すための、転送専用のAPIです。対象は自分のインスタンス内の `/data/transfer/` ディレクトリだけ（なければアップロード時に作成）。ワークスペース全体はAPIから見えません。base64をプロンプトに貼る運用を置き換えることを想定しています。
+
+| エンドポイント | メソッド | CSRF | 挙動 |
+|---|---|---|---|
+| `/niwari/transfer/<name>` | PUT | 必須 | リクエストボディの生バイナリをそのままファイルへ。同名ファイルは上書き |
+| `/niwari/transfer/<name>` | GET | 不要 | 生バイナリでダウンロード（`application/octet-stream`、Content-Length付き） |
+| `/niwari/transfer` | GET | 不要 | 一覧（JSON） |
+| `/niwari/transfer/<name>` | DELETE | 必須 | 削除。存在しなければ404 |
+
+- **認証**: shell API（`POST /niwari/shell/exec`）と同じ方式。`niwari_session` Cookieのセッション認証に加え、状態を変えるPUT/DELETEには `X-CSRF-Token` ヘッダーでCSRFトークンを渡します。トークンは `/niwari/home` のHTML内 `csrf-token` metaタグから取得します。未ログインのリクエストは（shell APIと同じく）ログイン画面への303リダイレクトになります
+- **インスタンス解決**: shell APIと同じ規則。インスタンスを複数持っていて既定rootに該当がない場合だけ `?instance_id=` クエリで指定します（他人のインスタンスIDは404）
+- **サイズ上限**: 1ファイル100MB。Content-Lengthでの事前チェックとストリーミング中のチェックの両方で413を返します。上限を超えたアップロードが既存ファイルを壊すことはありません（一時ファイルに書き込んだ後にアトミックに置換するため）
+- **ファイル名の規則**: 単一セグメントのみ。空名、`.`、`..`、スラッシュ（URLエンコードされた `%2F` もデコード後に拒否）、バックスラッシュ、制御文字、不正UTF-8、255バイト超は400で拒否します
+- **一覧の形式**: `{"instance_id":"ins_...","files":[{"name":"report.pdf","size":1234,"modified_at":1734048000}, ...]}`（名前順）
+- **監査ログ**: `transfer_upload` / `transfer_download` / `transfer_list` / `transfer_delete` を記録します。detailにはファイル名とサイズのみ入り、**ファイル内容は記録されません**
+- 古いファイルの自動削除は行いません。転送ディレクトリの掃除は利用者側で行ってください
+- ドットから始まる名前（`.hidden` など）はアップロード・ダウンロードはできますが一覧には出ません
+
+```bash
+BASE=https://niwari.example.ts.net:8443
+
+# 1. ログインしてCookieを保存し、CSRFトークンを取り出す
+curl -fsS -c jar -d 'username=muse&password=…' "$BASE/niwari/login" -o /dev/null
+CSRF=$(curl -fsS -b jar "$BASE/niwari/home" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p')
+
+# 2. アップロード（生バイナリ）
+curl -fsS -b jar -H "X-CSRF-Token: $CSRF" -T report.pdf "$BASE/niwari/transfer/report.pdf"
+
+# 3. ダウンロード
+curl -fsS -b jar -o report.pdf "$BASE/niwari/transfer/report.pdf"
+
+# 4. 一覧
+curl -fsS -b jar "$BASE/niwari/transfer"
+
+# 5. 削除
+curl -fsS -b jar -X DELETE -H "X-CSRF-Token: $CSRF" "$BASE/niwari/transfer/report.pdf"
+```
+
 ## 自動起動・自動停止
 
 - 各サービスへのアクセス時に、既存Volumeを使ってコンテナを起動

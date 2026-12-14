@@ -2,10 +2,18 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 )
+
+// ErrFileNotFound reports a path inside a container that is missing or not
+// a regular file. The runtime returns it for ordinary misses (an exit-1
+// existence probe) so callers can answer 404 without guessing whether the
+// runtime itself is broken.
+var ErrFileNotFound = errors.New("file not found")
 
 type Status string
 
@@ -107,6 +115,13 @@ type ExecResult struct {
 	StderrTruncated bool
 }
 
+// FileInfo describes one regular file in a container directory.
+type FileInfo struct {
+	Name    string // base name within the listed directory
+	Size    int64  // bytes
+	ModTime int64  // unix seconds
+}
+
 // Runtime returns a loopback host:port endpoint for a running container.
 // Rootless Podman publishes only to 127.0.0.1 so the gateway can reach it.
 type Runtime interface {
@@ -121,6 +136,23 @@ type Runtime interface {
 	// capturing stdout and stderr separately. Each stream is capped at
 	// maxOutput bytes (<= 0 means no cap).
 	Exec(ctx context.Context, containerName, command string, maxOutput int) (ExecResult, error)
+	// WriteFile streams r into path inside the container, creating the
+	// parent directory when missing. Implementations must not leave a
+	// truncated target behind when r fails partway (write to a sibling
+	// temp file and rename over the target once the stream completes).
+	WriteFile(ctx context.Context, containerName, path string, r io.Reader) error
+	// ReadFile streams the contents of path out of the container; the
+	// caller closes the returned reader.
+	ReadFile(ctx context.Context, containerName, path string) (io.ReadCloser, error)
+	// FileSize reports the byte size of a regular file at path. A missing
+	// path yields ErrFileNotFound, not a generic failure.
+	FileSize(ctx context.Context, containerName, path string) (int64, error)
+	// ListFiles lists the regular files directly inside dir, sorted by
+	// name. Dot-prefixed entries may be skipped.
+	ListFiles(ctx context.Context, containerName, dir string) ([]FileInfo, error)
+	// RemoveFile deletes path inside the container. A missing file is not
+	// an error; callers that care gate the call on FileSize.
+	RemoveFile(ctx context.Context, containerName, path string) error
 }
 
 func NormalizeStatus(status string) Status {

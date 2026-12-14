@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -321,6 +323,114 @@ func TestNiwariPodmanIntegration(t *testing.T) {
 	}
 	if stat, ok := probeInfo.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Getuid()) {
 		t.Fatalf("mounted probe not owned by the gateway user: %+v", probeInfo.Sys())
+	}
+
+	// The transfer file API round-trips a binary payload through the real
+	// podman exec pipeline (tee/mv/cat/wc/stat/rm) against the container.
+	_, homePage := doRequest(t, client, http.MethodGet, httpServer.URL+"/niwari/home", nil)
+	csrfMatch := metaCSRFPattern.FindStringSubmatch(homePage)
+	if len(csrfMatch) != 2 {
+		t.Fatal("CSRF meta tag not found in home page")
+	}
+	transferCSRF := csrfMatch[1]
+	payload := []byte("niwari podman transfer \x00\xff round trip")
+	uploadReq, err := http.NewRequestWithContext(ctx, http.MethodPut, httpServer.URL+"/niwari/transfer/probe.bin", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadReq.Header.Set("X-CSRF-Token", transferCSRF)
+	uploadResp, err := client.Do(uploadReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadBody, _ := io.ReadAll(uploadResp.Body)
+	uploadResp.Body.Close()
+	if uploadResp.StatusCode != http.StatusOK {
+		t.Fatalf("transfer upload: status=%d body=%s", uploadResp.StatusCode, uploadBody)
+	}
+	downloadReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/niwari/transfer/probe.bin", nil)
+	downloadResp, err := client.Do(downloadReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloadBody, _ := io.ReadAll(downloadResp.Body)
+	downloadResp.Body.Close()
+	if downloadResp.StatusCode != http.StatusOK || !bytes.Equal(downloadBody, payload) {
+		t.Fatalf("transfer download: status=%d body=%q", downloadResp.StatusCode, downloadBody)
+	}
+	if downloadResp.Header.Get("Content-Length") != strconv.Itoa(len(payload)) {
+		t.Fatalf("transfer download content-length = %q", downloadResp.Header.Get("Content-Length"))
+	}
+	listResp, listBody := doRequest(t, client, http.MethodGet, httpServer.URL+"/niwari/transfer", nil)
+	if listResp.StatusCode != http.StatusOK || !strings.Contains(listBody, `"probe.bin"`) || !strings.Contains(listBody, strconv.Itoa(len(payload))) {
+		t.Fatalf("transfer list: status=%d body=%s", listResp.StatusCode, listBody)
+	}
+
+	// An upload that streams past the cap is refused, and the previous file
+	// survives byte-for-byte (the write goes to a temp file that is never
+	// renamed over the target). The cap is a package variable, so shrink
+	// it for this section and restore it right after.
+	originalCap := transferMaxSize
+	transferMaxSize = 16
+	keepReq, _ := http.NewRequestWithContext(ctx, http.MethodPut, httpServer.URL+"/niwari/transfer/keepme.bin", strings.NewReader("keep"))
+	keepReq.Header.Set("X-CSRF-Token", transferCSRF)
+	keepResp, err := client.Do(keepReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepResp.Body.Close()
+	if keepResp.StatusCode != http.StatusOK {
+		t.Fatalf("small upload under shrunk cap: status=%d", keepResp.StatusCode)
+	}
+	bigReq, _ := http.NewRequestWithContext(ctx, http.MethodPut, httpServer.URL+"/niwari/transfer/keepme.bin", &opaqueReader{strings.NewReader(strings.Repeat("x", 32))})
+	bigReq.Header.Set("X-CSRF-Token", transferCSRF)
+	bigResp, err := client.Do(bigReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigBody, _ := io.ReadAll(bigResp.Body)
+	bigResp.Body.Close()
+	transferMaxSize = originalCap
+	if bigResp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized upload: status=%d body=%s", bigResp.StatusCode, bigBody)
+	}
+	afterReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/niwari/transfer/keepme.bin", nil)
+	afterResp, err := client.Do(afterReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterBody, _ := io.ReadAll(afterResp.Body)
+	afterResp.Body.Close()
+	if afterResp.StatusCode != http.StatusOK || string(afterBody) != "keep" {
+		t.Fatalf("file after a failed overwrite: status=%d body=%q", afterResp.StatusCode, afterBody)
+	}
+	// No temp-part leftovers stay behind in the transfer directory.
+	lsOut, err := exec.Command("podman", "exec", mountInstances[0].ContainerName, "ls", "-a", "/data/transfer").CombinedOutput()
+	if err != nil {
+		t.Fatalf("podman exec ls: %v output=%s", err, lsOut)
+	}
+	if strings.Contains(string(lsOut), "niwari-part") {
+		t.Fatalf("temp parts leaked into the transfer directory: %s", lsOut)
+	}
+
+	deleteReq, _ := http.NewRequestWithContext(ctx, http.MethodDelete, httpServer.URL+"/niwari/transfer/probe.bin", nil)
+	deleteReq.Header.Set("X-CSRF-Token", transferCSRF)
+	deleteResp, err := client.Do(deleteReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleteResp.Body.Close()
+	if deleteResp.StatusCode != http.StatusOK {
+		t.Fatalf("transfer delete: status=%d", deleteResp.StatusCode)
+	}
+	goneReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/niwari/transfer/probe.bin", nil)
+	goneResp, err := client.Do(goneReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goneResp.Body.Close()
+	if goneResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("deleted file still downloadable: status=%d", goneResp.StatusCode)
 	}
 
 	instances, err := db.ListInstances(ctx, "")

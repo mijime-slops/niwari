@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,10 +39,21 @@ type stubRuntime struct {
 	execFn   func(context.Context, string, string, int) (runtime.ExecResult, error)
 	execArgs []string
 	execMax  int
+	// files fakes the transfer directory per container, standing in for
+	// the podman exec pipe.
+	files map[string]map[string]stubFile
+	// writeFn, when set, replaces WriteFile's behavior entirely.
+	writeFn func(context.Context, string, string, io.Reader) error
+}
+
+// stubFile is one fake container file; mod is a fake mtime.
+type stubFile struct {
+	data []byte
+	mod  int64
 }
 
 func newStubRuntime(endpoint string) *stubRuntime {
-	return &stubRuntime{states: make(map[string]runtime.Status), endpoint: endpoint}
+	return &stubRuntime{states: make(map[string]runtime.Status), endpoint: endpoint, files: make(map[string]map[string]stubFile)}
 }
 
 // record appends a cleanup call to the shared order log. Callers hold mu.
@@ -101,6 +113,79 @@ func (s *stubRuntime) Exec(ctx context.Context, container, command string, maxOu
 		return fn(ctx, container, command, maxOutput)
 	}
 	return runtime.ExecResult{Stdout: []byte("ok\n")}, nil
+}
+
+func (s *stubRuntime) WriteFile(ctx context.Context, container, path string, r io.Reader) error {
+	s.mu.Lock()
+	fn := s.writeFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, container, path, r)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		s.mu.Lock()
+		s.record("writefail:" + container + ":" + path)
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.files[container] == nil {
+		s.files[container] = make(map[string]stubFile)
+	}
+	s.files[container][path] = stubFile{data: data, mod: time.Now().Unix()}
+	s.record("write:" + container + ":" + path + ":" + strconv.Itoa(len(data)))
+	return nil
+}
+
+func (s *stubRuntime) ReadFile(_ context.Context, container, path string) (io.ReadCloser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, ok := s.files[container][path]
+	if !ok {
+		return nil, runtime.ErrFileNotFound
+	}
+	s.record("read:" + container + ":" + path)
+	return io.NopCloser(bytes.NewReader(file.data)), nil
+}
+
+func (s *stubRuntime) FileSize(_ context.Context, container, path string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, ok := s.files[container][path]
+	if !ok {
+		return 0, runtime.ErrFileNotFound
+	}
+	return int64(len(file.data)), nil
+}
+
+func (s *stubRuntime) ListFiles(_ context.Context, container, dir string) ([]runtime.FileInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prefix := dir + "/"
+	files := make([]runtime.FileInfo, 0)
+	for path, file := range s.files[container] {
+		name := strings.TrimPrefix(path, prefix)
+		if path == name || strings.Contains(name, "/") || strings.HasPrefix(name, ".niwari-part-") {
+			continue
+		}
+		files = append(files, runtime.FileInfo{Name: name, Size: int64(len(file.data)), ModTime: file.mod})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	s.record("list:" + container + ":" + dir)
+	return files, nil
+}
+
+func (s *stubRuntime) RemoveFile(_ context.Context, container, path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.files[container][path]; !ok {
+		return nil // rm -f semantics: a missing file is fine.
+	}
+	delete(s.files[container], path)
+	s.record("remove:" + container + ":" + path)
+	return nil
 }
 
 type testEnv struct {

@@ -501,7 +501,7 @@ func (s *Server) auditEntries(r *http.Request, logs []store.AuditLog, users []st
 // is an ID for user and instance actions and free text for the rest.
 func auditTargetKind(action string) string {
 	switch {
-	case strings.HasPrefix(action, "instance_"), action == "shell_exec":
+	case strings.HasPrefix(action, "instance_"), action == "shell_exec", strings.HasPrefix(action, "transfer_"):
 		return "instance"
 	case action == "csrf_reject":
 		return "path"
@@ -516,7 +516,7 @@ func auditTargetKind(action string) string {
 
 func auditTone(action string) string {
 	switch action {
-	case "user_disable", "user_delete", "instance_delete", "csrf_reject", "passkey_deleted":
+	case "user_disable", "user_delete", "instance_delete", "transfer_delete", "csrf_reject", "passkey_deleted":
 		return "danger"
 	case "user_create", "instance_start", "admin_instance_access", "passkey_registered":
 		return "accent"
