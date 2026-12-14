@@ -1,12 +1,15 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,10 +33,12 @@ type fakeRuntime struct {
 	lastSpec  runtime.Spec
 	execFn    func(context.Context, string, string, int) (runtime.ExecResult, error)
 	execCalls []fakeExecCall
+	// files fakes the transfer directory per container.
+	files map[string]map[string][]byte
 }
 
 func newFakeRuntime() *fakeRuntime {
-	return &fakeRuntime{states: make(map[string]runtime.Status), endpoints: make(map[string]string)}
+	return &fakeRuntime{states: make(map[string]runtime.Status), endpoints: make(map[string]string), files: make(map[string]map[string][]byte)}
 }
 
 func (f *fakeRuntime) Ensure(_ context.Context, spec runtime.Spec) (string, error) {
@@ -103,6 +108,63 @@ func (f *fakeRuntime) Exec(ctx context.Context, container, command string, maxOu
 		return fn(ctx, container, command, maxOutput)
 	}
 	return runtime.ExecResult{Stdout: []byte("ok\n")}, nil
+}
+
+func (f *fakeRuntime) WriteFile(_ context.Context, container, path string, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.files[container] == nil {
+		f.files[container] = make(map[string][]byte)
+	}
+	f.files[container][path] = data
+	return nil
+}
+
+func (f *fakeRuntime) ReadFile(_ context.Context, container, path string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.files[container][path]
+	if !ok {
+		return nil, runtime.ErrFileNotFound
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+func (f *fakeRuntime) FileSize(_ context.Context, container, path string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.files[container][path]
+	if !ok {
+		return 0, runtime.ErrFileNotFound
+	}
+	return int64(len(data)), nil
+}
+
+func (f *fakeRuntime) ListFiles(_ context.Context, container, dir string) ([]runtime.FileInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	prefix := dir + "/"
+	files := make([]runtime.FileInfo, 0)
+	for path, data := range f.files[container] {
+		name := strings.TrimPrefix(path, prefix)
+		if path == name || strings.Contains(name, "/") {
+			continue
+		}
+		files = append(files, runtime.FileInfo{Name: name, Size: int64(len(data))})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	return files, nil
+}
+
+func (f *fakeRuntime) RemoveFile(_ context.Context, container, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.files[container], path)
+	return nil
 }
 
 type testCleanup interface {

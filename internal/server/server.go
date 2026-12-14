@@ -225,6 +225,15 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		mux.HandleFunc("GET /niwari/passkey/{rest...}", http.NotFound)
 	}
 	mux.HandleFunc("POST /niwari/shell/exec", s.requireUser(s.requireCSRF(s.handleShellExec)))
+	// Transfer file API for the instance's /data/transfer directory: raw
+	// binary in and out, session-authenticated like the shell API. The
+	// state-changing verbs also require the session's CSRF token (the
+	// X-CSRF-Token header); the GETs are safe and work with the cookie
+	// alone, which keeps plain curl downloads simple.
+	mux.HandleFunc("PUT /niwari/transfer/{name}", s.transferRoute(s.handleTransferUpload))
+	mux.HandleFunc("DELETE /niwari/transfer/{name}", s.transferRoute(s.handleTransferDelete))
+	mux.HandleFunc("GET /niwari/transfer/{name}", s.requireUser(s.handleTransferDownload))
+	mux.HandleFunc("GET /niwari/transfer", s.requireUser(s.handleTransferList))
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
 	mux.HandleFunc("GET /niwari/admin", s.requireAdmin(s.handleAdmin))
