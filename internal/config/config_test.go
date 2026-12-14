@@ -177,30 +177,13 @@ func TestOtariOriginDerivation(t *testing.T) {
 	}
 }
 
-func TestOtariProxyAddrValidation(t *testing.T) {
+func TestOtariSigninValidation(t *testing.T) {
 	cfg := Default()
 	cfg.LLMBackend = "otari"
 	cfg.LLMKeyMode = "per-user"
 	cfg.OtariMasterKey = "mk-test"
 	cfg.LLMAPIKey = "tk-test"
-	cfg.OtariProxyAddr = "127.0.0.1:8081"
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("proxy address without an LLM gateway URL accepted")
-	}
 	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
-	cfg.LLMAPIKey = "tk-test"
-	cfg.OtariProxyAddr = "not an address"
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("malformed proxy address accepted")
-	}
-	cfg.OtariProxyAddr = cfg.ListenAddr
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("proxy address equal to the listen address accepted")
-	}
-	cfg.OtariProxyAddr = "127.0.0.1:8081"
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("valid proxy address rejected: %v", err)
-	}
 
 	cfg.OtariSigninEmail = "operator@example.com"
 	if err := cfg.Validate(); err == nil {
@@ -295,12 +278,6 @@ func TestLLMBackendValidation(t *testing.T) {
 	cfg.LLMKeyMode = "shared"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("otari backend with shared keys accepted")
-	}
-
-	cfg = Default()
-	cfg.OtariProxyAddr = "127.0.0.1:8081"
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "otari") {
-		t.Fatalf("proxy address without the otari backend: %v", err)
 	}
 }
 

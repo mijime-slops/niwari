@@ -28,7 +28,6 @@ type Otari struct {
 	budgetUSD     float64
 	budgetReset   string
 	allowedModels []string
-	dashboardAddr string
 	signinEmail   string
 	signinPass    string
 	db            *store.DB
@@ -53,7 +52,6 @@ func NewOtari(cfg config.Config, db *store.DB, cipher *auth.Cipher, logger *slog
 		budgetUSD:     cfg.LLMUserBudgetUSD,
 		budgetReset:   cfg.LLMUserBudgetReset,
 		allowedModels: cfg.OtariAllowedModels,
-		dashboardAddr: cfg.OtariProxyAddr,
 		signinEmail:   cfg.OtariSigninEmail,
 		signinPass:    cfg.OtariSigninPass,
 		db:            db,
@@ -61,22 +59,6 @@ func NewOtari(cfg config.Config, db *store.DB, cipher *auth.Cipher, logger *slog
 		log:           logger,
 		client:        &http.Client{Timeout: 20 * time.Second},
 	}
-}
-
-// DashboardConfig describes the Otari administration UI. An empty Addr means
-// the operator did not enable the dashboard proxy; otherwise Origin must be
-// resolvable from the configured management URL.
-func (o *Otari) DashboardConfig() (Dashboard, error) {
-	dashboard := Dashboard{Addr: o.dashboardAddr}
-	if dashboard.Addr == "" {
-		return dashboard, nil
-	}
-	origin, err := (config.Config{OtariAdminURL: o.baseURL}).EffectiveOtariOriginURL()
-	if err != nil {
-		return dashboard, err
-	}
-	dashboard.Origin = origin
-	return dashboard, nil
 }
 
 // DashboardCredential returns the credential the gateway uses for an invisible

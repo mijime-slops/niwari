@@ -44,18 +44,11 @@ type BudgetProvider interface {
 	KeyBudget(ctx context.Context, userID string) (KeyBudget, error)
 }
 
-// Dashboard is the backend's own administration UI, when it has one. Addr is
-// the optional listener Niwari exposes it on; empty means no dashboard.
-type Dashboard struct {
-	Addr   string
-	Origin string
-}
-
-// DashboardProvider is implemented by providers that expose an administration
-// dashboard Niwari can proxy behind its own administrator gate.
-type DashboardProvider interface {
+// CredentialProvider is implemented by providers that hold a sign-in
+// credential for the backend's own administration UI, which the gateway
+// uses for the Otari dashboard's invisible operator sign-in.
+type CredentialProvider interface {
 	Provider
-	DashboardConfig() (Dashboard, error)
 	DashboardCredential() map[string]any
 }
 
@@ -110,19 +103,10 @@ func (f Fallback) KeyBudget(ctx context.Context, userID string) (KeyBudget, erro
 	return KeyBudget{}, fmt.Errorf("primary provider does not report budgets")
 }
 
-// DashboardConfig forwards to the primary provider so the dashboard proxy
-// keeps working when the operator enabled the shared fallback.
-func (f Fallback) DashboardConfig() (Dashboard, error) {
-	if dp, ok := f.Primary.(DashboardProvider); ok {
-		return dp.DashboardConfig()
-	}
-	return Dashboard{}, fmt.Errorf("primary provider does not expose a dashboard")
-}
-
 // DashboardCredential forwards to the primary provider, matching the budget
 // delegation above.
 func (f Fallback) DashboardCredential() map[string]any {
-	if dp, ok := f.Primary.(DashboardProvider); ok {
+	if dp, ok := f.Primary.(CredentialProvider); ok {
 		return dp.DashboardCredential()
 	}
 	return nil

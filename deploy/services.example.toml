@@ -92,7 +92,50 @@ content = '''
 ]
 '''
 
-# Adding a third service: the container must run
+# Hermes Agent: the official Nous Research image, adapted for Niwari in
+# deploy/hermes.Containerfile. The dashboard serves root-absolute assets, so
+# it is a root service and /hermes switches the visitor's default root. The
+# image runs the dashboard on loopback and puts nginx in front of it, so the
+# per-instance Basic credential Niwari injects is the only sign-in; Hermes
+# does not show a second login form.
+[[service]]
+name         = "hermes"
+title        = "Hermes Agent"
+description  = "Nous Researchの常駐エージェント。メール・スケジュール実行など。"
+image        = "localhost/hermes-agent:local"
+port         = 9120
+path         = "/"
+aliases      = ["/hermes"]
+auth         = "basic"
+health       = { method = "GET", path = "/api/health", auth = true }
+idle_timeout = "2h"
+enabled      = true
+# Hermesのツールが/tmpへ書いた一時スクリプトを実行できるようにする。
+tmp_exec     = true
+
+# opencode/dshと同じホストディレクトリを共有する場合（任意）。
+# [[service.mount]]
+# host   = "/home/you/src"
+# target = "/data/workspace/src"
+
+# 初回起動時だけ /data/config.yaml にコピーされるLLM設定。
+# 以降はダッシュボードで編集した内容が優先される。
+[[service.config_file]]
+target = "/config/hermes-seed.yaml"
+content = '''
+{{- if .LLMBaseURL }}
+model:
+  default: "{{ .LLMModel }}"
+  provider: custom
+  base_url: "{{ .LLMBaseURL }}"
+  api_key: ${NIWARI_LLM_API_KEY}
+  context_length: 200000
+  extra_headers:
+    x-opencode-session: "ses_niwari_{{ .InstanceID }}"
+{{- end }}
+'''
+
+# Adding another service: the container must run
 #   <image> serve --hostname 0.0.0.0 --port <port>
 # and accept OPENCODE_PASSWORD-style Basic auth (username = service name),
 # or declare its own command. Path-mounted basic services are also reachable
@@ -120,3 +163,39 @@ content = '''
 # [[service.mount]]
 # host   = "/home/you/src/some-tool"
 # target = "/data/workspace/some-tool"
+
+# Proxy services (kind = "proxy"): the gateway starts no container and
+# forwards to an upstream someone else operates — a shared Hermes, an
+# internal dashboard, any tailnet-only tool. `upstream` is only ever used
+# by the gateway process, so 127.0.0.1 works for same-host backends.
+# `roles` restricts who may open the service (member/admin, default: both);
+# it is valid on container services too. `path = "/"` makes it a root
+# service entered through its alias, which is what root-absolute SPAs need;
+# "/prefix/" mounts strip the prefix before forwarding. `auth = "basic"`
+# injects one fixed credential (username defaults to the service name) read
+# from the password_env variable at startup, for upstreams built from the
+# Niwari Hermes image whose nginx checks Basic auth.
+#
+# Note: the built-in "otari" dashboard service appears automatically when
+# the LLM backend is otari; defining your own service named "otari"
+# suppresses it (and its automatic operator sign-in).
+#
+# [[service]]
+# name     = "hermes-shared"
+# title    = "共有Hermes"
+# description = "全員で共有するHermes Agent。"
+# kind     = "proxy"
+# upstream = "http://127.0.0.1:9120"
+# path     = "/"
+# aliases  = ["/hermes-shared"]
+# auth     = "basic"
+# username = "hermes"
+# password_env = "NIWARI_SHARED_HERMES_PASSWORD"
+# roles    = ["member", "admin"]
+#
+# [[service]]
+# name     = "otari-usage"
+# kind     = "proxy"
+# upstream = "http://127.0.0.1:8000/usage"
+# path     = "/usage/"
+# roles    = ["admin"]

@@ -11,10 +11,8 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -64,12 +62,6 @@ type Server struct {
 	rateMu sync.Mutex
 	rate   map[string]*rateEntry
 	http   *http.Server
-
-	// otariProxy serves the Otari dashboard on its own listener so the
-	// dashboard's absolute /assets and /api/v1 paths keep working; nil when
-	// NIWARI_OTARI_PROXY_ADDR is unset.
-	otariOrigin *url.URL
-	otariProxy  *http.Server
 
 	connectionsMu sync.Mutex
 	connections   map[string]map[*connectionTracker]struct{}
@@ -282,27 +274,6 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 			mux.HandleFunc("GET "+alias+"/{rest...}", s.requireUser(s.handleServiceAlias(def.Path)))
 		}
 	}
-	if dashboard, ok := m.DashboardConfig(); dashboard.Addr != "" {
-		// A non-empty address means the operator asked for the dashboard.
-		// The provider could not resolve its origin, so fail startup as the
-		// configuration is broken rather than silently disabling it.
-		if !ok {
-			return nil, fmt.Errorf("Otari dashboard proxy requires a valid origin URL")
-		}
-		origin, err := parseOtariOrigin(dashboard.Origin)
-		if err != nil {
-			return nil, err
-		}
-		s.otariOrigin = origin
-		otariMux := http.NewServeMux()
-		otariMux.HandleFunc("/", s.requireOtariAdmin(s.handleOtariProxy))
-		s.otariProxy = &http.Server{
-			Addr:              dashboard.Addr,
-			Handler:           telemetry.HTTPHandler(otariMux, "niwari-otari-dashboard"),
-			ReadHeaderTimeout: 15 * time.Second,
-			IdleTimeout:       120 * time.Second,
-		}
-	}
 	s.http = &http.Server{
 		Addr: cfg.ListenAddr, Handler: securityHeaders(telemetry.HTTPHandler(mux, "niwari")),
 		ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second,
@@ -312,18 +283,6 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 
 func (s *Server) ListenAndServe() error {
 	s.log.Info("gateway listening", "address", s.cfg.ListenAddr, "base_url", s.cfg.BaseURL)
-	if s.otariProxy != nil {
-		listener, err := net.Listen("tcp", s.otariProxy.Addr)
-		if err != nil {
-			return fmt.Errorf("listen otari dashboard proxy: %w", err)
-		}
-		s.log.Info("otari dashboard proxy listening", "address", s.otariProxy.Addr, "upstream", s.otariOrigin.String(), "note", "Niwari administrator access only")
-		go func() {
-			if err := s.otariProxy.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				s.log.Error("otari dashboard proxy stopped", "error", err)
-			}
-		}()
-	}
 	err := s.http.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -333,11 +292,6 @@ func (s *Server) ListenAndServe() error {
 
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.closeUserConnections("*")
-	if s.otariProxy != nil {
-		if err := s.otariProxy.Shutdown(ctx); err != nil {
-			s.log.Warn("otari dashboard proxy shutdown failed", "error", err)
-		}
-	}
 	return s.http.Shutdown(ctx)
 }
 
@@ -833,6 +787,11 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		if !def.Enabled {
 			continue
 		}
+		// Cards follow the actor's role; a member never sees services they
+		// cannot open (the admin's view-as target does not change that).
+		if !def.AllowsRole(session.User.Role) {
+			continue
+		}
 		if service, err := s.store.GetServiceByName(r.Context(), def.Name); err == nil && !service.Enabled {
 			continue
 		}
@@ -891,6 +850,14 @@ func (s *Server) handleServiceAlias(path string) http.HandlerFunc {
 func (s *Server) handleRootSwitch(def config.ServiceDef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
+		// The role gate runs before the preference is written so a member
+		// can never pin their root to a service they may not open.
+		if !def.AllowsRole(session.User.Role) {
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.service_forbidden", def.Title)
+			s.render(w, r, http.StatusForbidden, "error.html", data)
+			return
+		}
 		var err error
 		if session.ViewAsUser != nil {
 			// Keep the target's own preference intact: the switch only
@@ -942,7 +909,10 @@ func (s *Server) resolveService(r *http.Request, session *store.Session) (config
 		if !ok {
 			return config.ServiceDef{}, "", false, "unknown service " + name
 		}
-		if def.Auth != config.ServiceAuthBasic {
+		// Proxy services have no per-instance credential to exchange, so
+		// they accept header routing like basic container services; token
+		// services still do not.
+		if def.Kind != config.ServiceKindProxy && def.Auth != config.ServiceAuthBasic {
 			return config.ServiceDef{}, "", false, "service " + name + " does not support header routing"
 		}
 		if !def.Enabled {
@@ -953,19 +923,29 @@ func (s *Server) resolveService(r *http.Request, session *store.Session) (config
 	if session != nil && session.ViewAsUser != nil && session.ViewAsService != "" {
 		// An admin opened a specific instance; keep routing the root to
 		// that service while the view-as session is active.
-		if def, ok := s.cfg.ServiceByName(session.ViewAsService); ok && def.RootCapable && def.Enabled {
+		if def, ok := s.cfg.ServiceByName(session.ViewAsService); ok && def.RootCapable && def.Enabled && def.AllowsRole(session.User.Role) {
 			return def, path, false, ""
 		}
 	}
 	if session != nil && effectiveUser(session).DefaultRoot != "" {
-		if def, ok := s.cfg.ServiceByName(effectiveUser(session).DefaultRoot); ok && def.RootCapable && def.Enabled {
+		if def, ok := s.cfg.ServiceByName(effectiveUser(session).DefaultRoot); ok && def.RootCapable && def.Enabled && def.AllowsRole(session.User.Role) {
 			return def, path, false, ""
 		}
 	}
-	if def, ok := s.cfg.DefaultRoot(); ok {
+	if def, ok := s.cfg.DefaultRoot(); ok && def.AllowsRole(actorRole(session)) {
 		return def, path, false, ""
 	}
 	return config.ServiceDef{}, "", false, ""
+}
+
+// actorRole is the role service access is decided on. It is always the
+// signed-in user's own role; the view-as target only changes whose
+// containers are proxied, never what the actor may reach.
+func actorRole(session *store.Session) string {
+	if session == nil {
+		return ""
+	}
+	return session.User.Role
 }
 
 // handleRootServiceWorker answers the PWA service worker URL of root services

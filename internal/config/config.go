@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -42,7 +41,6 @@ type Config struct {
 	OtariAdminURL           string   // management API base; defaults to LLMBaseURL
 	OtariMasterKey          string   // Otari master key; never handed to containers
 	OtariTenant             string   // prefixes remote user/budget ids
-	OtariProxyAddr          string   // optional admin-only dashboard proxy listener
 	OtariSigninEmail        string   // operator account for the dashboard proxy's auto sign-in
 	OtariSigninPass         string   // operator password for the dashboard proxy's auto sign-in
 	OtariAllowedModels      []string // optional per-key model allow-list pushed to Otari verbatim
@@ -98,7 +96,6 @@ func Default() Config {
 		OtariAdminURL:           env("NIWARI_OTARI_ADMIN_URL", ""),
 		OtariMasterKey:          env("NIWARI_OTARI_MASTER_KEY", ""),
 		OtariTenant:             env("NIWARI_OTARI_TENANT", "niwari"),
-		OtariProxyAddr:          env("NIWARI_OTARI_PROXY_ADDR", ""),
 		OtariSigninEmail:        env("NIWARI_OTARI_SIGNIN_EMAIL", ""),
 		OtariSigninPass:         env("NIWARI_OTARI_SIGNIN_PASSWORD", ""),
 		OtariAllowedModels:      splitEnv("NIWARI_OTARI_ALLOWED_MODELS", ""),
@@ -331,20 +328,6 @@ func (c Config) Validate() error {
 				return fmt.Errorf("Otari admin URL must not contain a query or fragment")
 			}
 		}
-		if strings.TrimSpace(c.OtariProxyAddr) != "" {
-			if strings.ContainsAny(c.OtariProxyAddr, "\r\n") {
-				return fmt.Errorf("Otari proxy address must not contain line breaks")
-			}
-			if _, _, err := net.SplitHostPort(c.OtariProxyAddr); err != nil {
-				return fmt.Errorf("Otari proxy address must be in host:port form")
-			}
-			if c.OtariProxyAddr == c.ListenAddr {
-				return fmt.Errorf("Otari proxy address must differ from the listen address")
-			}
-			if _, err := c.EffectiveOtariOriginURL(); err != nil {
-				return fmt.Errorf("Otari proxy requires the LLM gateway URL: %w", err)
-			}
-		}
 		if (strings.TrimSpace(c.OtariSigninEmail) == "") != (strings.TrimSpace(c.OtariSigninPass) == "") {
 			return fmt.Errorf("Otari sign-in email and password must be set together")
 		}
@@ -356,8 +339,6 @@ func (c Config) Validate() error {
 				return fmt.Errorf("Otari allowed model list contains an invalid entry")
 			}
 		}
-	} else if strings.TrimSpace(c.OtariProxyAddr) != "" {
-		return fmt.Errorf("Otari proxy address requires the \"otari\" LLM backend")
 	}
 	if strings.ContainsAny(c.OpenCodeWorktreeDir, "\r\n") {
 		return fmt.Errorf("OpenCode worktree directory must not contain line breaks")

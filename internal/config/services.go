@@ -5,14 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
+
+	"github.com/mijime-slops/niwari/internal/auth"
+)
+
+// Service kinds. A container service owns a per-user Podman instance; a
+// proxy service owns no container and forwards to a fixed upstream that
+// someone else operates (the Otari dashboard, a shared Hermes, any
+// tailnet-only tool).
+const (
+	ServiceKindContainer = "container"
+	ServiceKindProxy     = "proxy"
 )
 
 // Auth styles the gateway uses against a service container.
@@ -48,6 +61,31 @@ type ServiceDef struct {
 	HealthPath   string
 	HealthAuth   bool
 	Enabled      bool
+
+	// Kind selects the implementation: ServiceKindContainer (the default,
+	// a per-user Podman instance) or ServiceKindProxy (no container, the
+	// gateway forwards to Upstream as-is).
+	Kind string
+
+	// Proxy services (kind = "proxy"): Upstream is the absolute origin the
+	// gateway forwards to. It may carry a base path, which is prepended to
+	// the (mount-stripped) request path.
+	Upstream *url.URL
+
+	// Roles restricts which users may open the service. Empty means every
+	// signed-in user; otherwise each entry must be an auth role. Applies to
+	// both kinds.
+	Roles []string
+
+	// Proxy services with auth = "basic" inject one fixed credential
+	// (username defaults to the service name) instead of the per-instance
+	// secret container services use. The password is read from the
+	// PasswordEnv environment variable at load time so services.toml never
+	// holds it.
+	AuthUsername   string
+	PasswordEnv    string
+	basicPassword  string
+	OtariDashboard bool // built-in only: run the invisible operator sign-in
 
 	// Root services (Path == "/") can be picked as a user's default root;
 	// RootDefault marks the global fallback for users without a preference.
@@ -100,6 +138,29 @@ func (d ServiceDef) StripPrefix() string {
 		return ""
 	}
 	return strings.TrimSuffix(d.Path, "/")
+}
+
+// AllowsRole reports whether a user with the given role may open the
+// service. An empty Roles list allows every signed-in user.
+func (d ServiceDef) AllowsRole(role string) bool {
+	if len(d.Roles) == 0 {
+		return true
+	}
+	return slices.Contains(d.Roles, role)
+}
+
+// BasicCredential returns the fixed credential the gateway injects into
+// every request for a proxy service with auth = "basic". ok is false when
+// the service uses no injected credential (container services resolve
+// theirs per instance instead).
+func (d ServiceDef) BasicCredential() (username, password string, ok bool) {
+	if d.Kind != ServiceKindProxy || d.Auth != ServiceAuthBasic || d.basicPassword == "" {
+		return "", "", false
+	}
+	if d.AuthUsername != "" {
+		return d.AuthUsername, d.basicPassword, true
+	}
+	return d.Name, d.basicPassword, true
 }
 
 // ConfigFileDef declares a file the gateway renders and mounts into the
@@ -156,11 +217,16 @@ type serviceEntry struct {
 	Name         string            `toml:"name"`
 	Title        string            `toml:"title"`
 	Description  string            `toml:"description"`
+	Kind         string            `toml:"kind"`
+	Upstream     string            `toml:"upstream"`
 	Image        string            `toml:"image"`
 	Port         int               `toml:"port"`
 	Path         string            `toml:"path"`
 	Aliases      []string          `toml:"aliases"`
 	Auth         string            `toml:"auth"`
+	Username     string            `toml:"username"`
+	PasswordEnv  string            `toml:"password_env"`
+	Roles        []string          `toml:"roles"`
 	IdleTimeout  string            `toml:"idle_timeout"`
 	Health       *ServiceHealth    `toml:"health"`
 	Enabled      *bool             `toml:"enabled"`
@@ -254,6 +320,7 @@ func DefaultServices(cfg Config) []ServiceDef {
 			Path:         "/",
 			Aliases:      []string{"/opencode"},
 			Auth:         ServiceAuthBasic,
+			Kind:         ServiceKindContainer,
 			RootCapable:  true,
 			RootDefault:  true,
 			IdleTimeout:  cfg.IdleTimeout,
@@ -270,6 +337,7 @@ func DefaultServices(cfg Config) []ServiceDef {
 			Port:         3080,
 			Path:         "/dsh/",
 			Auth:         ServiceAuthToken,
+			Kind:         ServiceKindContainer,
 			IdleTimeout:  cfg.IdleTimeout,
 			HealthMethod: "HEAD",
 			HealthPath:   "/manifest.webmanifest",
@@ -293,11 +361,12 @@ func DefaultServices(cfg Config) []ServiceDef {
 
 // LoadServices replaces cfg.Services with the definitions from cfg.ServicesFile
 // when that file exists. Without a file the built-in defaults stay in effect.
+// Either way the gateway's own built-in proxy services are appended last.
 func LoadServices(cfg *Config) error {
 	data, err := os.ReadFile(cfg.ServicesFile)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return AppendBuiltinServices(cfg)
 		}
 		return fmt.Errorf("read services file: %w", err)
 	}
@@ -307,6 +376,44 @@ func LoadServices(cfg *Config) error {
 		return fmt.Errorf("%s: %w", cfg.ServicesFile, err)
 	}
 	cfg.Services = defs
+	return AppendBuiltinServices(cfg)
+}
+
+// AppendBuiltinServices adds the proxy services the gateway itself fronts.
+// The Otari dashboard becomes an admin-only root proxy service whenever the
+// LLM backend is Otari, replacing the retired dedicated listener. A
+// user-defined service named "otari" suppresses it so operators can
+// customize the entry, at the cost of the built-in operator sign-in.
+func AppendBuiltinServices(cfg *Config) error {
+	if cfg.LLMBackend != "otari" {
+		return nil
+	}
+	for _, def := range cfg.Services {
+		if def.Name == "otari" {
+			return nil
+		}
+	}
+	origin, err := cfg.EffectiveOtariOriginURL()
+	if err != nil {
+		return fmt.Errorf("built-in otari service: %w", err)
+	}
+	upstream, err := url.Parse(origin)
+	if err != nil {
+		return fmt.Errorf("built-in otari service: parse upstream: %w", err)
+	}
+	cfg.Services = append(cfg.Services, ServiceDef{
+		Name:           "otari",
+		Title:          "Otari",
+		Description:    "LLMゲートウェイの管理ダッシュボード（共有）。",
+		Kind:           ServiceKindProxy,
+		Upstream:       upstream,
+		Path:           "/",
+		Aliases:        []string{"/otari"},
+		Roles:          []string{auth.RoleAdmin},
+		Enabled:        true,
+		RootCapable:    true,
+		OtariDashboard: true,
+	})
 	return nil
 }
 
@@ -338,6 +445,20 @@ func normalizeService(entry serviceEntry, defaultIdle time.Duration, baseDir str
 	}
 	if path != "/" && !servicePathPattern.MatchString(path) {
 		return ServiceDef{}, fmt.Errorf("path %q must be \"/\" or look like \"/prefix/\"", path)
+	}
+	kind := strings.TrimSpace(entry.Kind)
+	if kind == "" {
+		kind = ServiceKindContainer
+	}
+	if kind != ServiceKindContainer && kind != ServiceKindProxy {
+		return ServiceDef{}, fmt.Errorf("kind must be %q or %q", ServiceKindContainer, ServiceKindProxy)
+	}
+	roles, err := normalizeRoles(entry.Roles)
+	if err != nil {
+		return ServiceDef{}, err
+	}
+	if kind == ServiceKindProxy {
+		return normalizeProxyService(entry, name, path, roles)
 	}
 	auth := strings.TrimSpace(entry.Auth)
 	if auth == "" {
@@ -494,6 +615,8 @@ func normalizeService(entry serviceEntry, defaultIdle time.Duration, baseDir str
 		Auth: auth, IdleTimeout: idle,
 		HealthMethod: health.HealthMethod, HealthPath: health.HealthPath, HealthAuth: health.HealthAuth,
 		Enabled:          enabled,
+		Kind:             ServiceKindContainer,
+		Roles:            roles,
 		RootCapable:      path == "/",
 		RootDefault:      entry.RootDefault != nil && *entry.RootDefault,
 		TokenPattern:     tokenPattern,
@@ -506,6 +629,146 @@ func normalizeService(entry serviceEntry, defaultIdle time.Duration, baseDir str
 		Mounts:           mounts,
 		TmpExec:          entry.TmpExec,
 	}, nil
+}
+
+// normalizeRoles validates the role list that may open a service. An empty
+// list means every signed-in user.
+func normalizeRoles(entry []string) ([]string, error) {
+	if len(entry) == 0 {
+		return nil, nil
+	}
+	roles := make([]string, 0, len(entry))
+	for _, raw := range entry {
+		role := strings.ToLower(strings.TrimSpace(raw))
+		if role != auth.RoleMember && role != auth.RoleAdmin {
+			return nil, fmt.Errorf("roles entry %q must be %q or %q", raw, auth.RoleMember, auth.RoleAdmin)
+		}
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
+	}
+	return roles, nil
+}
+
+// parseUpstreamURL validates a proxy service's upstream. It must be an
+// absolute http or https URL; a base path is allowed and is prepended to the
+// forwarded path. A query or fragment would never be forwarded, so it is
+// rejected rather than silently ignored.
+func parseUpstreamURL(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, fmt.Errorf("upstream %q must be an absolute http or https URL", raw)
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("upstream %q must not contain a query or fragment", raw)
+	}
+	return parsed, nil
+}
+
+// normalizeProxyService validates a kind = "proxy" entry. A proxy service
+// owns no container, so every container-only field must stay unset: a typo
+// like a stray image would otherwise look configured while doing nothing.
+func normalizeProxyService(entry serviceEntry, name, path string, roles []string) (ServiceDef, error) {
+	if entry.RootDefault != nil && *entry.RootDefault {
+		return ServiceDef{}, fmt.Errorf("proxy services cannot set root_default")
+	}
+	auth := strings.ToLower(strings.TrimSpace(entry.Auth))
+	switch auth {
+	case "":
+	case ServiceAuthBasic:
+	default:
+		return ServiceDef{}, fmt.Errorf("proxy services must use auth = %q or leave it unset", ServiceAuthBasic)
+	}
+	if strings.TrimSpace(entry.Image) != "" {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set image")
+	}
+	if entry.Port != 0 {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set port")
+	}
+	if len(entry.Command) > 0 {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set command")
+	}
+	if len(entry.Env) > 0 {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set env")
+	}
+	if len(entry.SecretEnv) > 0 {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set secret_env")
+	}
+	if strings.TrimSpace(entry.Workdir) != "" {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set workdir")
+	}
+	if len(entry.ConfigFiles) > 0 {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set config_file")
+	}
+	if len(entry.Mounts) > 0 {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set mount")
+	}
+	if entry.TmpExec {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set tmp_exec")
+	}
+	if strings.TrimSpace(entry.TokenPattern) != "" {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set token_pattern")
+	}
+	if strings.TrimSpace(entry.CookiePrefix) != "" {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set auth_cookie_prefix")
+	}
+	if entry.Health != nil {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set health (there is no container to wait for)")
+	}
+	if strings.TrimSpace(entry.IdleTimeout) != "" {
+		return ServiceDef{}, fmt.Errorf("proxy services must not set idle_timeout (there is no container to stop)")
+	}
+	upstream, err := parseUpstreamURL(entry.Upstream)
+	if err != nil {
+		return ServiceDef{}, err
+	}
+	username := strings.TrimSpace(entry.Username)
+	passwordEnv := strings.TrimSpace(entry.PasswordEnv)
+	if auth == ServiceAuthBasic {
+		if passwordEnv == "" {
+			return ServiceDef{}, fmt.Errorf("auth = %q requires password_env", ServiceAuthBasic)
+		}
+		if !envNamePattern.MatchString(passwordEnv) {
+			return ServiceDef{}, fmt.Errorf("password_env %q is not a valid variable name", entry.PasswordEnv)
+		}
+		password := os.Getenv(passwordEnv)
+		if strings.TrimSpace(password) == "" {
+			return ServiceDef{}, fmt.Errorf("password_env %s is not set in the gateway environment", passwordEnv)
+		}
+		return proxyServiceDef(entry, name, path, roles, auth, upstream, username, password), nil
+	}
+	if passwordEnv != "" {
+		return ServiceDef{}, fmt.Errorf("password_env requires auth = %q", ServiceAuthBasic)
+	}
+	if username != "" {
+		return ServiceDef{}, fmt.Errorf("username requires auth = %q", ServiceAuthBasic)
+	}
+	return proxyServiceDef(entry, name, path, roles, auth, upstream, "", ""), nil
+}
+
+func proxyServiceDef(entry serviceEntry, name, path string, roles []string, auth string, upstream *url.URL, username, password string) ServiceDef {
+	title := strings.TrimSpace(entry.Title)
+	if title == "" {
+		title = name
+	}
+	enabled := true
+	if entry.Enabled != nil {
+		enabled = *entry.Enabled
+	}
+	return ServiceDef{
+		Name: name, Title: title, Description: strings.TrimSpace(entry.Description),
+		Path: path, Aliases: entry.Aliases,
+		Auth: auth, Enabled: enabled,
+		Kind:          ServiceKindProxy,
+		Upstream:      upstream,
+		Roles:         roles,
+		AuthUsername:  username,
+		PasswordEnv:   strings.TrimSpace(entry.PasswordEnv),
+		basicPassword: password,
+		RootCapable:   path == "/",
+		RootDefault:   false,
+	}
 }
 
 // ServiceByName returns the configured definition for a service.
@@ -542,13 +805,18 @@ func validateServices(defs []ServiceDef) error {
 			return fmt.Errorf("duplicate service name %s", def.Name)
 		}
 		names[def.Name] = true
+		if def.Kind == ServiceKindProxy && def.RootDefault {
+			return fmt.Errorf("service %s: proxy services cannot set root_default", def.Name)
+		}
 		if def.Path != "/" && def.RootDefault {
 			return fmt.Errorf("service %s: root_default requires path = \"/\"", def.Name)
 		}
 		if err := validateServicePath(def.Path, def.Name); err != nil {
 			return err
 		}
-		if def.IdleTimeout < time.Minute {
+		// Proxy services own no container, so there is nothing to stop and
+		// no idle timeout to bound.
+		if def.Kind != ServiceKindProxy && def.IdleTimeout < time.Minute {
 			return fmt.Errorf("service %s: idle timeout must be at least one minute", def.Name)
 		}
 		if other, ok := paths[def.Path]; ok && def.Path != "/" {
