@@ -71,6 +71,13 @@ type Config struct {
 
 	ServicesFile string
 	Services     []ServiceDef
+
+	// Deploy agent integration. Empty DeploySocket keeps the feature
+	// completely disabled so existing deployments need no change.
+	DeploySocket    string
+	DeployTokenFile string
+	DeployCaller    string
+	DeployTimeout   time.Duration
 }
 
 func Default() Config {
@@ -111,6 +118,10 @@ func Default() Config {
 		Memory:                  env("NIWARI_MEMORY", "4g"),
 		CPUs:                    env("NIWARI_CPUS", "2"),
 		PIDs:                    intEnv("NIWARI_PIDS", 512),
+		DeploySocket:            env("NIWARI_DEPLOY_SOCKET", ""),
+		DeployTokenFile:         env("NIWARI_DEPLOY_TOKEN_FILE", ""),
+		DeployCaller:            env("NIWARI_DEPLOY_CALLER", "niwari"),
+		DeployTimeout:           durationEnv("NIWARI_DEPLOY_TIMEOUT", 15*time.Second),
 	}
 	cfg.WebAuthnRPID = env("NIWARI_WEBAUTHN_RPID", "")
 	cfg.WebAuthnOrigins = splitEnv("NIWARI_WEBAUTHN_ORIGINS", "")
@@ -361,10 +372,38 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Memory) == "" || strings.TrimSpace(c.CPUs) == "" {
 		return fmt.Errorf("memory and CPU limits are required")
 	}
+	if err := validateDeploy(c); err != nil {
+		return err
+	}
 	if err := validateWebAuthn(c); err != nil {
 		return err
 	}
 	return validateServices(c.Services)
+}
+
+// DeployEnabled reports whether the host deploy agent integration is configured.
+func (c Config) DeployEnabled() bool { return strings.TrimSpace(c.DeploySocket) != "" }
+
+func validateDeploy(c Config) error {
+	if !c.DeployEnabled() {
+		if strings.TrimSpace(c.DeployTokenFile) != "" {
+			return fmt.Errorf("NIWARI_DEPLOY_TOKEN_FILE requires NIWARI_DEPLOY_SOCKET")
+		}
+		return nil
+	}
+	if !filepath.IsAbs(c.DeploySocket) || strings.ContainsAny(c.DeploySocket, "\r\n") {
+		return fmt.Errorf("deploy socket must be an absolute path")
+	}
+	if strings.TrimSpace(c.DeployTokenFile) == "" || !filepath.IsAbs(c.DeployTokenFile) || strings.ContainsAny(c.DeployTokenFile, "\r\n") {
+		return fmt.Errorf("deploy token file must be an absolute path when deploy socket is set")
+	}
+	if strings.TrimSpace(c.DeployCaller) == "" || strings.ContainsAny(c.DeployCaller, "\r\n") {
+		return fmt.Errorf("deploy caller name is required")
+	}
+	if c.DeployTimeout <= 0 {
+		return fmt.Errorf("deploy timeout must be positive")
+	}
+	return nil
 }
 
 // validateWebAuthn checks the optional passkey settings. An empty RP ID means

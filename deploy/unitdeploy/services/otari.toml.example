@@ -1,0 +1,20 @@
+# Service manifest: copy to ~/.config/unitdeploy/services/otari.toml
+# Otari runs as a Podman Quadlet unit whose source lives in the niwari repo.
+
+name = "otari"
+description = "Otari LLM gateway (Podman Quadlet)"
+repo = "~/src/niwari"
+target_branch = "main"
+# Pulling the image is the build step for the Quadlet deployment. Pin the
+# image tag/digest in deploy/otari.container if you need image rollback.
+build = ["/usr/bin/podman", "pull", "docker.io/mzdotai/otari:latest"]
+unit = "otari.service"
+daemon_reload = true
+# Adjust to a health endpoint Otari answers with 2xx on the host.
+health_url = "http://127.0.0.1:8000/healthz"
+health_timeout = "60s"
+health_interval = "1s"
+build_timeout = "10m"
+restart_timeout = "60s"
+rollback = "git"
+operations = ["restart", "start", "stop", "status"]
