@@ -105,7 +105,7 @@ cd ~/src/niwari
 podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
 ```
 
-フォークを更新するときは `deploy/dsh.Containerfile` の `DSH_FORK_COMMIT` を新しいコミットに変えて再ビルドしてください。ビルドには数分かかり、イメージは約4.5GBになります。
+フォークを更新するときは `deploy/dsh.Containerfile` の `DSH_FORK_COMMIT` を新しいコミットに変えて再ビルドしてください。ビルドには数分かかり、イメージは約4.5GBになります。`image-update` timer（[`deploy/README.md`](deploy/README.md) の「Image update timer」）を有効にすると、Otari・OpenCode・dshのイメージを毎週自動で取得／ビルド・ヘルスチェックして切り替えます。`~/.config/niwari/image-update.env` の `DSH_PIN`（コミット）や `OPENCODE_PIN`、`OTARI_PIN` で固定できます。
 
 別のイメージを使う場合は `NIWARI_DSH_IMAGE` を指定してください。イメージはNode 24.22.3以上または26.13.1以上と、Linux x64ネイティブアドオンに対応している必要があります。
 

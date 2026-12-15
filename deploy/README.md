@@ -110,6 +110,80 @@ free/contributor models are picked up on the next run; retire an unwanted
 one by adding it to the exclude list. The provider name defaults to
 "OpenCode Go" and can be overridden with `NIWARI_MODEL_SYNC_PROVIDER`.
 
+## Image update timer
+
+The `image-update` user units refresh the Otari, OpenCode and dsh images
+weekly (Sunday 04:00 JST, `Persistent=true`). Install the units as symlinks,
+like the other timers:
+
+```text
+~/.config/systemd/user/image-update.service
+~/.config/systemd/user/image-update.timer
+  -> ~/src/niwari/deploy/image-update.*
+```
+
+Optional per-service pins live outside the repository in
+`~/.config/niwari/image-update.env` (0600). Empty values follow upstream:
+
+```bash
+# Pin Otari to a manifest digest (or leave empty to pull :latest).
+OTARI_PIN=sha256:<64-hex-digest>
+# Pin OpenCode to a release version or base image reference.
+OPENCODE_PIN=2.4.2
+# Pin dsh to a full 40-character fork commit.
+DSH_PIN=75539d934ed5330a946b964264b77f323f5f5695
+```
+
+Apply unit changes with:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now image-update.timer
+```
+
+What a run does:
+
+- **Otari**: pulls `docker.io/mzdotai/otari:latest` (or `OTARI_PIN`) to a
+  versioned local tag, starts a temporary container on a spare loopback port
+  with a fresh volume, and checks `/api/v1/health`. On success it re-points
+  the stable tag, restarts `otari.service`, and checks the live endpoint; if
+  the restart or live check fails it restores the previous image tag,
+  restarts again, and records the rollback. The Otari restart briefly
+  interrupts in-flight LLM requests.
+- **OpenCode / dsh**: builds a candidate under a temporary tag (OpenCode from
+  the latest GitHub release or `OPENCODE_PIN`, dsh from the fork HEAD or
+  `DSH_PIN`), starts it in an isolated preflight container (same bridge/auth
+  modes as Niwari), and checks the service health endpoint (dsh also checks
+  the `dsh web:` token line). Only after that does it re-point
+  `localhost/opencode-dev:local` or `localhost/dsh-web:local` to the new
+  image and keep the old image under a `:release-<id>` tag.
+- **Running sessions**: Niwari does not restart or remove running user
+  containers when a stable tag changes. A stopped container compares its
+  image ID with the tag on its next cold start and is recreated from the new
+  image while keeping its `/data` volume. Existing active sessions stay on
+  the old image until the normal idle stop.
+
+Every run logs to journald and to
+`~/.local/state/niwari-image-update/` (`updates.log`, `runs.jsonl`,
+`last-run.json`, `state.json`, and the last build log per service). A failed
+update or failed rollback exits non-zero, so the oneshot unit is marked
+failed and visible with `systemctl --user --failed`.
+
+Check or operate it by hand:
+
+```bash
+journalctl --user -u image-update.service
+deploy/image-update.py --dry-run
+deploy/image-update.py --service opencode --dry-run
+deploy/image-update.py --rollback opencode
+```
+
+`--rollback <service>` restores the recorded previous image. For OpenCode and
+dsh the rollback re-points the stable tag and takes effect on the next cold
+start; for Otari it also restarts and health-checks the service. The
+versioned tags and state file preserve the previous image until a later
+successful update prunes it.
+
 ## DeepSeek Harness image
 
 Niwari starts one dsh container per user. Build the local image before enabling

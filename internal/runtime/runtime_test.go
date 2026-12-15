@@ -116,6 +116,60 @@ func TestNormalizeStatus(t *testing.T) {
 	})
 }
 
+func TestStoppedContainerOutdatedImage(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "podman")
+	content := `#!/bin/sh
+if [ "$1" = "inspect" ] && [ "$2" = "--format" ]; then
+  case "$3" in
+    "{{.State.Status}}") printf '%s\n' "$FAKE_STATE" ;;
+    "{{.Image}}") printf '%s\n' "$FAKE_CONTAINER_IMAGE" ;;
+    *) echo "unexpected format: $3" >&2; exit 99 ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  printf '%s\n' "$FAKE_IMAGE_ID"
+  exit 0
+fi
+echo "unexpected args: $*" >&2
+exit 99
+`
+	if err := os.WriteFile(script, []byte(content), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := NewPodman(script, "")
+	spec := Spec{ContainerName: "niwari-opencode-test", Image: "localhost/opencode-dev:local"}
+
+	cases := []struct {
+		name           string
+		state          string
+		containerImage string
+		imageID        string
+		want           bool
+	}{
+		{"exited same image", "exited", "sha256:aaaa", "aaaa", false},
+		{"exited different image", "exited", "sha256:aaaa", "bbbb", true},
+		{"created different image", "created", "aaaa", "sha256:bbbb", true},
+		{"paused live session", "paused", "aaaa", "bbbb", false},
+		{"restarting live session", "restarting", "aaaa", "bbbb", false},
+		{"running handled elsewhere", "running", "aaaa", "bbbb", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FAKE_STATE", tc.state)
+			t.Setenv("FAKE_CONTAINER_IMAGE", tc.containerImage)
+			t.Setenv("FAKE_IMAGE_ID", tc.imageID)
+			got, err := p.stoppedContainerOutdatedImage(context.Background(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("outdated = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCreateArgsTmpExec(t *testing.T) {
 	spec := Spec{
 		InstanceID: "ins_test", UserID: "usr_test", ServiceID: "svc_test", ServiceName: "ide",

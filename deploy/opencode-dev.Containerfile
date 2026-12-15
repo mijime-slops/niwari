@@ -16,7 +16,11 @@
 # tests (including the race detector) and use git against the mounted
 # workspace. The service also needs tmp_exec = true: /tmp is mounted noexec by
 # default, so the test binaries Go writes there cannot run.
-FROM ghcr.io/anomalyco/opencode:2.4.2
+# The base tag is pinned for manual builds; image-update.py overrides it with
+# --build-arg so it can build and validate a newer upstream release without
+# editing this file.
+ARG OPENCODE_BASE=ghcr.io/anomalyco/opencode:2.4.2
+FROM ${OPENCODE_BASE}
 
 # Pinned so a rebuild does not silently pick up a different mise.
 ARG MISE_VERSION=2026.11.15

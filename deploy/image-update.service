@@ -1,0 +1,11 @@
+[Unit]
+Description=Niwari - weekly image refresh for Otari, OpenCode and dsh
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=-%h/.config/niwari/image-update.env
+ExecStart=%h/src/niwari/deploy/image-update.py
+TimeoutStartSec=2h

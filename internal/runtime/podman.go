@@ -71,6 +71,22 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 				return "", fmt.Errorf("recreate outdated container: %w", err)
 			}
 			status = StatusMissing
+		} else if status != StatusRunning {
+			// A stable tag (for example localhost/opencode-dev:local) can be
+			// re-pointed by the image updater while a container is stopped.
+			// Recreate only stopped containers so the next cold start picks
+			// up the new image; running instances keep their old image and
+			// active sessions stay intact.
+			outdated, outdatedErr := p.stoppedContainerOutdatedImage(ctx, spec)
+			if outdatedErr != nil {
+				return "", outdatedErr
+			}
+			if outdated {
+				if _, err := p.run(ctx, time.Minute, "rm", "--force", spec.ContainerName); err != nil {
+					return "", fmt.Errorf("recreate outdated container: %w", err)
+				}
+				status = StatusMissing
+			}
 		}
 	}
 	if status != StatusMissing {
@@ -477,6 +493,35 @@ func (p *Podman) containerSpecHash(ctx context.Context, name string) (string, er
 		return "", fmt.Errorf("inspect container spec: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// stoppedContainerOutdatedImage reports whether spec.Image now resolves to a
+// different image than the one the existing container was created from. It
+// only returns true for containers in a safe non-running state: paused or
+// restarting containers are still live sessions and must not be removed.
+func (p *Podman) stoppedContainerOutdatedImage(ctx context.Context, spec Spec) (bool, error) {
+	stateOut, err := p.run(ctx, 30*time.Second, "inspect", "--format", "{{.State.Status}}", spec.ContainerName)
+	if err != nil {
+		return false, fmt.Errorf("inspect container state: %w", err)
+	}
+	switch strings.TrimSpace(string(stateOut)) {
+	case "exited", "created", "configured", "stopped":
+	default:
+		return false, nil
+	}
+	containerOut, err := p.run(ctx, 30*time.Second, "inspect", "--format", "{{.Image}}", spec.ContainerName)
+	if err != nil {
+		return false, fmt.Errorf("inspect container image: %w", err)
+	}
+	imageOut, err := p.run(ctx, 30*time.Second, "image", "inspect", "--format", "{{.Id}}", spec.Image)
+	if err != nil {
+		return false, fmt.Errorf("inspect image %s: %w", spec.Image, err)
+	}
+	return normalizeImageID(string(containerOut)) != normalizeImageID(string(imageOut)), nil
+}
+
+func normalizeImageID(id string) string {
+	return strings.TrimPrefix(strings.TrimSpace(id), "sha256:")
 }
 
 func (p *Podman) Matches(ctx context.Context, spec Spec) (bool, error) {
