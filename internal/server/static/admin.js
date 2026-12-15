@@ -148,6 +148,11 @@ document.querySelectorAll("[data-perm-editor]").forEach((editor) => {
   editor.addEventListener("change", (event) => {
     const input = event.target;
     if (!(input instanceof HTMLInputElement) || input.name !== "perm") return;
+    const item = input.closest("[data-perm-item]");
+    if (item) {
+      item.classList.toggle("is-on", input.checked);
+      item.setAttribute("aria-pressed", input.checked ? "true" : "false");
+    }
     const group = input.closest("[data-perm-group]");
     if (!group) return;
     const inputs = group.querySelectorAll('input[name="perm"]');
@@ -158,4 +163,40 @@ document.querySelectorAll("[data-perm-editor]").forEach((editor) => {
     const counter = group.querySelector("[data-perm-count]");
     if (counter) counter.textContent = checked + "/" + inputs.length;
   });
+});
+
+// Per-user override chips toggle between allow and deny on tap; the trailing
+// remove button clears the exception back to role inheritance before saving.
+document.querySelectorAll("[data-override-row]").forEach((row) => {
+  const toggle = row.querySelector("[data-override-toggle]");
+  const allow = row.querySelector("[data-override-allow]");
+  const deny = row.querySelector("[data-override-deny]");
+  const remove = row.querySelector("[data-override-remove]");
+  if (!(toggle instanceof HTMLElement) || !(allow instanceof HTMLInputElement) || !(deny instanceof HTMLInputElement)) return;
+
+  const sync = () => {
+    const allowed = allow.checked;
+    row.classList.toggle("is-allow", allowed);
+    row.classList.toggle("is-deny", !allowed);
+    toggle.classList.toggle("is-allow", allowed);
+    toggle.classList.toggle("is-deny", !allowed);
+    toggle.setAttribute("aria-pressed", allowed ? "true" : "false");
+  };
+
+  allow.addEventListener("change", sync);
+
+  if (remove instanceof HTMLButtonElement) {
+    remove.addEventListener("click", () => {
+      allow.checked = false;
+      allow.disabled = true;
+      deny.value = "inherit";
+      row.hidden = true;
+      const list = row.closest("[data-override-list]");
+      if (list) {
+        const hasRows = Array.from(list.querySelectorAll("[data-override-row]")).some((item) => !item.hidden);
+        const empty = list.querySelector("[data-override-empty]");
+        if (empty) empty.hidden = hasRows;
+      }
+    });
+  }
 });

@@ -78,15 +78,17 @@
     <div class="section-head">
       <div><h2>{{.T "admin.user.permissions.matrix.heading"}}</h2></div>
     </div>
-    <div class="override-list">
-      {{range .UserOverrideItems}}<div class="override-row">
-        <label class="override-name" for="override-{{.ID}}">{{.Label}}</label>
-        <select id="override-{{.ID}}" name="override.{{.ID}}" class="override-effect override-{{.Effect}}">
-          <option value="inherit">{{$.T "perm.inherit"}}</option>
-          <option value="allow"{{if eq .Effect "allow"}} selected{{end}}>{{$.T "perm.allow"}}</option>
-          <option value="deny"{{if eq .Effect "deny"}} selected{{end}}>{{$.T "perm.deny"}}</option>
-        </select>
-      </div>{{else}}<div class="empty">{{.T "admin.user.permissions.no_overrides"}}</div>{{end}}
+    <div class="override-list" data-override-list>
+      {{range .UserOverrideItems}}<div class="override-row {{if eq .Effect "allow"}}is-allow{{else}}is-deny{{end}}" data-override-row>
+        <label class="override-toggle{{if eq .Effect "allow"}} is-allow{{else}} is-deny{{end}}" aria-pressed="{{if eq .Effect "allow"}}true{{else}}false{{end}}" data-override-toggle>
+          <input type="checkbox" data-override-allow name="override.{{.ID}}" value="allow"{{if eq .Effect "allow"}} checked{{end}}>
+          <span class="override-name">{{.Label}}</span>
+          <span class="override-state" data-override-state><span class="override-state-allow">{{$.T "perm.allow"}}</span><span class="override-state-deny">{{$.T "perm.deny"}}</span></span>
+        </label>
+        <input type="hidden" name="override.{{.ID}}" value="deny" data-override-deny>
+        <button type="button" class="override-remove" data-override-remove aria-label="{{$.TF "admin.user.permissions.remove_override" .Label}}" title="{{$.T "perm.inherit"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-x"/></svg></button>
+      </div>{{end}}
+      <div class="empty" data-override-empty{{if .UserOverrideItems}} hidden{{end}}>{{.T "admin.user.permissions.no_overrides"}}</div>
     </div>
     <div class="override-add">
       <select name="add_permission" class="override-permission" aria-label="{{.T "admin.user.permissions.add"}}">

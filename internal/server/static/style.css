@@ -1488,7 +1488,7 @@ tbody tr:hover {
 }
 
 .perm-group[hidden],
-.perm-item[hidden] {
+.perm-toggle[hidden] {
   display: none;
 }
 
@@ -1543,49 +1543,140 @@ tbody tr:hover {
 }
 
 .perm-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-  gap: 2px;
-  padding: 4px 8px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 10px 12px;
   border-top: 1px solid var(--line);
 }
 
-.perm-item {
-  display: flex;
+.perm-toggle,
+.perm-role {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-height: 38px;
   min-width: 0;
-  padding: 6px 7px;
-  border-radius: var(--radius-sm);
-  color: var(--text);
+  max-width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
   font-size: 13px;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
 }
 
-.perm-item:hover {
+.perm-toggle {
+  padding: 7px 12px;
+}
+
+.perm-toggle::before {
+  content: "✓";
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 1.5px solid var(--line-hover);
+  border-radius: 4px;
+  background: transparent;
+  color: transparent;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.perm-toggle input[type="checkbox"],
+.override-toggle input[type="checkbox"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  border: 0;
+  pointer-events: none;
+}
+
+.perm-toggle-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.perm-toggle:hover,
+.perm-role:hover {
+  border-color: var(--line-hover);
   background: var(--surface-hover);
 }
 
-.perm-item input[type="checkbox"],
+.perm-toggle.is-on,
+.perm-toggle:has(input:checked) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.perm-toggle.is-on::before,
+.perm-toggle:has(input:checked)::before {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.perm-toggle.is-on:hover,
+.perm-toggle:has(input:checked):hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.perm-toggle:active,
+.perm-role:active,
+.override-toggle:active {
+  transform: scale(0.98);
+}
+
+.perm-toggle:focus-within,
+.override-toggle:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.perm-toggle.is-disabled,
+.perm-toggle:has(input:disabled) {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.perm-toggle.is-disabled:hover,
+.perm-toggle:has(input:disabled):hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.perm-toggle.is-disabled.is-on:hover,
+.perm-toggle:has(input:disabled:checked):hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.perm-role {
+  padding: 7px 11px;
+  color: var(--text);
+}
+
 .perm-role input[type="checkbox"] {
   accent-color: var(--accent);
   flex: none;
   width: 16px;
   height: 16px;
   margin: 0;
-}
-
-.perm-text {
-  display: grid;
-  gap: 0;
-  min-width: 0;
-}
-
-.perm-label {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
 }
 
 .perm-members {
@@ -1640,21 +1731,62 @@ tbody tr:hover {
 
 .override-list {
   display: grid;
-  gap: 6px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.override-list .empty {
+  padding: 14px 10px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
 }
 
 .override-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.override-row[hidden],
+.override-list .empty[hidden] {
+  display: none;
+}
+
+.override-row.is-allow,
+.override-row:has(input[type="checkbox"]:checked) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.override-row.is-deny,
+.override-row:has(input[type="checkbox"]:not(:checked)) {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+}
+
+.override-toggle {
+  position: relative;
+  flex: 1;
+  display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
+  gap: 8px;
+  min-height: 40px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 999px 0 0 999px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.35;
+  cursor: pointer;
 }
 
 .override-name {
+  flex: 1;
   min-width: 0;
   color: var(--text);
   font-size: 13px;
@@ -1662,23 +1794,79 @@ tbody tr:hover {
   overflow-wrap: anywhere;
 }
 
-.override-effect {
-  width: auto;
-  min-width: 96px;
-  max-width: 120px;
-  min-height: 34px;
-  padding: 5px 28px 5px 10px;
-  font-size: 12.5px;
+.override-state {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.override-effect.override-allow {
-  border-color: var(--accent-line);
+.override-state-allow,
+.override-state-deny {
+  display: none;
+}
+
+.override-toggle.is-allow .override-state-allow {
+  display: inline;
+}
+
+.override-toggle.is-deny .override-state-deny {
+  display: inline;
+}
+
+.override-toggle:has(input[type="checkbox"]:checked) .override-state-allow {
+  display: inline;
+}
+
+.override-toggle:has(input[type="checkbox"]:checked) .override-state-deny {
+  display: none;
+}
+
+.override-toggle:has(input[type="checkbox"]:not(:checked)) .override-state-allow {
+  display: none;
+}
+
+.override-toggle:has(input[type="checkbox"]:not(:checked)) .override-state-deny {
+  display: inline;
+}
+
+.override-row.is-allow .override-state,
+.override-row:has(input[type="checkbox"]:checked) .override-state {
   color: var(--accent);
 }
 
-.override-effect.override-deny {
-  border-color: var(--danger-line);
+.override-row.is-deny .override-state,
+.override-row:has(input[type="checkbox"]:not(:checked)) .override-state {
   color: var(--danger-text);
+}
+
+.override-remove {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid transparent;
+  border-radius: 0 999px 999px 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.override-remove:hover {
+  background: var(--surface-hover);
+  color: var(--danger);
+}
+
+.override-remove:focus-visible {
+  outline-offset: -3px;
+}
+
+.override-remove .icon {
+  width: 14px;
+  height: 14px;
 }
 
 .override-add {
@@ -2125,14 +2313,21 @@ tbody tr:hover {
     min-height: 44px;
   }
 
-  .perm-item,
-  .perm-role {
+  .perm-toggle,
+  .perm-role,
+  .override-toggle,
+  .override-remove {
     min-height: 44px;
   }
 
-  .perm-item input[type="checkbox"],
+  .perm-toggle input[type="checkbox"],
+  .override-toggle input[type="checkbox"],
   .perm-role input[type="checkbox"] {
     min-height: 0;
+  }
+
+  .override-remove {
+    width: 44px;
   }
 
   .create-panel > summary {

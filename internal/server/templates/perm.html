@@ -11,7 +11,7 @@
         <span class="perm-count" data-perm-count>{{.Selected}}/{{.Total}}</span>
       </summary>
       <div class="perm-list">
-        {{range .Items}}<label class="perm-item" data-perm-item data-perm-text="{{.Label}}"><input type="checkbox" name="perm" value="{{.ID}}"{{if .Checked}} checked{{end}}{{if $.Disabled}} disabled{{end}}><span class="perm-text"><span class="perm-label">{{.Label}}</span></span></label>
+        {{range .Items}}<label class="perm-toggle{{if .Checked}} is-on{{end}}{{if $.Disabled}} is-disabled{{end}}" data-perm-item data-perm-text="{{.Label}}" aria-pressed="{{if .Checked}}true{{else}}false{{end}}"{{if $.Disabled}} aria-disabled="true"{{end}}><input type="checkbox" name="perm" value="{{.ID}}"{{if .Checked}} checked{{end}}{{if $.Disabled}} disabled{{end}}><span class="perm-toggle-label">{{.Label}}</span></label>
         {{end}}
       </div>
     </details>{{end}}

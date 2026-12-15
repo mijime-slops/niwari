@@ -285,6 +285,7 @@ var translations = map[string]map[string]string{
 		"admin.user.permissions.add_action":        "追加",
 		"admin.user.permissions.effect":            "上書きの種類",
 		"admin.user.permissions.effective_heading": "有効なパーミッション",
+		"admin.user.permissions.remove_override":   "%sを継承に戻す",
 		"admin.user.permissions.save":              "パーミッションを保存",
 
 		// Audit action labels
@@ -737,6 +738,7 @@ var translations = map[string]map[string]string{
 		"admin.user.permissions.add_action":        "Add",
 		"admin.user.permissions.effect":            "Override effect",
 		"admin.user.permissions.effective_heading": "Effective permissions",
+		"admin.user.permissions.remove_override":   "Return %s to inherit",
 		"admin.user.permissions.save":              "Save permissions",
 
 		// Audit action labels
