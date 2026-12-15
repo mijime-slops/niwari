@@ -107,12 +107,13 @@ Go Gateway (127.0.0.1:8080)
 ## Requirements
 
 - Linux
-- Go 1.26+
-- Podman 6+
-- Tailscale
+- Go 1.26+ and `make` (building with mise is shown below)
+- Podman 6+ with rootless mode configured for your user
+- Tailscale with Tailscale Serve
 - An image for dsh (below)
 - An image for Hermes Agent (optional; below)
-- systemd user service (when running continuously)
+- Python 3 (for the optional model-sync and image-update helper scripts)
+- systemd user manager with lingering enabled when running continuously (`loginctl enable-linger "$USER"`; see [`deploy/README.md`](deploy/README.md#prerequisites))
 
 Run Podman rootless. Run the gateway as the same Unix user that runs Podman.
 
@@ -125,7 +126,7 @@ cd ~/src/niwari
 podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
 ```
 
-When updating the fork, change `DSH_FORK_COMMIT` in `deploy/dsh.Containerfile` to the new commit and rebuild. The build takes a few minutes and the image is about 4.5GB. Enabling the `image-update` timer (see "Image update timer" in [`deploy/README.md`](deploy/README.md)) automatically pulls/builds, health-checks, and switches the Otari, OpenCode, and dsh images weekly. Pin them with `DSH_PIN` (a commit), `OPENCODE_PIN`, and `OTARI_PIN` in `~/.config/niwari/image-update.env`.
+When updating the fork, change `DSH_FORK_COMMIT` in `deploy/dsh.Containerfile` to the new commit and rebuild. The build takes a few minutes and the image is about 4.5GB. The optional `image-update.timer` refreshes Otari, OpenCode, and dsh images weekly and can pin versions through `~/.config/niwari/image-update.env`; see [Image update timer](deploy/README.md#image-update-timer).
 
 To use another image, set `NIWARI_DSH_IMAGE`. The image must support Node 24.22.3 or later, or 26.13.1 or later, and Linux x64 native addons.
 
@@ -177,7 +178,7 @@ For a new installation, follow this order:
 3. Create the administrator and set the password through the one-time setup URL
 4. Start the gateway and confirm it responds (for example `curl -fsS http://127.0.0.1:8080/healthz`)
 5. Publish the gateway with Tailscale Serve and restrict access with Tailscale ACLs
-6. For continuous operation, install and enable the systemd user service (see [Running continuously with systemd](#running-continuously-with-systemd))
+6. For continuous operation, install the host systemd/Quadlet units in the documented order: Otari, Niwari, timers, and optionally unitdeploy (see [Host installation order](deploy/README.md#host-installation-order) and [Running continuously with systemd](#running-continuously-with-systemd)). Stop any foreground `niwari serve` before starting `niwari.service`
 7. Sign in and create users (see [Creating users](#creating-users))
 
 ### 1. Check the Tailscale URL
@@ -695,7 +696,16 @@ Model restriction happens in two layers. **Restricting model serving in the dash
 
 ## Running continuously with systemd
 
-`~/.config/niwari/gateway.env`:
+The full host setup is documented as one ordered procedure in
+[`deploy/README.md`](deploy/README.md#host-installation-order):
+
+1. Enable lingering for your user and verify rootless Podman/Tailscale Serve prerequisites ([Prerequisites](deploy/README.md#prerequisites))
+2. Install and start Otari (`otari.container` → `otari.service`)
+3. Install and enable `niwari.service` after completing the setup above
+4. Optionally enable `otari-model-sync.timer` and `image-update.timer` after the services work
+5. Optionally install `unitdeploy.service` and configure the deployment integration ([deploy/unitdeploy/README.md](deploy/unitdeploy/README.md))
+
+The minimal Niwari unit configuration follows. `~/.config/niwari/gateway.env`:
 
 ```dotenv
 NIWARI_BASE_URL=https://niwari.example.ts.net:8443
@@ -712,13 +722,16 @@ NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,iceman-contributor-f
 NIWARI_IDLE_TIMEOUT=2h
 ```
 
-Store real credentials and connection details only in this file, and never include it in Git. The file layout, backup scope, and rotation notes are summarized in [Secrets and state](#secrets-and-state). Install the unit from [`deploy/niwari.service`](deploy/niwari.service) (adjusting `WorkingDirectory` and `ExecStart` if your checkout is not at `~/src/niwari`):
+Store real credentials and connection details only in this file, and never include it in Git. The file layout, backup scope, and rotation notes are summarized in [Secrets and state](#secrets-and-state). Install the unit from [`deploy/niwari.service`](deploy/niwari.service) (adjusting `WorkingDirectory` and `ExecStart` if your checkout is not at `~/src/niwari`). Make sure no foreground `niwari serve` is still using port 8080:
 
 ```bash
+mkdir -p ~/.config/systemd/user
 ln -sf ~/src/niwari/deploy/niwari.service ~/.config/systemd/user/niwari.service
 chmod 600 ~/.config/niwari/gateway.env
 systemctl --user daemon-reload
 systemctl --user enable --now niwari.service
+systemctl --user status niwari.service
+curl -fsS http://127.0.0.1:8080/healthz
 ```
 
 Logs:

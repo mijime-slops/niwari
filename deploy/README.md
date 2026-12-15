@@ -1,7 +1,59 @@
 # Deployment
 
-The examples assume the repository is checked out at `~/src/niwari`; adjust
-the paths if your checkout differs.
+This guide covers the host-side systemd user services, Podman Quadlet unit,
+and timers used by a full Niwari installation. The examples assume the
+repository is checked out at `~/src/niwari` and that `systemctl --user` runs
+as the gateway's Unix user. The unit files hardcode `%h/src/niwari`; if your
+checkout is elsewhere, adjust `WorkingDirectory`/`ExecStart` in the unit files
+you install.
+
+## Prerequisites
+
+- Linux with rootless Podman configured for the same Unix user that runs
+  Niwari, the timers, and `unitdeploy`. Confirm that `podman info` reports
+  rootless mode (user namespaces and subordinate UID/GID ranges must be set up
+  for that user according to your distribution).
+- A systemd user manager with lingering enabled, so user services and timers
+  run without an active login and start at boot:
+
+  ```bash
+  loginctl enable-linger "$USER"
+  loginctl show-user "$USER" -p Linger   # expect: Linger=yes
+  ```
+
+- Tailscale installed and connected on the host, with permission to configure
+  `tailscale serve` (run with `sudo` if your user is not a Tailscale operator).
+  Niwari is published only through Tailscale Serve and restricted with
+  Tailscale ACLs.
+- Python 3 (for `deploy/otari-model-sync.py` and `deploy/image-update.py`),
+  Git, `make`, OpenSSL (for generating `unitdeploy` tokens), and a Go
+  toolchain for builds. `unitdeploy.service` runs builds with
+  `%h/.local/share/mise/shims` on `PATH`; if Go is installed elsewhere,
+  extend `Environment=PATH=...` in that unit.
+- The binaries built with `make build`, the local service images you use
+  (dsh, Hermes, opencode-dev), and `~/.config/niwari/gateway.env` created with
+  mode 0600 as described in the main README.
+
+## Host installation order
+
+Install the units in this order. Skip a step only if that component is not
+used:
+
+1. **Otari Quadlet** (`otari.container` → `otari.service`): the Niwari unit
+   declares `Wants=`/`After=otari.service`, and the model sync timer talks to
+   Otari, so install it first.
+2. **Niwari** (`niwari.service`): finish the README's first-time setup and
+   stop any foreground `niwari serve` before enabling the unit.
+3. **Model sync timer** (`otari-model-sync.timer`): after Otari and Niwari are
+   running and the OpenCode Go provider is configured in Otari. It reads
+   `gateway.env` and restarts `niwari.service` when the model list changes.
+4. **Image update timer** (`image-update.timer`): after the initial Otari,
+   OpenCode, and dsh images and services work. Optional but recommended for
+   weekly refresh and rollback.
+5. **unitdeploy** (`unitdeploy.service`, optional): install and configure the
+   host agent before adding `NIWARI_DEPLOY_*` to `gateway.env` and restarting
+   Niwari. See the detailed setup in
+   [`unitdeploy/README.md`](unitdeploy/README.md).
 
 ## Otari
 
@@ -19,7 +71,17 @@ The installed unit is a symlink:
 address placeholder (`100.64.0.1`). Replace that address with this host's
 Tailscale IPv4 address (`tailscale ip -4`) before starting the unit.
 
-Apply changes with:
+Install and start the Quadlet unit:
+
+```bash
+mkdir -p ~/.config/containers/systemd
+ln -sf ~/src/niwari/deploy/otari.container ~/.config/containers/systemd/otari.container
+systemctl --user daemon-reload
+systemctl --user enable --now otari.service
+systemctl --user status otari.service
+```
+
+After changing `otari.container`, apply the change with:
 
 ```bash
 systemctl --user daemon-reload
@@ -59,7 +121,19 @@ removed from `gateway.env` and from `tailscale serve`.
 
 Niwari runs as a user systemd service. The unit definition is
 [`niwari.service`](niwari.service), installed through a symlink at
-`~/.config/systemd/user/niwari.service`.
+`~/.config/systemd/user/niwari.service`. Complete the main README's
+first-time setup first (including creating the administrator and
+`gateway.env`) and stop any foreground `niwari serve`, then install and start
+the unit:
+
+```bash
+mkdir -p ~/.config/systemd/user
+ln -sf ~/src/niwari/deploy/niwari.service ~/.config/systemd/user/niwari.service
+systemctl --user daemon-reload
+systemctl --user enable --now niwari.service
+systemctl --user status niwari.service
+curl -fsS http://127.0.0.1:8080/healthz
+```
 
 Runtime configuration, including the database path, Tailscale URL, service
 images, optional shared directory, and LLM gateway credentials, is kept outside
@@ -69,7 +143,9 @@ the repository at:
 ~/.config/niwari/gateway.env
 ```
 
-That file must be readable only by the user. Apply unit changes with:
+That file must be readable only by the user. The unit uses
+`EnvironmentFile=%h/.config/niwari/gateway.env` and
+`WorkingDirectory=%h/src/niwari`. After changing the unit file, apply it with:
 
 ```bash
 systemctl --user daemon-reload
@@ -79,8 +155,13 @@ systemctl --user restart niwari.service
 ## Model sync timer
 
 The `otari-model-sync` user units keep the OpenCode Go contributor models
-allowed without manual dashboard work. They are installed as symlinks, like
-the other units:
+allowed without manual dashboard work. Install them after Otari and Niwari
+are running and the OpenCode Go provider is configured in Otari. The
+oneshot service reads `~/.config/niwari/gateway.env` directly (it needs
+`NIWARI_LLM_BASE_URL`, `NIWARI_OTARI_MASTER_KEY`, and the model variables) and
+restarts `niwari.service` when `NIWARI_LLM_MODELS` changes. The timer runs
+daily in the host's local timezone with up to 10 minutes of random delay.
+They are installed as symlinks, like the other units:
 
 ```text
 ~/.config/systemd/user/otari-model-sync.service
@@ -88,8 +169,8 @@ the other units:
   -> ~/src/niwari/deploy/otari-model-sync.*
 ```
 
-`deploy/otari-model-sync.py` runs daily at 00:00 (±10 min, `Persistent=true`
-so a missed run catches up on the next boot) and:
+`deploy/otari-model-sync.py` runs daily at 00:00 local time (±10 min,
+`Persistent=true` so a missed run catches up on the next boot) and:
 
 - enables every roster model whose id contains `contributor` on the
   OpenCode Go hosted provider, filling in a price where `require_pricing`
@@ -104,11 +185,14 @@ so a missed run catches up on the next boot) and:
   non-matching models plus the managed set, restarting `niwari.service`
   only when the list changed. A run with nothing to do writes nothing.
 
-Apply unit changes with:
+Install and start the timer with:
 
 ```bash
+ln -sf ~/src/niwari/deploy/otari-model-sync.service ~/.config/systemd/user/otari-model-sync.service
+ln -sf ~/src/niwari/deploy/otari-model-sync.timer ~/.config/systemd/user/otari-model-sync.timer
 systemctl --user daemon-reload
 systemctl --user enable --now otari-model-sync.timer
+systemctl --user list-timers otari-model-sync.timer
 ```
 
 Check runs with `journalctl --user -u otari-model-sync.service`, or plan a
@@ -119,69 +203,70 @@ one by adding it to the exclude list. The provider name defaults to
 
 ## Image update timer
 
-The `image-update` user units refresh the Otari, OpenCode and dsh images
-weekly (Sunday 04:00 JST, `Persistent=true`). Install the units as symlinks,
-like the other timers:
-
-```text
-~/.config/systemd/user/image-update.service
-~/.config/systemd/user/image-update.timer
-  -> ~/src/niwari/deploy/image-update.*
-```
-
-Optional per-service pins live outside the repository in
-`~/.config/niwari/image-update.env` (0600). Empty values follow upstream:
+The `image-update` user units refresh the Otari, OpenCode, and dsh images
+weekly on Sunday at 04:00 in the host's local timezone (up to 15 minutes of
+random delay, `Persistent=true`). Enable them after the initial images and
+services are working. Install the units as symlinks, like the other timers:
 
 ```bash
-# Pin Otari to a manifest digest (or leave empty to pull :latest).
-OTARI_PIN=sha256:<64-hex-digest>
-# Pin OpenCode to a release version or base image reference.
-OPENCODE_PIN=2.4.2
-# Pin dsh to a full 40-character fork commit.
-DSH_PIN=75539d934ed5330a946b964264b77f323f5f5695
-```
-
-Apply unit changes with:
-
-```bash
+ln -sf ~/src/niwari/deploy/image-update.service ~/.config/systemd/user/image-update.service
+ln -sf ~/src/niwari/deploy/image-update.timer ~/.config/systemd/user/image-update.timer
 systemctl --user daemon-reload
 systemctl --user enable --now image-update.timer
+systemctl --user list-timers image-update.timer
 ```
+
+The service runs `deploy/image-update.py` with an optional environment file at
+`~/.config/niwari/image-update.env` (0600; the unit uses `EnvironmentFile=-`
+so the file may be absent). Values:
+
+- `OTARI_PIN`: Otari image reference or digest; empty follows `:latest`.
+- `OPENCODE_PIN`: OpenCode release version or base image reference; empty
+  follows the latest upstream release.
+- `DSH_PIN`: full 40-character DeepSeek Harness fork commit; empty follows the
+  fork HEAD.
+- `IMAGE_UPDATE_PRUNE=0`: skip cleanup of stale updater tags, unused OpenCode
+  base tags, and dangling images (enabled by default).
+- Other optional overrides supported by the script include
+  `OTARI_HEALTH_URL`, `IMAGE_UPDATE_STATE_DIR`,
+  `IMAGE_UPDATE_HEALTH_TIMEOUT`, `IMAGE_UPDATE_BUILD_TIMEOUT`,
+  `IMAGE_UPDATE_PULL_TIMEOUT`, `DSH_FORK_REPO`, `PODMAN_BIN`,
+  `SYSTEMCTL_BIN`, and `GITHUB_TOKEN` for the OpenCode release lookup.
 
 What a run does:
 
 - **Otari**: pulls `docker.io/mzdotai/otari:latest` (or `OTARI_PIN`) to a
   versioned local tag, starts a temporary container on a spare loopback port
   with a fresh volume, and checks `/api/v1/health`. On success it re-points
-  the stable tag, restarts `otari.service`, and checks the live endpoint; if
-  the restart or live check fails it restores the previous image tag,
-  restarts again, and records the rollback. The Otari restart briefly
-  interrupts in-flight LLM requests.
+  the stable tag, restarts `otari.service`, and checks the live endpoint
+  (`OTARI_HEALTH_URL`, default `http://127.0.0.1:8000/api/v1/health`). If the
+  restart or live check fails, it restores the previous image tag, restarts
+  again, and records the rollback. The Otari restart briefly interrupts
+  in-flight LLM requests.
 - **OpenCode / dsh**: builds a candidate under a temporary tag (OpenCode from
   the latest GitHub release or `OPENCODE_PIN`, dsh from the fork HEAD or
-  `DSH_PIN`), starts it in an isolated preflight container (same bridge/auth
-  modes as Niwari), and checks the service health endpoint (dsh also checks
-  the `dsh web:` token line). Only after that does it re-point
-  `localhost/opencode-dev:local` or `localhost/dsh-web:local` to the new
-  image and keep the old image under a `:release-<id>` tag.
+  `DSH_PIN`), starts it in an isolated preflight container, and checks the
+  service health endpoint (dsh also checks the `dsh web:` token line). Only
+  after that does it re-point `localhost/opencode-dev:local` or
+  `localhost/dsh-web:local` to the new image and keep the old image under a
+  `:release-<id>` tag.
 - **Running sessions**: Niwari does not restart or remove running user
   containers when a stable tag changes. A stopped container compares its
   image ID with the tag on its next cold start and is recreated from the new
   image while keeping its `/data` volume. Existing active sessions stay on
   the old image until the normal idle stop.
-- **Cleanup**: after the update loop, stale updater release/candidate tags
-  beyond the recorded current and previous images are removed, unused
+- **Cleanup**: stale updater release/candidate tags beyond the recorded
+  current and previous images are removed, unused
   `ghcr.io/anomalyco/opencode:*` base tags are dropped (keeping the current
-  and previous base references), and `podman image prune -f` removes
-  dangling images. Tags still referenced by a container are left for a later
-  run. Volumes are never touched. Set `IMAGE_UPDATE_PRUNE=0` to skip this
-  step.
+  and previous base references), and `podman image prune -f` removes dangling
+  images. Tags still referenced by a container are left for a later run.
+  Volumes are never touched.
 
 Every run logs to journald and to
 `~/.local/state/niwari-image-update/` (`updates.log`, `runs.jsonl`,
 `last-run.json`, `state.json`, and the last build log per service). A failed
-update or failed rollback exits non-zero, so the oneshot unit is marked
-failed and visible with `systemctl --user --failed`.
+update or failed rollback exits non-zero, so the oneshot unit is marked failed
+and visible with `systemctl --user --failed`.
 
 Check or operate it by hand:
 
@@ -270,14 +355,56 @@ upstream, bump the tag and digest in the Containerfile and rebuild.
 
 ## unitdeploy (limited systemd user unit operations / deployment core)
 
-Example configuration for the generic core `cmd/unitdeploy` + `internal/deployer`
-and the Niwari integration adapter in the same repository.
+Optional deployment integration for the generic core `cmd/unitdeploy` +
+`internal/deployer` and the Niwari integration adapter in the same repository.
 
-- systemd user unit example: [`unitdeploy/unitdeploy.service`](unitdeploy/unitdeploy.service)
+- systemd user unit example: [`unitdeploy/unitdeploy.service`](unitdeploy/unitdeploy/unitdeploy.service)
 - configuration example: [`unitdeploy/unitdeploy.toml.example`](unitdeploy/unitdeploy/unitdeploy.toml.example)
 - per-service manifest examples: [`unitdeploy/services/niwari.toml.example`](unitdeploy/services/niwari.toml.example) / [`unitdeploy/services/otari.toml.example`](unitdeploy/services/otari.toml.example)
 - `gateway.env` → rendered env drop-in example: [`unitdeploy/niwari-env.dropin.conf`](unitdeploy/niwari-env.dropin.conf)
 - details (architecture, permission model, threat model, installation, limitations): [`unitdeploy/README.md`](unitdeploy/README.md)
 
-Build from the repository root with `make build` (produces `bin/niwari` and
-`bin/unitdeploy`).
+Installation order in brief (full details, including secret migration, are in
+[`unitdeploy/README.md`](unitdeploy/README.md)):
+
+1. Build with `make build` from the repository root (produces `bin/niwari` and
+   `bin/unitdeploy`), and make sure `go` is available to the service through
+   `PATH` (by default via `~/.local/share/mise/shims`).
+2. Create `~/.config/unitdeploy/` and `~/.local/share/unitdeploy/` (mode
+   0700/0600 as appropriate), generate the operator/Niwari caller tokens, and
+   copy `unitdeploy.toml.example` and the service manifests into
+   `~/.config/unitdeploy/`.
+3. Install and start the unit:
+
+   ```bash
+   mkdir -p ~/.config/systemd/user
+   ln -sf ~/src/niwari/deploy/unitdeploy/unitdeploy.service ~/.config/systemd/user/unitdeploy.service
+   systemctl --user daemon-reload
+   systemctl --user enable --now unitdeploy.service
+   systemctl --user status unitdeploy.service
+   ```
+
+4. Add the `NIWARI_DEPLOY_SOCKET`, `NIWARI_DEPLOY_TOKEN_FILE`,
+   `NIWARI_DEPLOY_CALLER`, and `NIWARI_DEPLOY_TIMEOUT` values to
+   `~/.config/niwari/gateway.env`, then restart `niwari.service`:
+
+   ```bash
+   systemctl --user restart niwari.service
+   ```
+
+5. Confirm `/niwari/deploy` is available after login and check
+   `journalctl --user -u unitdeploy.service` if it is not.
+
+The default socket in the examples is
+`/run/user/1000/unitdeploy/unitdeploy.sock` and the example
+`NIWARI_DEPLOY_TOKEN_FILE` uses `/home/you`; replace `1000` with `id -u` and
+`/home/you` with your gateway user's home if they differ.
+
+## Verification status
+
+These instructions were checked against the unit files in this repository.
+Starting the Quadlet/service units, enabling lingering, configuring rootless
+Podman and Tailscale Serve, and running the timers were **not** executed in a
+clean host environment as part of this documentation change. Verify each
+step with `systemctl --user status <unit>`, `systemctl --user list-timers`,
+and the unit logs (`journalctl --user -u <unit>`) on the target host.

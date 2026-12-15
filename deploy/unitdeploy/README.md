@@ -398,7 +398,11 @@ core does not depend on any specific client's authentication scheme.
 
 ## Installation
 
-The following steps are performed on the host by the operator.
+The following steps are performed on the host by the operator. See
+[`../README.md`](../README.md#prerequisites) for the shared host prerequisites:
+rootless Podman, Tailscale, Python 3, and a systemd user manager with
+lingering enabled. The unit example assumes the repository is at
+`~/src/niwari`; adjust `ExecStart` if your checkout differs.
 
 ### 1. Build
 
@@ -472,6 +476,11 @@ systemctl --user status unitdeploy.service
 ls -l "$XDG_RUNTIME_DIR/unitdeploy/unitdeploy.sock"   # 0600
 ```
 
+`unitdeploy.service` runs builds on the host and sets
+`Environment=PATH=%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin`.
+If `go` is installed outside those directories, update that line so the
+service can run the manifest's build command.
+
 On startup it validates `unitdeploy.toml`, manifests, and token-file
 permissions. Check `journalctl --user -u unitdeploy.service` on errors. Check
 the loaded service names from the host CLI:
@@ -521,9 +530,9 @@ Include `operator` in the grants yourself if needed, for example
    NIWARI_DEPLOY_CALLER=niwari
    NIWARI_DEPLOY_TIMEOUT=15s
    ```
-   Replace `/home/you` with the gateway user's home directory. Keep the
-   existing `gateway.env` settings. Apply with
-   `systemctl --user restart niwari.service`.
+   Replace `/home/you` with the gateway user's home directory and `1000` with
+   `id -u` if your UID differs. Keep the existing `gateway.env` settings.
+   Apply with `systemctl --user restart niwari.service`.
 3. Confirm that `/niwari/deploy` is visible after login, with direct
    deploy/approval forms for administrators and the request form for members.
 

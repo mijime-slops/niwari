@@ -11,7 +11,7 @@ build = ["/usr/bin/podman", "pull", "docker.io/mzdotai/otari:latest"]
 unit = "otari.service"
 daemon_reload = true
 # Adjust to a health endpoint Otari answers with 2xx on the host.
-health_url = "http://127.0.0.1:8000/healthz"
+health_url = "http://127.0.0.1:8000/api/v1/health"
 health_timeout = "60s"
 health_interval = "1s"
 build_timeout = "10m"
