@@ -28,21 +28,7 @@
   <dl class="kv">
     <div class="kv-row"><dt>{{.T "admin.col.status"}}</dt><dd><span class="badge {{.AdminUser.Status}}">{{.T (printf "status.%s" .AdminUser.Status)}}</span></dd></div>
     <div class="kv-row"><dt>{{.T "admin.col.last_login"}}</dt><dd>{{if .AdminUser.LastLoginAt}}<span class="ts">{{time .AdminUser.LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</dd></div>
-    {{if .UserUsage}}<div class="kv-row"><dt>{{.T "admin.usage.col.last_activity"}}</dt><dd>{{if .UserUsage.LastActivityAt}}<span class="ts">{{time .UserUsage.LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</dd></div>{{end}}
   </dl>
-  {{if .UserUsage}}<div class="usage-detail">
-    <h3 class="subhead">{{.T "admin.usage.col.llm"}}</h3>
-    {{if .UserUsage.Budget}}
-    <div class="usage-llm">
-      <span class="usage-line">{{.T "admin.usage.used"}} <strong>${{printf "%.2f" .UserUsage.Budget.UsedUSD}}</strong> / {{.T "admin.usage.limit"}} ${{printf "%.2f" .UserUsage.Budget.LimitUSD}}</span>
-      <span class="usage-line muted">{{.T "admin.usage.remaining"}} <strong>${{printf "%.2f" .UserUsage.Budget.RemainingUSD}}</strong>{{if .UserUsage.Budget.ResetAt}} · {{.TF "admin.usage.resets" .UserUsage.Budget.ResetAt}}{{end}}</span>
-      {{if .UserUsage.Key}}<span class="usage-line usage-key">{{.T "admin.usage.key"}}: <span class="badge {{.UserUsage.Key.State}}">{{.T (printf "status.%s" .UserUsage.Key.State)}}</span>{{if gt .UserUsage.Key.BudgetUSD 0.0}} · {{.TF "admin.usage.configured_limit" .UserUsage.Key.BudgetUSD .UserUsage.Key.BudgetReset}}{{end}}</span>{{end}}
-    </div>
-    {{else if eq .UserUsage.BudgetState "not_provisioned"}}<span class="muted">{{.T "admin.usage.not_provisioned"}}</span>
-    {{else if eq .UserUsage.BudgetState "key_inactive"}}<span class="muted">{{.T "admin.usage.key_inactive"}}</span>
-    {{else if eq .UserUsage.BudgetState "not_enforced"}}<span class="muted">{{.T "admin.usage.not_enforced"}}</span>
-    {{else}}<span class="muted">{{.T "admin.usage.unavailable"}}</span>{{end}}
-  </div>{{end}}
 </section>
 
 {{if .CanUserRead}}<section class="card">
@@ -92,24 +78,31 @@
     <div class="section-head">
       <div><h2>{{.T "admin.user.permissions.matrix.heading"}}</h2></div>
     </div>
-    <div class="table-wrap"><table class="data-table perm-matrix">
-      <thead><tr><th>{{.T "admin.user.permissions.col.permission"}}</th><th>{{.T "admin.user.permissions.col.roles"}}</th><th>{{.T "admin.user.permissions.col.override"}}</th><th>{{.T "admin.user.permissions.col.effective"}}</th></tr></thead>
-      <tbody>
-        {{range .UserPermissionGroups}}
-        <tr class="perm-group-row"><th colspan="4">{{.Label}}</th></tr>
-        {{range .Rows}}<tr>
-          <td><span class="perm-label">{{.Label}}</span></td>
-          <td>{{if .FromRoles}}<span class="badge active">{{$.T "perm.roles_grant"}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-          <td class="perm-choice">
-            <label><input type="radio" name="override.{{.ID}}" value="inherit"{{if eq .Override ""}} checked{{end}}><span>{{$.T "perm.inherit"}}</span></label>
-            <label><input type="radio" name="override.{{.ID}}" value="allow"{{if eq .Override "allow"}} checked{{end}}><span>{{$.T "perm.allow"}}</span></label>
-            <label><input type="radio" name="override.{{.ID}}" value="deny"{{if eq .Override "deny"}} checked{{end}}><span>{{$.T "perm.deny"}}</span></label>
-          </td>
-          <td>{{if .Effective}}<span class="badge active">{{$.T "perm.granted"}}</span>{{else}}<span class="badge">{{$.T "perm.not_granted"}}</span>{{end}}</td>
-        </tr>{{end}}
-        {{end}}
-      </tbody>
-    </table></div>
+    <div class="override-list">
+      {{range .UserOverrideItems}}<div class="override-row">
+        <label class="override-name" for="override-{{.ID}}">{{.Label}}</label>
+        <select id="override-{{.ID}}" name="override.{{.ID}}" class="override-effect override-{{.Effect}}">
+          <option value="inherit">{{$.T "perm.inherit"}}</option>
+          <option value="allow"{{if eq .Effect "allow"}} selected{{end}}>{{$.T "perm.allow"}}</option>
+          <option value="deny"{{if eq .Effect "deny"}} selected{{end}}>{{$.T "perm.deny"}}</option>
+        </select>
+      </div>{{else}}<div class="empty">{{.T "admin.user.permissions.no_overrides"}}</div>{{end}}
+    </div>
+    <div class="override-add">
+      <select name="add_permission" class="override-permission" aria-label="{{.T "admin.user.permissions.add"}}">
+        <option value="">{{.T "admin.user.permissions.add"}}</option>
+        {{range .UserOverrideChoices}}<optgroup label="{{.Label}}">{{range .Items}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</optgroup>{{end}}
+      </select>
+      <select name="add_effect" aria-label="{{.T "admin.user.permissions.effect"}}">
+        <option value="allow">{{.T "perm.allow"}}</option>
+        <option value="deny">{{.T "perm.deny"}}</option>
+      </select>
+      <button type="submit" class="button ghost"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "admin.user.permissions.add_action"}}</span></button>
+    </div>
+    <details class="effective-box">
+      <summary><span>{{.T "admin.user.permissions.effective_heading"}}</span><span class="count-chip">{{.UserEffectiveCount}}/{{len .UserEffectiveItems}}</span></summary>
+      <div class="perm-chip-list">{{range .UserEffectiveItems}}<span class="perm-chip{{if .Effective}} effective{{end}}">{{.Label}}</span>{{end}}</div>
+    </details>
     <div class="form-actions">
       <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{.T "admin.user.permissions.save"}}</span></button>
     </div>

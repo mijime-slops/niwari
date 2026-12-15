@@ -27,30 +27,34 @@
     <div><h2>{{.T "admin.users.heading"}}</h2></div>
     <span class="count-chip">{{.TF "admin.users.count" (len .Users)}}</span>
   </div>
-  <div class="table-wrap"><table class="data-table user-table">
-    <thead><tr><th>{{.T "admin.col.username"}}</th><th>{{.T "admin.col.status"}}</th><th>{{.T "admin.usage.col.instances"}}</th><th>{{.T "admin.usage.col.llm"}}</th><th>{{.T "admin.col.last_login"}}</th><th></th></tr></thead>
-    <tbody>{{range .Usage}}<tr>
-      <td><span class="identity"><span class="avatar" aria-hidden="true">{{initial .User.Username}}</span><span class="identity-name">{{.User.Username}}</span></span> <span class="role role-{{.User.Role}}">{{$.T (printf "role.%s" .User.Role)}}</span></td>
-      <td><span class="badge {{.User.Status}}">{{$.T (printf "status.%s" .User.Status)}}</span></td>
-      <td><div class="mini-instances">{{range .Instances}}<span class="usage-instance"><span class="mono-sm">{{.Service}}</span> <span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></span>{{else}}<span class="muted">—</span>{{end}}</div></td>
-      <td>{{if .Budget}}<span class="mono-sm">${{printf "%.2f" .Budget.UsedUSD}} / ${{printf "%.2f" .Budget.LimitUSD}}</span>{{else if eq .BudgetState "not_provisioned"}}<span class="muted">{{$.T "admin.usage.not_provisioned"}}</span>{{else if eq .BudgetState "key_inactive"}}<span class="muted">{{$.T "admin.usage.key_inactive"}}</span>{{else if eq .BudgetState "not_enforced"}}<span class="muted">{{$.T "admin.usage.not_enforced"}}</span>{{else}}<span class="muted">{{$.T "admin.usage.unavailable"}}</span>{{end}}</td>
-      <td>{{if .User.LastLoginAt}}<span class="ts">{{time .User.LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td class="actions"><a class="act primary" href="/niwari/admin/users/{{.User.ID}}" title="{{$.T "admin.users.detail"}}" aria-label="{{$.TF "admin.users.detail_named" .User.Username}}"><span class="btn-label">{{$.T "admin.users.detail"}}</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron"/></svg></a></td>
-    </tr>{{else}}<tr><td colspan="6"><div class="empty">{{$.T "admin.users.empty"}}</div></td></tr>{{end}}</tbody>
-  </table></div>
+  <div class="summary-list">
+    {{range .UserRows}}<a class="summary-row user-row" href="/niwari/admin/users/{{.User.ID}}" title="{{$.T "admin.users.detail"}}">
+      <span class="summary-main">
+        <span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .User.Username}}</span><span class="identity-name">{{.User.Username}}</span></span>
+        <span class="role role-{{.User.Role}}">{{$.T (printf "role.%s" .User.Role)}}</span>
+        <span class="badge {{.User.Status}}">{{$.T (printf "status.%s" .User.Status)}}</span>
+      </span>
+      <span class="summary-meta">
+        <span class="mini-instances">{{range .Instances}}<span class="usage-instance"><span class="mono-sm">{{.Service}}</span> <span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></span>{{else}}<span class="muted">—</span>{{end}}</span>
+        <span><span class="muted">{{$.T "admin.col.last_login"}}</span> {{if .User.LastLoginAt}}<span class="ts">{{time .User.LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</span>
+      </span>
+      <span class="summary-chevron" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{else}}<div class="empty">{{$.T "admin.users.empty"}}</div>{{end}}
+  </div>
 </section>{{end}}
 
-{{if .CanUserManage}}<section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.create.heading"}}</h2></div>
-  </div>
+{{if .CanUserManage}}<details class="card create-panel">
+  <summary class="create-summary">
+    <span>{{.T "admin.create.heading"}}</span>
+    <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg>
+  </summary>
   <form method="post" action="/niwari/admin/users" class="create-form">
     {{.CSRF}}
     <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
     <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
     <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "admin.create.submit"}}</span></button>
   </form>
-</section>{{end}}
+</details>{{end}}
 
 {{if .CanLogsView}}<section class="card" id="audit">
   <div class="section-head">

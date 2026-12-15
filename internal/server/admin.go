@@ -35,8 +35,7 @@ func (s *Server) fillAdmin(r *http.Request, data *viewData) {
 	if canUsers {
 		data.Users, _ = s.store.ListUsers(ctx)
 		data.Instances, _ = s.store.ListInstanceViews(ctx)
-		keys, _ := s.store.ListUserLLMKeys(ctx)
-		data.Usage = s.accountUsageFor(ctx, data.Users, data.Instances, keys)
+		data.UserRows = adminUserRows(data.Users, data.Instances)
 	}
 	if sessionCan(session, perms.LogsView) {
 		logs, _ := s.store.ListAudit(ctx, 50)
@@ -45,6 +44,27 @@ func (s *Server) fillAdmin(r *http.Request, data *viewData) {
 	if sessionCan(session, perms.RoleManage) {
 		data.Roles = s.roleSummaries(ctx)
 	}
+}
+
+// adminUserRow is one account summary row on the admin list page. Instances
+// come from the local database; no gateway usage lookup is involved.
+type adminUserRow struct {
+	User      store.User
+	Instances []store.InstanceView
+}
+
+// adminUserRows groups the already-loaded instance rows by account while
+// preserving the user ordering from ListUsers.
+func adminUserRows(users []store.User, instances []store.InstanceView) []adminUserRow {
+	byUser := make(map[string][]store.InstanceView, len(users))
+	for _, instance := range instances {
+		byUser[instance.UserID] = append(byUser[instance.UserID], instance)
+	}
+	rows := make([]adminUserRow, 0, len(users))
+	for _, user := range users {
+		rows = append(rows, adminUserRow{User: user, Instances: byUser[user.ID]})
+	}
+	return rows
 }
 
 // roleSummaries pairs every role with its permission and member counts. A
@@ -79,9 +99,9 @@ func (s *Server) roleSummaries(ctx context.Context) []roleSummary {
 	return summaries
 }
 
-// handleAdminUser renders one account's detail page: everything about that
-// account — its instances, its LLM budget, its audit trail, and every admin
-// action — in one place, so the list page can stay a lean overview.
+// handleAdminUser renders one account's detail page: its account state,
+// instances, permissions, admin actions and audit trail in one place, so the
+// list page can stay a lean overview.
 func (s *Server) handleAdminUser(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.GetUser(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -104,11 +124,6 @@ func (s *Server) fillAdminUser(r *http.Request, data *viewData, user *store.User
 	data.AdminUser = user
 	if sessionCan(session, perms.UserRead) {
 		data.UserInstances, _ = s.store.ListInstanceViewsByUser(ctx, user.ID)
-		keys, _ := s.store.ListUserLLMKeys(ctx)
-		usage := s.accountUsageFor(ctx, []store.User{*user}, data.UserInstances, keys)
-		if len(usage) > 0 {
-			data.UserUsage = &usage[0]
-		}
 	}
 	if sessionCan(session, perms.LogsView) {
 		users, _ := s.store.ListUsers(ctx)
@@ -121,7 +136,7 @@ func (s *Server) fillAdminUser(r *http.Request, data *viewData, user *store.User
 }
 
 // fillUserPermissionEditor prepares the per-user default role, role assignment
-// and override matrix.
+// and exception-only override editor.
 func (s *Server) fillUserPermissionEditor(r *http.Request, data *viewData, user *store.User) {
 	ctx := r.Context()
 	model, err := s.loadAccessModel(ctx)
@@ -130,9 +145,6 @@ func (s *Server) fillUserPermissionEditor(r *http.Request, data *viewData, user 
 		return
 	}
 	access := model.accessFor(*user)
-	rolesOnly := model.clone()
-	rolesOnly.setOverrides(user.ID, nil)
-	fromRoles := rolesOnly.accessFor(*user).Permissions
 
 	assigned := model.assignments[user.ID]
 	custom := make([]store.Role, 0, len(model.roles))
@@ -153,10 +165,13 @@ func (s *Server) fillUserPermissionEditor(r *http.Request, data *viewData, user 
 		overrides[permission] = effect
 	}
 
+	exceptions, choices, effective := permissionOverrideEditorFor(languageFrom(r), access, overrides)
 	data.UserRoleChoices = custom
 	data.UserRoleIDs = assignedIDs
 	data.UserOverrides = overrides
-	data.UserPermissionGroups = permissionOverrideEditorFor(languageFrom(r), access, fromRoles, overrides)
+	data.UserOverrideItems = exceptions
+	data.UserOverrideChoices = choices
+	data.UserEffectiveItems = effective
 	data.UserEffectiveCount = len(access.Permissions)
 }
 

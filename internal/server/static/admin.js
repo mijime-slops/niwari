@@ -99,3 +99,63 @@ document.addEventListener("click", (event) => {
     fallback();
   }
 });
+
+// Permission editors: search filters the grouped checkboxes and opens matching
+// groups; group counters follow checkbox changes without a reload.
+document.querySelectorAll("[data-perm-editor]").forEach((editor) => {
+  const search = editor.querySelector("[data-perm-search]");
+  const groups = Array.from(editor.querySelectorAll("[data-perm-group]"));
+
+  const restoreGroups = () => {
+    groups.forEach((group) => {
+      group.hidden = false;
+      group.querySelectorAll("[data-perm-item]").forEach((item) => {
+        item.hidden = false;
+      });
+      if (group.dataset.searchPrevOpen !== undefined) {
+        group.open = group.dataset.searchPrevOpen === "1";
+        delete group.dataset.searchPrevOpen;
+      }
+    });
+  };
+
+  const applySearch = () => {
+    const query = (search.value || "").trim().toLocaleLowerCase();
+    if (!query) {
+      restoreGroups();
+      return;
+    }
+    groups.forEach((group) => {
+      if (group.dataset.searchPrevOpen === undefined) {
+        group.dataset.searchPrevOpen = group.open ? "1" : "0";
+      }
+      let matched = false;
+      group.querySelectorAll("[data-perm-item]").forEach((item) => {
+        const hit = (item.dataset.permText || "").toLocaleLowerCase().includes(query);
+        item.hidden = !hit;
+        if (hit) matched = true;
+      });
+      group.hidden = !matched;
+      if (matched) group.open = true;
+    });
+  };
+
+  if (search) {
+    search.addEventListener("input", applySearch);
+    search.addEventListener("search", applySearch);
+  }
+
+  editor.addEventListener("change", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.name !== "perm") return;
+    const group = input.closest("[data-perm-group]");
+    if (!group) return;
+    const inputs = group.querySelectorAll('input[name="perm"]');
+    let checked = 0;
+    inputs.forEach((box) => {
+      if (box.checked) checked++;
+    });
+    const counter = group.querySelector("[data-perm-count]");
+    if (counter) counter.textContent = checked + "/" + inputs.length;
+  });
+});

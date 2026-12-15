@@ -411,15 +411,18 @@ type permissionItem struct {
 }
 
 type permissionGroup struct {
-	Key   string
-	Label string
-	Items []permissionItem
+	Key      string
+	Label    string
+	Items    []permissionItem
+	Selected int
+	Total    int
 }
 
 type permissionEditor struct {
-	Groups   []permissionGroup
-	Disabled bool
-	Count    int
+	Groups      []permissionGroup
+	Disabled    bool
+	Count       int
+	SearchLabel string
 }
 
 // roleSummary is one row of the role list: the stored role plus the counts the
@@ -438,13 +441,18 @@ func permissionEditorFor(lang string, selected []string) *permissionEditor {
 		chosen[id] = true
 	}
 	all := chosen[perms.All]
-	editor := &permissionEditor{Groups: make([]permissionGroup, 0, len(perms.Groups))}
+	editor := &permissionEditor{
+		Groups:      make([]permissionGroup, 0, len(perms.Groups)),
+		SearchLabel: translate(lang, "perm.search"),
+	}
 	for _, group := range perms.Groups {
 		entry := permissionGroup{Key: group, Label: translate(lang, "perm.group."+group)}
 		for _, id := range perms.IDsByGroup(group) {
 			checked := all || chosen[id]
 			entry.Items = append(entry.Items, permissionItem{ID: id, Label: translate(lang, "perm."+id), Checked: checked})
+			entry.Total++
 			if checked {
+				entry.Selected++
 				editor.Count++
 			}
 		}
@@ -453,37 +461,54 @@ func permissionEditorFor(lang string, selected []string) *permissionEditor {
 	return editor
 }
 
-// permissionRow is one line of the per-user override editor.
-type permissionRow struct {
+// permissionOverrideItem is one explicit per-user exception in the override
+// list. Inherited permissions are intentionally not listed.
+type permissionOverrideItem struct {
+	ID     string
+	Label  string
+	Effect string
+}
+
+// permissionOption is one permission offered by the "add override" picker.
+type permissionOption struct {
+	ID    string
+	Label string
+}
+
+type permissionOptionGroup struct {
+	Label string
+	Items []permissionOption
+}
+
+// permissionStatusItem is one entry in the collapsed effective-permissions
+// summary on the user detail page.
+type permissionStatusItem struct {
 	ID        string
 	Label     string
-	FromRoles bool
-	Override  string
 	Effective bool
 }
 
-type permissionOverrideGroup struct {
-	Key   string
-	Label string
-	Rows  []permissionRow
-}
-
-// permissionOverrideEditorFor builds the per-user matrix: what the roles
-// already grant, what the user-specific override says, and the result.
-func permissionOverrideEditorFor(lang string, access userAccess, fromRoles perms.Set, overrides map[string]string) []permissionOverrideGroup {
-	groups := make([]permissionOverrideGroup, 0, len(perms.Groups))
+// permissionOverrideEditorFor builds the exception-only override list, the
+// grouped permission choices for adding an exception, and the full effective
+// status list shown in the collapsed summary.
+func permissionOverrideEditorFor(lang string, access userAccess, overrides map[string]string) ([]permissionOverrideItem, []permissionOptionGroup, []permissionStatusItem) {
+	exceptions := make([]permissionOverrideItem, 0, len(overrides))
+	choices := make([]permissionOptionGroup, 0, len(perms.Groups))
+	status := make([]permissionStatusItem, 0, len(perms.Catalog()))
 	for _, group := range perms.Groups {
-		entry := permissionOverrideGroup{Key: group, Label: translate(lang, "perm.group."+group)}
+		entry := permissionOptionGroup{Label: translate(lang, "perm.group."+group)}
 		for _, id := range perms.IDsByGroup(group) {
-			entry.Rows = append(entry.Rows, permissionRow{
-				ID:        id,
-				Label:     translate(lang, "perm."+id),
-				FromRoles: fromRoles[id],
-				Override:  overrides[id],
-				Effective: access.Permissions[id],
-			})
+			label := translate(lang, "perm."+id)
+			status = append(status, permissionStatusItem{ID: id, Label: label, Effective: access.Permissions[id]})
+			if effect := overrides[id]; effect != "" {
+				exceptions = append(exceptions, permissionOverrideItem{ID: id, Label: label, Effect: effect})
+				continue
+			}
+			entry.Items = append(entry.Items, permissionOption{ID: id, Label: label})
 		}
-		groups = append(groups, entry)
+		if len(entry.Items) > 0 {
+			choices = append(choices, entry)
+		}
 	}
-	return groups
+	return exceptions, choices, status
 }

@@ -34,7 +34,14 @@ func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 	data := s.viewDataFor(r, session)
 	data.Flash = roleFlash(r)
 	data.Roles = s.roleSummaries(r.Context())
+	s.render(w, r, http.StatusOK, "admin_roles.html", data)
+}
+
+func (s *Server) handleRoleNew(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	data := s.viewDataFor(r, session)
 	data.RoleEditor = permissionEditorFor(languageFrom(r), nil)
+	data.RoleNew = true
 	s.render(w, r, http.StatusOK, "admin_roles.html", data)
 }
 
@@ -292,8 +299,10 @@ func readRolePermissions(r *http.Request) ([]string, error) {
 	return perms.Sort(values), nil
 }
 
-// readUserOverrides reads the tri-state override matrix. "inherit" or an
-// absent field means no override; allow and deny are stored.
+// readUserOverrides reads the exception-only override editor. "inherit" or an
+// absent field means no override; allow and deny are stored. The add picker
+// merges one new exception into the same submission so the page works without
+// client-side scripting.
 func readUserOverrides(r *http.Request) (map[string]string, error) {
 	overrides := make(map[string]string)
 	for _, def := range perms.Catalog() {
@@ -304,6 +313,17 @@ func readUserOverrides(r *http.Request) (map[string]string, error) {
 		default:
 			return nil, errors.New("invalid override")
 		}
+	}
+	addPermission := strings.TrimSpace(r.FormValue("add_permission"))
+	if addPermission != "" {
+		if addPermission == perms.All || !perms.Valid(addPermission) {
+			return nil, errors.New("invalid override")
+		}
+		addEffect := strings.TrimSpace(r.FormValue("add_effect"))
+		if addEffect != "allow" && addEffect != "deny" {
+			return nil, errors.New("invalid override")
+		}
+		overrides[addPermission] = addEffect
 	}
 	return overrides, nil
 }

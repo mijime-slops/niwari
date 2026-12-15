@@ -431,10 +431,10 @@ func TestAdminUserCentricLayout(t *testing.T) {
 		t.Fatal("admin page has no summary pill")
 	}
 
-	// The list stays lean: identity, state, instances, spend, and a detail
-	// link per row. Per-user operations live on the detail page only.
-	if !strings.Contains(body, `class="data-table user-table"`) {
-		t.Fatal("admin page has no user table")
+	// The list stays lean: one summary row per account. Per-user operations
+	// live on the detail page only.
+	if !strings.Contains(body, `class="summary-row user-row"`) {
+		t.Fatal("admin page has no user summary row")
 	}
 	for _, unwanted := range []string{
 		`/users/` + e.admin + `/delete"`,
@@ -1476,6 +1476,35 @@ func TestHomeShowsUserBudget(t *testing.T) {
 	_, body = doRequest(t, sharedClient, http.MethodGet, shared.server.URL+"/niwari/home", nil)
 	if strings.Contains(body, "今月のLLM使用状況") {
 		t.Fatal("shared mode rendered a budget card")
+	}
+}
+
+func TestAdminDoesNotShowUnavailableLLMUsage(t *testing.T) {
+	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") },
+		func(cfg *config.Config) {
+			cfg.LLMBaseURL = "http://llm.invalid/api/v1"
+			cfg.LLMAPIKey = "tk-test"
+		}, budgetStub{})
+	client := login(t, e, "admin", e.password)
+
+	for _, path := range []string{"/niwari/admin", "/niwari/admin/users/" + e.admin} {
+		resp, body := doRequest(t, client, http.MethodGet, e.server.URL+path, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d", path, resp.StatusCode)
+		}
+		for _, unwanted := range []string{
+			"LLM使用状況", "LLM usage", "キー未発行", "予算情報なし", "取得できません",
+			"$0.14", "$5.00", "$4.86", "usage-detail",
+		} {
+			if strings.Contains(body, unwanted) {
+				t.Errorf("%s still contains removed LLM usage display %q", path, unwanted)
+			}
+		}
+	}
+
+	_, list := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	if !strings.Contains(list, `class="summary-row user-row"`) || !strings.Contains(list, ">admin<") {
+		t.Fatalf("admin user summary row is missing: %s", list)
 	}
 }
 

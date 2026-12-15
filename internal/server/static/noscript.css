@@ -3,6 +3,7 @@
    form are dead ends. The delete form still posts normally, so it stays
    visible. */
 .passkey-login,
-#passkey-register-form {
+#passkey-register-form,
+.perm-search {
   display: none;
 }

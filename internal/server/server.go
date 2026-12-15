@@ -24,6 +24,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/config"
 	"github.com/mijime-slops/niwari/internal/deploy"
 	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/llmkey"
 	"github.com/mijime-slops/niwari/internal/manager"
 	"github.com/mijime-slops/niwari/internal/perms"
 	"github.com/mijime-slops/niwari/internal/store"
@@ -111,7 +112,7 @@ type viewData struct {
 	Token           string
 	Users           []store.User
 	Instances       []store.InstanceView
-	Usage           []accountUsage
+	UserRows        []adminUserRow
 	Audit           []auditEntry
 	SetupURL        string
 	Services        []serviceLink
@@ -126,10 +127,9 @@ type viewData struct {
 	TransferMaxSize int64
 
 	// Admin user detail page. AdminUser is the account the page is about;
-	// UserInstances, UserUsage and UserAudit are its own rows.
+	// UserInstances and UserAudit are its own rows.
 	AdminUser     *store.User
 	UserInstances []store.InstanceView
-	UserUsage     *accountUsage
 	UserAudit     []auditEntry
 
 	// Deployment integration. DeployEnabled mirrors whether the deployer
@@ -174,12 +174,15 @@ type viewData struct {
 	RoleDeletable bool
 
 	// Per-user permission editor on the account detail page.
-	UserDefaultRoles     []string
-	UserRoleChoices      []store.Role
-	UserRoleIDs          []string
-	UserOverrides        map[string]string
-	UserPermissionGroups []permissionOverrideGroup
-	UserEffectiveCount   int
+	UserDefaultRoles    []string
+	UserRoleChoices     []store.Role
+	UserRoleIDs         []string
+	UserOverrides       map[string]string
+	UserOverrideItems   []permissionOverrideItem
+	UserOverrideChoices []permissionOptionGroup
+	UserEffectiveItems  []permissionStatusItem
+	UserEffectiveCount  int
+	RoleNew             bool
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -309,6 +312,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
 	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView}, s.handleAdmin))
 	mux.HandleFunc("GET /niwari/admin/roles", s.requirePagePermission(perms.RoleManage, s.handleRoles))
+	mux.HandleFunc("GET /niwari/admin/roles/new", s.requirePagePermission(perms.RoleManage, s.handleRoleNew))
 	mux.HandleFunc("POST /niwari/admin/roles", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleCreate))
 	mux.HandleFunc("GET /niwari/admin/roles/{id}", s.requirePagePermission(perms.RoleManage, s.handleRoleEdit))
 	mux.HandleFunc("POST /niwari/admin/roles/{id}", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleUpdate))
@@ -924,6 +928,29 @@ func (s *Server) budgetViewFor(ctx context.Context, userID string) *budgetView {
 		return nil
 	}
 	return budgetViewFrom(budget)
+}
+
+// budgetViewFrom flattens the user-scope limit into the fields the home page
+// renders. A provider that does not enforce a per-user limit yields nil.
+func budgetViewFrom(budget llmkey.KeyBudget) *budgetView {
+	if !budget.Enforced || len(budget.Limits) == 0 {
+		return nil
+	}
+	for _, limit := range budget.Limits {
+		if limit.Scope != "user" {
+			continue
+		}
+		view := &budgetView{
+			UsedUSD:      limit.UsedUSD,
+			LimitUSD:     limit.LimitUSD,
+			RemainingUSD: limit.RemainingUSD,
+		}
+		if !limit.ResetsAt.IsZero() {
+			view.ResetAt = limit.ResetsAt.Local().Format("2006-01-02 15:04")
+		}
+		return view
+	}
+	return nil
 }
 
 func (s *Server) handleGatewayIndex(w http.ResponseWriter, r *http.Request) {

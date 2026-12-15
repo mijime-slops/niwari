@@ -1,6 +1,36 @@
 {{define "title"}}{{.T "roles.title"}}{{end}}
 {{define "content"}}
-{{if .Role}}
+{{if .RoleNew}}
+<div class="page-head">
+  <div>
+    <h1>{{.T "roles.create.heading"}}</h1>
+  </div>
+  <div class="page-actions">
+    <a class="button ghost" href="/niwari/admin/roles"><span class="btn-label">{{.T "roles.back"}}</span></a>
+  </div>
+</div>
+{{template "admin_nav" .}}
+
+<form method="post" action="/niwari/admin/roles" class="role-form">
+  {{.CSRF}}
+  <section class="card">
+    <div class="role-meta">
+      <label class="field"><span>{{.T "roles.col.name"}}</span><input name="name" placeholder="ops" pattern="[a-z][a-z0-9_\-]{1,31}" required></label>
+      <label class="field"><span>{{.T "roles.col.description"}}</span><input name="description" maxlength="200"></label>
+    </div>
+  </section>
+  <section class="card">
+    <div class="section-head">
+      <div><h2>{{.T "roles.permissions.heading"}}</h2></div>
+      <span class="count-chip">{{.TF "roles.permission_count" .RoleEditor.Count}}</span>
+    </div>
+    {{template "permission_checkboxes" .RoleEditor}}
+    <div class="form-actions">
+      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "roles.create.submit"}}</span></button>
+    </div>
+  </section>
+</form>
+{{else if .Role}}
 <div class="page-head">
   <div>
     <h1 class="detail-title">{{.Role.Name}}
@@ -81,6 +111,7 @@
   </div>
   <div class="page-actions">
     <span class="pill">{{.TF "roles.count" (len .Roles)}}</span>
+    <a class="button" href="/niwari/admin/roles/new"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "roles.create.heading"}}</span></a>
   </div>
 </div>
 {{template "admin_nav" .}}
@@ -89,33 +120,19 @@
   <div class="section-head">
     <div><h2>{{.T "roles.list.heading"}}</h2></div>
   </div>
-  <div class="table-wrap"><table class="data-table roles-table">
-    <thead><tr><th>{{.T "roles.col.name"}}</th><th>{{.T "roles.col.kind"}}</th><th>{{.T "roles.col.permissions"}}</th><th>{{.T "roles.col.members"}}</th><th></th></tr></thead>
-    <tbody>{{range .Roles}}<tr>
-      <td><span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .Name}}</span><span class="identity-name">{{.Name}}</span></span>{{if .Description}}<span class="audit-detail">{{.Description}}</span>{{end}}</td>
-      <td>{{if .Builtin}}<span class="badge">{{$.T "roles.kind.builtin"}}</span>{{else}}<span class="badge active">{{$.T "roles.kind.custom"}}</span>{{end}}</td>
-      <td><span class="mono-sm">{{$.TF "roles.permission_count" .PermissionCount}}</span></td>
-      <td><span class="mono-sm">{{$.TF "roles.member_count" .MemberCount}}</span></td>
-      <td class="actions"><a class="act primary" href="/niwari/admin/roles/{{.ID}}" title="{{$.T "roles.open"}}" aria-label="{{$.TF "roles.open_named" .Name}}"><span class="btn-label">{{$.T "roles.open"}}</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron"/></svg></a></td>
-    </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "roles.empty"}}</div></td></tr>{{end}}</tbody>
-  </table></div>
+  <div class="summary-list">
+    {{range .Roles}}<a class="summary-row" href="/niwari/admin/roles/{{.ID}}">
+      <span class="summary-main">
+        <span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .Name}}</span><span class="identity-name">{{.Name}}</span></span>
+        {{if .Builtin}}<span class="badge">{{$.T "roles.kind.builtin"}}</span>{{else}}<span class="badge active">{{$.T "roles.kind.custom"}}</span>{{end}}
+      </span>
+      <span class="summary-meta">
+        <span class="mono-sm">{{$.TF "roles.permission_count" .PermissionCount}}</span>
+        <span class="mono-sm">{{$.TF "roles.member_count" .MemberCount}}</span>
+      </span>
+      <span class="summary-chevron" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{else}}<div class="empty">{{.T "roles.empty"}}</div>{{end}}
+  </div>
 </section>
-
-<form method="post" action="/niwari/admin/roles" class="role-form">
-  {{.CSRF}}
-  <section class="card">
-    <div class="section-head">
-      <div><h2>{{.T "roles.create.heading"}}</h2></div>
-    </div>
-    <div class="role-meta">
-      <label class="field"><span>{{.T "roles.col.name"}}</span><input name="name" placeholder="ops" pattern="[a-z][a-z0-9_\-]{1,31}" required></label>
-      <label class="field"><span>{{.T "roles.col.description"}}</span><input name="description" maxlength="200"></label>
-    </div>
-    {{template "permission_checkboxes" .RoleEditor}}
-    <div class="form-actions">
-      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "roles.create.submit"}}</span></button>
-    </div>
-  </section>
-</form>
 {{end}}
 {{end}}

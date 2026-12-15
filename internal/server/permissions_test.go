@@ -207,8 +207,25 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "admin") || !strings.Contains(body, "member") {
 		t.Fatalf("role list = %d %s", resp.StatusCode, body)
 	}
+	if !strings.Contains(body, `href="/niwari/admin/roles/new"`) {
+		t.Fatalf("role list has no create link: %d %s", resp.StatusCode, body)
+	}
+	if strings.Contains(body, `name="perm" value="`) {
+		t.Fatal("role list should stay a summary without inline permission checkboxes")
+	}
+	resp, body = doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/new", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("role create page = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `data-perm-search`) {
+		t.Fatal("role editor has no permission search")
+	}
+	if !strings.Contains(body, `<details class="perm-group" data-perm-group>`) ||
+		strings.Contains(body, `<details class="perm-group" data-perm-group open`) {
+		t.Fatalf("permission groups should be closed by default: %s", body)
+	}
 	if !strings.Contains(body, `name="perm" value="`+perms.ShellExec+`"`) {
-		t.Fatal("create form has no permission checkboxes")
+		t.Fatal("create page has no permission checkboxes")
 	}
 
 	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles", url.Values{
@@ -231,13 +248,20 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(detail, `action="/niwari/admin/users/`+memberID+`/roles"`) {
 		t.Fatalf("permission form missing: %d", resp.StatusCode)
 	}
-	if !strings.Contains(detail, `name="override.`+perms.ShellExec+`"`) {
-		t.Fatal("override matrix is missing permission fields")
+	if !strings.Contains(detail, `name="add_permission"`) ||
+		!strings.Contains(detail, `value="`+perms.ShellExec+`"`) {
+		t.Fatal("override picker is missing permission choices")
+	}
+	if strings.Contains(detail, `name="override.`+perms.ShellExec+`"`) {
+		t.Fatal("inherited permission should not have an inline override field")
+	}
+	if !strings.Contains(detail, `perm-chip-list`) {
+		t.Fatal("user permissions should keep an effective-permission summary")
 	}
 	csrf = csrfFrom(t, detail)
 	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
 		"default_role": {auth.RoleMember}, "role": {role.ID}, "csrf": {csrf},
-		"override." + perms.ShellExec: {"deny"},
+		"add_permission": {perms.ShellExec}, "add_effect": {"deny"},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("assign role = %d %s", resp.StatusCode, body)
@@ -245,6 +269,13 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	overrides, _ := e.db.ListPermissionOverrides(context.Background())
 	if len(overrides) != 1 || overrides[0].Permission != perms.ShellExec || overrides[0].Effect != "deny" {
 		t.Fatalf("override was not saved: %+v", overrides)
+	}
+	if !strings.Contains(body, `name="override.`+perms.ShellExec+`"`) ||
+		!strings.Contains(body, `value="deny" selected`) {
+		t.Fatalf("saved exception is not listed for editing: %s", body)
+	}
+	if strings.Contains(body, `<option value="`+perms.ShellExec+`">`) {
+		t.Fatal("already overridden permission is still offered by the add picker")
 	}
 
 	// The audit row names the actor and the target and records the change.
@@ -309,6 +340,193 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("role_delete audit entry missing")
+	}
+}
+
+func TestPermissionEditorsUseCompactExceptionAndAccordionLayout(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
+	admin := login(t, e, "admin", e.password)
+	memberID, _ := makeMember(t, e, "alice")
+	role := makeRole(t, e, "ops", perms.ShellExec, perms.LogsView)
+
+	resp, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/"+role.ID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("role edit page = %d", resp.StatusCode)
+	}
+	if !strings.Contains(page, `data-perm-search`) || !strings.Contains(page, `data-perm-count>1/1`) {
+		t.Fatalf("role editor does not expose search and group counts: %s", page)
+	}
+	if strings.Contains(page, `<details class="perm-group" data-perm-group open`) {
+		t.Fatal("role permission groups should start collapsed")
+	}
+
+	setAccess(t, e, memberID, auth.RoleMember, nil, map[string]string{
+		perms.LogsView: "allow",
+		perms.UserRead: "deny",
+	})
+	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
+	csrf := csrfFrom(t, detail)
+	if !strings.Contains(detail, `name="override.`+perms.LogsView+`"`) ||
+		!strings.Contains(detail, `name="override.`+perms.UserRead+`"`) {
+		t.Fatalf("existing exceptions are not listed: %s", detail)
+	}
+	if strings.Contains(detail, `name="override.`+perms.ShellExec+`"`) {
+		t.Fatal("inherited permission was rendered as an override row")
+	}
+	if !strings.Contains(detail, `perm-chip-list`) || !strings.Contains(detail, `>シェル実行</span>`) {
+		t.Fatalf("effective permission summary is missing: %s", detail)
+	}
+
+	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
+		"default_role":               {auth.RoleMember},
+		"csrf":                       {csrf},
+		"override." + perms.LogsView: {"inherit"},
+		"override." + perms.UserRead: {"deny"},
+		"add_permission":             {perms.ShellExec},
+		"add_effect":                 {"allow"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update exceptions = %d %s", resp.StatusCode, body)
+	}
+	overrides, _ := e.db.ListPermissionOverrides(context.Background())
+	got := map[string]string{}
+	for _, override := range overrides {
+		got[override.Permission] = override.Effect
+	}
+	if len(got) != 2 || got[perms.UserRead] != "deny" || got[perms.ShellExec] != "allow" {
+		t.Fatalf("overrides after edit = %v", got)
+	}
+	if _, ok := got[perms.LogsView]; ok {
+		t.Fatal("setting an exception back to inherit did not remove it")
+	}
+}
+
+func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
+	admin := login(t, e, "admin", e.password)
+	memberID, _ := makeMember(t, e, "alice")
+	catalog := perms.Catalog()
+	if len(catalog) == 0 {
+		t.Fatal("permission catalog is empty")
+	}
+
+	resp, createPage := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/new", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("role new page = %d", resp.StatusCode)
+	}
+	if got := strings.Count(createPage, `name="perm" value="`); got != len(catalog) {
+		t.Fatalf("role editor renders %d permission checkboxes, want %d", got, len(catalog))
+	}
+	for _, def := range catalog {
+		if !strings.Contains(createPage, `name="perm" value="`+def.ID+`"`) {
+			t.Fatalf("role editor is missing %q", def.ID)
+		}
+	}
+	csrf := csrfFrom(t, createPage)
+	create := url.Values{"name": {"all"}, "description": {"all permissions"}, "csrf": {csrf}}
+	for _, def := range catalog {
+		create.Add("perm", def.ID)
+	}
+	resp, created := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles", create)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create all-permissions role = %d %s", resp.StatusCode, created)
+	}
+	role, err := e.db.GetRoleByName(context.Background(), "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(role.Permissions) != len(catalog) {
+		t.Fatalf("role permissions = %d, want %d: %v", len(role.Permissions), len(catalog), role.Permissions)
+	}
+	for _, def := range catalog {
+		if !strings.Contains(created, `name="perm" value="`+def.ID+`" checked`) {
+			t.Fatalf("saved role page does not confirm %q as selected", def.ID)
+		}
+	}
+
+	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
+	if got := strings.Count(detail, `<span class="perm-chip`); got != len(catalog) {
+		t.Fatalf("effective permission summary renders %d chips, want %d", got, len(catalog))
+	}
+	for _, def := range catalog {
+		if !strings.Contains(detail, `<option value="`+def.ID+`">`) {
+			t.Fatalf("override picker is missing %q", def.ID)
+		}
+		if strings.Contains(detail, `name="override.`+def.ID+`"`) {
+			t.Fatalf("inherited permission %q was rendered as an override row", def.ID)
+		}
+	}
+	csrf = csrfFrom(t, detail)
+	update := url.Values{"default_role": {auth.RoleMember}, "csrf": {csrf}}
+	expected := map[string]string{}
+	for i, def := range catalog {
+		effect := "allow"
+		if i%2 == 1 {
+			effect = "deny"
+		}
+		expected[def.ID] = effect
+		update.Set("override."+def.ID, effect)
+	}
+	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", update)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("save all overrides = %d %s", resp.StatusCode, body)
+	}
+	overrides, err := e.db.ListPermissionOverrides(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]string{}
+	for _, override := range overrides {
+		stored[override.Permission] = override.Effect
+	}
+	if len(stored) != len(catalog) {
+		t.Fatalf("stored overrides = %d, want %d", len(stored), len(catalog))
+	}
+	if got := strings.Count(body, `class="override-row"`); got != len(catalog) {
+		t.Fatalf("override rows = %d, want %d", got, len(catalog))
+	}
+	for _, def := range catalog {
+		if stored[def.ID] != expected[def.ID] {
+			t.Fatalf("override %q = %q, want %q", def.ID, stored[def.ID], expected[def.ID])
+		}
+		if !strings.Contains(body, `name="override.`+def.ID+`"`) {
+			t.Fatalf("saved override %q is not listed", def.ID)
+		}
+		if strings.Contains(body, `<option value="`+def.ID+`">`) {
+			t.Fatalf("overridden permission %q is still offered by the picker", def.ID)
+		}
+	}
+	allowCount := 0
+	for _, effect := range expected {
+		if effect == "allow" {
+			allowCount++
+		}
+	}
+	if got := strings.Count(body, `class="perm-chip effective"`); got != allowCount {
+		t.Fatalf("effective chips = %d, want %d", got, allowCount)
+	}
+	if got := strings.Count(body, `value="allow" selected`); got != allowCount {
+		t.Fatalf("selected allow rows = %d, want %d", got, allowCount)
+	}
+	if got := strings.Count(body, `value="deny" selected`); got != len(catalog)-allowCount {
+		t.Fatalf("selected deny rows = %d, want %d", got, len(catalog)-allowCount)
+	}
+
+	// Clearing every exception returns the account to pure role inheritance.
+	clear := url.Values{"default_role": {auth.RoleMember}, "csrf": {csrf}}
+	for _, def := range catalog {
+		clear.Set("override."+def.ID, "inherit")
+	}
+	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", clear)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear all overrides = %d %s", resp.StatusCode, body)
+	}
+	overrides, _ = e.db.ListPermissionOverrides(context.Background())
+	if len(overrides) != 0 {
+		t.Fatalf("overrides survived clearing: %+v", overrides)
+	}
+	if strings.Contains(body, `class="override-row"`) {
+		t.Fatal("cleared overrides are still rendered")
 	}
 }
 

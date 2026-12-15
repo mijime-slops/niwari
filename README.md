@@ -246,9 +246,9 @@ TailscaleのACLでアクセス可能なユーザー／デバイスを制限し�
 
 ### 管理画面
 
-- `/niwari/admin` — ロールの概要カード（`role.manage`）、ユーザー一覧（`user.read` / `user.manage` / `role.manage`）、監査ログ（`logs.view`）。各セクションは権限に応じて出し分けます
-- `/niwari/admin/roles` — ロール一覧・作成。`/niwari/admin/roles/<id>` で名前・説明・パーミッションを編集、カスタムロールは削除
-- `/niwari/admin/users/<id>` — 「パーミッション」セクションで、既定ロール、追加ロール（複数）、パーミッションごとの `継承 / 許可 / 拒否` を一画面で設定
+- `/niwari/admin` — ユーザー一覧の要約行（`user.read` / `user.manage` / `role.manage`）と監査ログ（`logs.view`）。各セクションは権限に応じて出し分けます
+- `/niwari/admin/roles` — ロール一覧の要約行。`/niwari/admin/roles/new` で作成、`/niwari/admin/roles/<id>` で名前・説明・パーミッション（検索付きの折りたたみグループ）を編集、カスタムロールは削除
+- `/niwari/admin/users/<id>` — 「パーミッション」セクションで既定ロールと追加ロール（複数）を設定し、個別の上書きは明示的な例外（許可 / 拒否）だけを一覧表示。追加はピッカーから選び、`継承` に戻すと削除。有効なパーミッションは折りたたみで確認できます
 
 組み込み `admin` は読み取り専用、`member` はパーミッションのみ編集できます。カスタムロールは `role.manage` を持つユーザーが管理します。
 
