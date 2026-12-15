@@ -16,7 +16,7 @@
 [[service]]
 name         = "opencode"
 title        = "OpenCode"
-description  = "ブラウザで使うコーディング環境。"
+description  = "Browser-based coding environment."
 image        = "ghcr.io/anomalyco/opencode:2.4.2"
 port         = 4096
 path         = "/"
@@ -26,8 +26,8 @@ auth         = "basic"                     # gateway injects Basic auth
 health       = { method = "GET", path = "/api/info", auth = true }
 idle_timeout = "2h"
 enabled      = true
-# コンテナ内でビルドやテストをする開発用イメージでは /tmp を exec 可にする
-# （既定は noexec で、Go が /tmp に置くテストバイナリを実行できない）。
+# Development images that build or test inside the container need /tmp mounted
+# executable (the default is noexec, so Go cannot run test binaries under /tmp).
 # tmp_exec = true
 
 # DeepSeek Harness: a token service. The contract: the container prints a
@@ -47,12 +47,13 @@ token_pattern = '(?m)^dsh web: https?://\S+\?token=([A-Za-z0-9_-]+)\r?$'
 auth_cookie_prefix = "dsh-auth-"
 workdir  = "/data"
 command  = ["/bin/sh", "-c", "mkdir -p /data/tmp /data/workspace; cd /data/workspace; ip=\"$(ip -4 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}')\"; [ -n \"$ip\" ] || exit 1; exec dsh --profile web --patch /config/dsh-provider.patch.yml --no-open --host \"$ip\" --port \"$NIWARI_PORT\" --public-url \"$NIWARI_PUBLIC_URL\" --trusted-host \"$NIWARI_TRUSTED_HOST\""]
-# NIWARI_LLM_API_KEY を Otari のキーに置き換えて env に加えてください
-# （内蔵既定では環境変数 NIWARI_LLM_API_KEY から自動的に挿入されます）。
-# per-user キーモードでは、Niwari がこの値をユーザー固有のキーで上書きします。
+# Replace NIWARI_LLM_API_KEY with the Otari key if you set it explicitly in env
+# (the built-in default injects the gateway's NIWARI_LLM_API_KEY automatically).
+# In per-user key mode, Niwari overrides this value with the user's own key.
 env      = { DSH_HOME = "/data", TMPDIR = "/data/tmp", NIWARI_LLM_API_KEY = "tk-..." }
-# secret_env: これらの値がバックエンドのJSON応答にechoされていたら "***" に置換します。
-# ゲートウェイが注入するBasic認証パスワードとLLMキーは宣言なしで常に伏字対象です。
+# secret_env: replace these values with "***" if a backend echoes them in JSON responses.
+# The Basic-auth password and LLM API key injected by the gateway are always redacted
+# without declaration.
 secret_env = ["NIWARI_LLM_API_KEY"]
 health   = { method = "HEAD", path = "/manifest.webmanifest" }
 idle_timeout = "2h"
@@ -101,7 +102,7 @@ content = '''
 [[service]]
 name         = "hermes"
 title        = "Hermes Agent"
-description  = "Nous Researchの常駐エージェント。メール・スケジュール実行など。"
+description  = "Nous Research persistent agent (email, scheduled runs, etc.)."
 image        = "localhost/hermes-agent:local"
 port         = 9120
 path         = "/"
@@ -110,16 +111,16 @@ auth         = "basic"
 health       = { method = "GET", path = "/api/health", auth = true }
 idle_timeout = "2h"
 enabled      = true
-# Hermesのツールが/tmpへ書いた一時スクリプトを実行できるようにする。
+# Allow Hermes tools to execute temporary scripts written under /tmp.
 tmp_exec     = true
 
-# opencode/dshと同じホストディレクトリを共有する場合（任意）。
+# Optionally share the same host directory with opencode/dsh.
 # [[service.mount]]
 # host   = "/home/you/src"
 # target = "/data/workspace/src"
 
-# 初回起動時だけ /data/config.yaml にコピーされるLLM設定。
-# 以降はダッシュボードで編集した内容が優先される。
+# LLM configuration copied to /data/config.yaml only on first boot.
+# Edits made in the dashboard take precedence afterward.
 [[service.config_file]]
 target = "/config/hermes-seed.yaml"
 content = '''
@@ -182,8 +183,8 @@ model:
 #
 # [[service]]
 # name     = "hermes-shared"
-# title    = "共有Hermes"
-# description = "全員で共有するHermes Agent。"
+# title    = "Shared Hermes"
+# description = "Hermes Agent shared by all users."
 # kind     = "proxy"
 # upstream = "http://127.0.0.1:9120"
 # path     = "/"

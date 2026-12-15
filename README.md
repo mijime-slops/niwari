@@ -1,460 +1,515 @@
 # Niwari
 
-Niwariは、AIエージェントにホストのホームディレクトリを直接触らせず、tailnet内でユーザーごとに隔離された作業環境を提供する、単一ホスト向けの小さなGo製ゲートウェイです。
+Niwari is a small, single-host Go gateway that keeps AI agents from working directly on the host home directory and provides an isolated work environment per user inside a tailnet.
 
-## コンセプト
+## Concept
 
-### 何のためにあるか
+### What it is for
 
-- **エージェントをコンテナに閉じ込める** — Niwariは、AIエージェントにホストのホームディレクトリを直接作業させないためのゲートウェイです。エージェントはユーザー×サービスごとのコンテナの中で動き、ファイルシステム上の作業範囲はそのコンテナ内（永続Volume `/data` と、管理者が明示的に設定したマウント）に限られます。ホストのホームディレクトリは既定では見えません。
-- **人間がユーザーと権限を決める** — 管理者がユーザーを作成し、ロール（既定ロールと追加ロール）とユーザー個別の許可／拒否の上書きで、誰が何をできるかを決めます。拒否（deny）は常に優先し、明示的に許可された操作だけが通ります。エージェントはユーザーアカウントでログインして使うため、エージェントにできることもこのパーミッションの範囲に収まります。エージェント専用の別の権限モデルはありません。
-- **ファイルの受け渡しは転送スペース経由** — エージェントとの間でファイルをやり取りするときは、各インスタンスの `/data/transfer/` を `/niwari/transfer` API または `/niwari/files` 画面から使い、ワークスペース全体をAPIに晒しません。これはエージェントとの受け渡し専用の場所で、ユーザー間でファイルを共有する機能ではありません。
-- **本番への反映は人間の承認を通す** — デプロイは「申請 → 人間の承認 → 固定メニューの実行」という流れです。デプロイについて、エージェントやメンバーは申請だけができ、管理者が承認したときにだけ実行されます。ホスト側の `unitdeploy` は、マニフェストで許可された systemd user unit と操作だけを固定メニューで実行する汎用コアです。Niwariはその認証・UI・承認・監査を提供するアダプタの一つで、任意コマンドや任意の `systemctl` 引数は受け付けません。
-- **tailnet内限定・単一ホスト** — `127.0.0.1` で待ち受けるゲートウェイを Tailscale Serve でtailnet内にだけ公開し、Tailscale ACL で到達範囲を制限する前提です。小さなGo製バイナリ（`niwari` と `unitdeploy`）と SQLite、rootless Podman で単一ホスト上に収まる構成を取ります。
+- **Keep agents inside containers** — Niwari is a gateway for preventing AI agents from working directly on the host home directory. An agent runs inside a per-user, per-service container, and its filesystem work scope is limited to that container (the persistent `/data` volume and any mounts explicitly configured by an administrator). The host home directory is not visible by default.
+- **Humans decide users and permissions** — An administrator creates users and decides who can do what through roles (a default role plus additional roles) and per-user allow/deny overrides. Deny always wins, and only explicitly permitted operations pass. Agents log in with a user account, so what an agent can do is bounded by that account's permissions. There is no separate permission model for agents.
+- **Files move through the transfer space** — To exchange files with an agent, use each instance's `/data/transfer/` directory through the `/niwari/transfer` API or the `/niwari/files` screen; the whole workspace is not exposed through the API. This is only for passing files to and from agents, not a feature for sharing files between users.
+- **Production changes go through human approval** — Deployments follow the flow "request → human approval → fixed-menu execution". For deployment, agents and members can only submit requests, and execution happens only when an administrator approves. On the host, `unitdeploy` is a generic core that executes only the systemd user units and operations allowed by a manifest through a fixed menu. Niwari is one adapter that provides authentication, UI, approval, and auditing for it; arbitrary commands and arbitrary `systemctl` arguments are not accepted.
+- **Tailnet-only, single host** — The gateway listens on `127.0.0.1` and is published only inside the tailnet via Tailscale Serve, with reachability restricted by Tailscale ACLs. The design fits on a single host with small Go binaries (`niwari` and `unitdeploy`), SQLite, and rootless Podman.
 
-### 何をしないか（境界）
+### What it does not do (boundaries)
 
-- ホストのホームディレクトリ全体をエージェントに渡しません。コンテナへ入るホスト側のディレクトリは、`NIWARI_SHARED_DIR` による読み取り専用の `/mnt/shared` か、`services.toml` の `mount` で管理者が明示的に指定したものだけです。同じホストディレクトリを複数ユーザーやサービスに `mount` すれば、その範囲は共有されます（セルフホスティングの作業ツリー共有はこの仕組みを使います）。
-- ユーザー間のファイル共有機能は提供しません。転送スペースは自分のインスタンスと外部エージェントとの受け渡し専用です。メール送信、SSO、SCIMは未対応です。
-- エージェントに本番環境を直接操作させません。デプロイ先・対象unit・許可する操作はホスト側のマニフェストで固定され、Niwariから到達できるのは認可された申請・承認・デプロイ・ロールバックの経路だけです。直接デプロイやロールバックは `deploy.execute` / `deploy.rollback` を管理者が付与した人間のユーザーに限られます。
-- 強固なサンドボックスやマルチホスト基盤ではありません。rootless Podman はホストのカーネルを共有し、ホストのUnixユーザー権限は信頼境界の内側です。外部の敵対的ユーザーを扱う場合は gVisor やマイクロVMなどを検討してください（詳細は「セキュリティ上の前提」を参照）。
-- Niwari自身はインターネット公開用のTLS終端やACL管理を行いません。公開・到達制御は Tailscale に任せ、外部へ直接ポートを開けない前提です。
+- It does not hand the entire host home directory to agents. The only host-side directories that enter a container are the read-only `/mnt/shared` from `NIWARI_SHARED_DIR`, or paths explicitly specified by an administrator via `mount` in `services.toml`. Mounting the same host directory into multiple users or services shares that scope (self-hosting shares a working tree this way).
+- It does not provide file sharing between users. The transfer space is only for exchanging files between your own instance and an external agent. Email delivery, SSO, and SCIM are not supported.
+- It does not let agents operate production directly. Deployment targets, units, and allowed operations are fixed by host-side manifests, and Niwari only exposes authorized request, approval, deploy, and rollback paths. Direct deploy and rollback are limited to human users to whom an administrator has granted `deploy.execute` / `deploy.rollback`.
+- It is not a hardened sandbox or a multi-host platform. Rootless Podman shares the host kernel, and the host Unix user is inside the trust boundary. If you handle hostile external users, consider gVisor, Kata, microVMs, or similar (see "Security assumptions" for details).
+- Niwari itself does not terminate TLS for internet exposure or manage ACLs. Exposure and reachability control are delegated to Tailscale, and the gateway is not meant to open ports directly to the outside world.
 
-## 主な機能
+## Main features
 
-- 管理者がユーザーを作成し、一度きりの初期設定URLを発行
-- ID／パスワード認証（Argon2id）
-- ユーザー×サービスにつき永続インスタンスを1つ作成
-- rootless Podmanでコンテナを起動・停止
-- バックエンドは`127.0.0.1`のランダムポートでのみ公開
-- 未アクセス時に自動停止
-- Tailscale Serveでtailnet内のみに公開
-- HTTP／WebSocket／SSEのReverse Proxy
-- Quintによる状態モデル、RapidによるGoプロパティテスト
+- Administrators create users and issue one-time setup URLs
+- Username/password authentication (Argon2id)
+- One persistent instance per user and service
+- Start and stop containers with rootless Podman
+- Backends are published only on random `127.0.0.1` ports
+- Automatic stop when idle
+- Published only inside the tailnet via Tailscale Serve
+- Reverse proxy for HTTP, WebSocket, and SSE
+- Quint state models and Rapid Go property-based tests
 
-## サービス切り替え
+## Service switching
 
-ログイン後は `/niwari/home` でサービスを選択できます。
+After login, choose a service at `/niwari/home`.
 
-| URL | サービス |
+| URL | Service |
 |---|---|
-| `/niwari/home` | サービス選択画面 |
-| `/niwari/login` | ログイン |
-| `/niwari/admin` | 管理画面（管理者のみ） |
-| `/` | そのユーザーの既定rootサービス（初期値はOpenCode） |
-| `/opencode` | OpenCodeを既定rootにして `/` を開く |
-| `/dsh/` | DeepSeek Harness（dsh） |
-| `/hermes` | Hermes Agentを既定rootにして `/` を開く |
-| `/otari` | Otariダッシュボードを既定rootにして `/` を開く（管理者のみ。LLMバックエンドがotariのとき自動追加） |
+| `/niwari/home` | Service selection screen |
+| `/niwari/login` | Login |
+| `/niwari/admin` | Admin screen (administrators only) |
+| `/` | The user's default root service (OpenCode initially) |
+| `/opencode` | Make OpenCode the default root and open `/` |
+| `/dsh/` | DeepSeek Harness (dsh) |
+| `/hermes` | Make Hermes Agent the default root and open `/` |
+| `/otari` | Make the Otari dashboard the default root and open `/` (administrators only; added automatically when the LLM backend is otari) |
 
-Niwariの画面は `/niwari/*` に集約され、それ以外のパスはプロキシです。旧パス（`/login`、`/home`、`/admin`、`/setup?token=...`）は `/niwari/*` へリダイレクトするため、発行済みの初期設定URLもそのまま使えます。
+Niwari's own screens are grouped under `/niwari/*`; all other paths are proxied. Legacy paths (`/login`, `/home`, `/admin`, `/setup?token=...`) redirect to `/niwari/*`, so setup URLs already issued keep working.
 
-**`/sw.js` はNiwariが応答します**：rootサービス（OpenCodeなど）はPWAのService Workerを `/sw.js` に登録します。スクリプトがルート直下にあるためスコープが `/` になり、そのままだと画面遷移がすべてサービスのSPAシェルで上書きされ、`/niwari/admin` や `/niwari/login` が開けなくなります。rootサービスが定義されている場合、Niwariは `/sw.js` に何も横取りしないパススルーWorkerを返してサービスのWorkerを置き換えます（トレードオフはそのサービスのオフラインキャッシュが無効になることだけで、オンライン動作は変わりません）。
+**Niwari answers `/sw.js`**: root services (such as OpenCode) register a PWA Service Worker at `/sw.js`. Because the script is at the root, its scope is `/`; left alone, it would override every navigation with the service's SPA shell and make `/niwari/admin` and `/niwari/login` unreachable. When a root service is defined, Niwari returns a passthrough worker at `/sw.js` that intercepts nothing, replacing the service's worker (the only trade-off is that the service's offline cache is disabled; online behavior is unchanged).
 
-OpenCode v2のHTTP APIは `/api/*` 配下に集約されています。v1のスペル（`/session`、`/global/health`、`/config`）はv2には存在せず、**OpenCode自身が**SPAシェル（GET）や405（POST）を返します。これらが返ってきてもプロキシは正常に動作しています。ログイン後の動作確認は次のパスで行ってください（結合テスト `TestNiwariPodmanIntegration` が同じ内容を検証します）:
+The OpenCode v2 HTTP API is grouped under `/api/*`. The v1 spellings (`/session`, `/global/health`, `/config`) do not exist in v2; **OpenCode itself** returns the SPA shell (GET) or 405 (POST). Seeing these responses still means the proxy is working normally. Use the following paths to verify behavior after login (the integration test `TestNiwariPodmanIntegration` checks the same things):
 
-| 用途 | パス | 応答 |
+| Purpose | Path | Response |
 |---|---|---|
-| サーバー情報 | `GET /api/info` | JSON |
-| セッション作成 | `POST /api/session` | JSON（`"id":"ses_..."`） |
-| イベントストリーム | `GET /api/event` | `text/event-stream`（SSE、バッファなし） |
-| 設定ファイル一覧 | `GET /api/config` | JSON |
-| プロジェクト一覧 | `GET /api/project` | JSON |
+| Server info | `GET /api/info` | JSON |
+| Create session | `POST /api/session` | JSON (`"id":"ses_..."`) |
+| Event stream | `GET /api/event` | `text/event-stream` (SSE, unbuffered) |
+| Config file list | `GET /api/config` | JSON |
+| Project list | `GET /api/project` | JSON |
 
-セッションなしのアクセスは、ブラウザの画面遷移なら `/niwari/login` へリダイレクトし、fetch/XHR/curlにはHTMLではなく `401` JSONを返します。
+Unauthenticated access redirects browser navigations to `/niwari/login`, while fetch/XHR/curl receive a `401` JSON response instead of HTML.
 
-**ルートの共有と個人毎の既定**：`path = "/"` のサービス（rootサービス）は複数定義できます。各ユーザーはrootサービスのエイリアス（例：`/opencode`）を開いた時点で、そのサービスが自分の「既定のroot」に記録されます（`users.default_root_service`）。それ以降の `/` はそのユーザーの既定rootにルーティングされ、未設定のユーザーは `root_default = true` のサービスにフォールバックします。同じユーザーが2つのrootサービスを「同時」に開くことはできず、エイリアスで切り替える形になります（深掘りリンクは切り替え後の別アプリのシェルを開きうる点は既知の限界です）。
+**Shared root and per-user default**: Multiple services with `path = "/"` (root services) can be defined. When a user opens a root service's alias (for example `/opencode`), that service is recorded as their default root (`users.default_root_service`). Subsequent `/` requests route to that user's default root; users without one fall back to the service with `root_default = true`. The same user cannot open two root services "at the same time"; they switch via aliases (deep links opening the shell of a different app after switching is a known limitation).
 
-**API/自動化向けヘッダールーティング**：`X-Niwari-Service: <name>` ヘッダーでrootへのリクエストを任意の有効なbasicサービスに振り替えられます（パスはそのまま転送、パスマウントが常に優先、`Vary: X-Niwari-Service, Cookie` 付き、ヘッダーはバックエンドに転送されません）。ブラウザの画面遷移では任意ヘッダーを付けられないため、UI側はエイリアス／マウントパスを使います。
+**Header routing for APIs/automation**: The `X-Niwari-Service: <name>` header routes a request to a root service to any enabled basic service (the path is forwarded unchanged, path mounts always take precedence, `Vary: X-Niwari-Service, Cookie` is set, and the header is not forwarded to the backend). Browser navigations cannot attach arbitrary headers, so the UI uses aliases and mount paths.
 
-OpenCode・dsh・Hermes Agentは別のコンテナ・Volume・ネットワークです。あるユーザーのデータが別ユーザーや別サービスから見えることはありません。
+OpenCode, dsh, and Hermes Agent use separate containers, volumes, and networks. One user's data is never visible to another user or another service.
 
-dshはNiwariのログイン認証に加えて、dsh独自の起動時トークンと署名Cookieも使用します。起動トークンはdshプロセスの存続中に再利用され、Niwariがトークン交換を代行します。CookieのPathは `/dsh/` に隔離されます。
+dsh uses its own launch token and signed cookie in addition to Niwari's login authentication. The launch token is reused while the dsh process lives, and Niwari performs the token exchange on the user's behalf. The cookie Path is isolated to `/dsh/`.
 
-Hermes Agentはrootサービスとして追加します（ダッシュボードがルート絶対パスの資産を配信するため）。コンテナ内のnginxがNiwariのBasic認証を検証し、ループバックのHermesダッシュボードへ転送するので、Hermes自身のログイン画面は出ません。データは他サービスと同じくユーザー×サービスごとのVolumeに隔離されます。
+Hermes Agent is added as a root service (its dashboard serves root-absolute assets). nginx inside the container validates Niwari's Basic auth and forwards to the loopback Hermes dashboard, so Hermes's own login screen does not appear. Data is isolated in a per-user, per-service volume like the other services.
 
-## 多言語表示
+## Multilingual UI
 
-Niwari自身の画面（ログイン、初期設定、ホーム、管理画面、エラーページ、プロキシHTMLに注入するコントロールパネル）は日本語と英語に対応しています。
+Niwari's own screens (login, setup, home, admin, error pages, and the control panel injected into proxied HTML) support Japanese and English.
 
-- 初回アクセス時はブラウザの `Accept-Language` から選択し、対応言語がなければ日本語になります。
-- 画面右上の言語切替（日本語 / English）で選択すると `niwari_lang` Cookie に1年間保存されます。
-- 管理操作の完了メッセージやエラーも、選択中の言語で表示されます。
-- 監査ログの操作名や対象IDなど、記録されるデータ自体は翻訳しません。
+- On first access the language is chosen from the browser's `Accept-Language` header, falling back to Japanese when no supported language matches.
+- Choosing a language from the top-right switcher (日本語 / English) stores it for one year in the `niwari_lang` cookie.
+- Completion messages and errors for admin operations are also shown in the selected language.
+- Recorded data itself, such as audit-log action names and target IDs, is not translated.
 
-言語切替は `GET /niwari/lang?lang=en&next=/niwari/admin` のように動作し、`next` は `/niwari/` 配下のパスのみ受け付けます。
+The language switch works as `GET /niwari/lang?lang=en&next=/niwari/admin`; `next` accepts only paths under `/niwari/`.
 
-## 構成
+## Architecture
 
 ```text
 Browser
   ↓ HTTPS / Tailscale Serve
 Go Gateway (127.0.0.1:8080)
-  ├─ /niwari/*  Niwari本体（login / setup / admin / static）
-  ├─ /          OpenCode / Hermes Agentなど既定rootへProxy
-  ├─ /dsh/      DeepSeek HarnessへProxy
-  ├─ /hermes    Hermes Agentを既定rootへ切り替え
-  ├─ /otari     Otariダッシュボードを既定rootへ切り替え（管理者のみ）
-  │             ↑コンテナを持たないproxyサービスは既存upstreamへ直接転送
-  └─ /tool/     services.tomlで宣言した任意のproxyサービス
+  ├─ /niwari/*  Niwari itself (login / setup / admin / static)
+  ├─ /          Proxy to default root (OpenCode / Hermes Agent, etc.)
+  ├─ /dsh/      Proxy to DeepSeek Harness
+  ├─ /hermes    Switch default root to Hermes Agent
+  ├─ /otari     Switch default root to the Otari dashboard (admin only)
+  │             ↑ Proxy services without containers forward directly to upstream
+  └─ /tool/     Arbitrary proxy services declared in services.toml
                       ↓
               rootless Podman
-              ユーザー×サービス別コンテナ＋Volume
+              Per-user, per-service container + volume
                       ↓
                   Otari / LLM Provider
 ```
 
-## 必要要件
+## Requirements
 
 - Linux
 - Go 1.26+
 - Podman 6+
 - Tailscale
-- dsh用イメージ（後述）
-- Hermes Agent用イメージ（任意。後述）
-- systemd user service（常時起動する場合）
+- An image for dsh (below)
+- An image for Hermes Agent (optional; below)
+- systemd user service (when running continuously)
 
-Podmanはrootlessで動かしてください。ゲートウェイもPodmanを実行するのと同じUnixユーザーで実行します。
+Run Podman rootless. Run the gateway as the same Unix user that runs Podman.
 
-### dshイメージ
+### dsh image
 
-既定値は `localhost/dsh-web:local` です。Niwariリポジトリ内の [`deploy/dsh.Containerfile`](deploy/dsh.Containerfile) が、[shiguredo/deepseek-harness](https://github.com/shiguredo/deepseek-harness) のフォークを `DSH_FORK_COMMIT` のコミットでソースからビルドします。npm版の `@deepseek-ai/dsh` は使いません。
+The default is `localhost/dsh-web:local`. [`deploy/dsh.Containerfile`](deploy/dsh.Containerfile) in the Niwari repository builds a fork of [shiguredo/deepseek-harness](https://github.com/shiguredo/deepseek-harness) from source at the commit in `DSH_FORK_COMMIT`. The npm package `@deepseek-ai/dsh` is not used.
 
 ```bash
 cd ~/src/niwari
 podman build -f deploy/dsh.Containerfile -t localhost/dsh-web:local .
 ```
 
-フォークを更新するときは `deploy/dsh.Containerfile` の `DSH_FORK_COMMIT` を新しいコミットに変えて再ビルドしてください。ビルドには数分かかり、イメージは約4.5GBになります。`image-update` timer（[`deploy/README.md`](deploy/README.md) の「Image update timer」）を有効にすると、Otari・OpenCode・dshのイメージを毎週自動で取得／ビルド・ヘルスチェックして切り替えます。`~/.config/niwari/image-update.env` の `DSH_PIN`（コミット）や `OPENCODE_PIN`、`OTARI_PIN` で固定できます。
+When updating the fork, change `DSH_FORK_COMMIT` in `deploy/dsh.Containerfile` to the new commit and rebuild. The build takes a few minutes and the image is about 4.5GB. Enabling the `image-update` timer (see "Image update timer" in [`deploy/README.md`](deploy/README.md)) automatically pulls/builds, health-checks, and switches the Otari, OpenCode, and dsh images weekly. Pin them with `DSH_PIN` (a commit), `OPENCODE_PIN`, and `OTARI_PIN` in `~/.config/niwari/image-update.env`.
 
-別のイメージを使う場合は `NIWARI_DSH_IMAGE` を指定してください。イメージはNode 24.22.3以上または26.13.1以上と、Linux x64ネイティブアドオンに対応している必要があります。
+To use another image, set `NIWARI_DSH_IMAGE`. The image must support Node 24.22.3 or later, or 26.13.1 or later, and Linux x64 native addons.
 
-このイメージには mise が入っており、`/data/workspace` 配下のリポジトリは `.mise.toml` に従ってツールチェーンを導入できます（初回は `mise install`）。インストール先は `/data` のインスタンスボリュームなので、コンテナを作り直しても残ります。Go などはイメージに焼いていません。
+The image includes mise, so repositories under `/data/workspace` can install their toolchains according to `.mise.toml` (run `mise install` the first time). Installs go into the instance volume under `/data`, so they survive container recreation. Go and other toolchains are not baked into the image.
 
-### Hermes Agentイメージ
+### Hermes Agent image
 
-[`deploy/hermes.Containerfile`](deploy/hermes.Containerfile) が、公式の [`nousresearch/hermes-agent`](https://hub.docker.com/r/nousresearch/hermes-agent) イメージをNiwari向けに変換します。
+[`deploy/hermes.Containerfile`](deploy/hermes.Containerfile) adapts the official [`nousresearch/hermes-agent`](https://hub.docker.com/r/nousresearch/hermes-agent) image for Niwari.
 
 ```bash
 cd ~/src/niwari
 podman build -f deploy/hermes.Containerfile -t localhost/hermes-agent:local .
 ```
 
-公式イメージはroot+s6前提で `--user` を拒否しますが、Niwariは `1000:1000`・read-only rootfs・`/data` Volumeで動かします。この派生イメージはs6の代わりに小さな非rootランチャーを使い、状態をすべて `/data` に置きます。ダッシュボードは `127.0.0.1:9119` にバインドし、コンテナ内のnginxがNiwariのBasic認証を検証して転送します。そのためHermes側の追加ログインはありません。
+The official image assumes root+s6 and rejects `--user`, but Niwari runs it as `1000:1000` with a read-only rootfs and a `/data` volume. This derived image replaces s6 with a small non-root launcher and keeps all state under `/data`. The dashboard binds to `127.0.0.1:9119`, and nginx inside the container validates Niwari's Basic auth and forwards to it, so no additional Hermes login is needed.
 
-サービス定義は [`deploy/services.example.toml`](deploy/services.example.toml) の `hermes` ブロックを参照してください。`path = "/"` のrootサービスで、`/hermes` が切替エイリアスです。初回起動時だけ `config_file` が `/data/config.yaml` にコピーされ、以降はダッシュボードでの編集が優先されます。メール連携（GmailのIMAP/SMTPなど）やメッセージングの認証情報は、初回ログイン後にダッシュボードまたはシェルAPIで設定してください。
+See the `hermes` block in [`deploy/services.example.toml`](deploy/services.example.toml) for the service definition. It is a root service with `path = "/"`, and `/hermes` is the switching alias. Only on first boot is `config_file` copied to `/data/config.yaml`; edits made in the dashboard take precedence afterward. Configure email integration (Gmail IMAP/SMTP, etc.) and messaging credentials from the dashboard or the shell API after the first login.
 
-例では `idle_timeout = "2h"` にしていますが、Hermesのgatewayはcronとメッセージングのポーリングも回します。定期実行やメール受信を常時動かす場合は `idle_timeout` を長くする（例: `"8760h"`）か、インスタンスを起動したままにしてください。Niwariはアイドル状態のコンテナを止め、gatewayも一緒に止まります。
+The example sets `idle_timeout = "2h"`, but Hermes's gateway also runs cron jobs and polls messaging. If you rely on scheduled runs or continuous mail reception, raise `idle_timeout` (for example to `"8760h"`) or keep the instance running. Niwari stops idle containers, which stops the gateway with them.
 
-イメージは上流 `v0.23.6` のマニフェストダイジェストに固定しています。上流を追う場合はContainerfileのタグとダイジェストを更新して再ビルドしてください。
+The image is pinned to the upstream `v0.23.6` manifest digest. To follow upstream, update the tag and digest in the Containerfile and rebuild.
 
-## ビルド
+## Build
+
+The examples assume the repository is checked out at `~/src/niwari`; substitute your checkout path if different.
 
 ```bash
 cd ~/src/niwari
-make build   # bin/niwari と bin/unitdeploy をビルド
-# 個別にビルドする場合:
+make build   # builds bin/niwari and bin/unitdeploy
+# To build individually:
 # go build -o bin/niwari ./cmd/niwari
 # go build -o bin/unitdeploy ./cmd/unitdeploy
 ```
 
-Goが未導入の場合、miseなら以下で導入できます。
+If Go is not installed, install it with mise as follows:
 
 ```bash
 mise use -g go@1.26.0
 ```
 
-## 初期設定
+## First-time setup
 
-### 1. TailscaleのURLを確認
+The examples assume the repository is checked out at `~/src/niwari`, the gateway is published at `https://niwari.example.ts.net:8443`, and configuration lives under `~/.config/niwari/`. Adjust paths and hostnames to match your host.
+
+For a new installation, follow this order:
+
+1. Build the binaries (see [Build](#build)) and required service images ([dsh image](#dsh-image); optionally [Hermes Agent image](#hermes-agent-image))
+2. Check the Tailscale URL, then write `~/.config/niwari/gateway.env` (mode 0600) with at least the values below. Keep credentials in that file and never in the repository; see [Secrets and state](#secrets-and-state)
+3. Create the administrator and set the password through the one-time setup URL
+4. Start the gateway and confirm it responds (for example `curl -fsS http://127.0.0.1:8080/healthz`)
+5. Publish the gateway with Tailscale Serve and restrict access with Tailscale ACLs
+6. For continuous operation, install and enable the systemd user service (see [Running continuously with systemd](#running-continuously-with-systemd))
+7. Sign in and create users (see [Creating users](#creating-users))
+
+### 1. Check the Tailscale URL
 
 ```bash
 tailscale status
 ```
 
-例として `https://niwari.example.ts.net:8443` を使います。
+The examples below use `https://niwari.example.ts.net:8443`.
 
-### 2. 管理者を作成
+### 2. Prepare configuration and secrets
+
+Create the configuration directory and environment file readable only by your user:
 
 ```bash
-export NIWARI_BASE_URL="https://niwari.example.ts.net:8443"
-export NIWARI_COOKIE_SECURE=true
+umask 077
+mkdir -p ~/.config/niwari
+chmod 700 ~/.config/niwari
+cat > ~/.config/niwari/gateway.env <<'EOF'
+NIWARI_BASE_URL=https://niwari.example.ts.net:8443
+NIWARI_COOKIE_SECURE=true
+EOF
+chmod 600 ~/.config/niwari/gateway.env
+```
 
+Add LLM/Otari and deploy settings to the same file later as needed. For the foreground commands below, load it into the shell first:
+
+```bash
+set -a
+. ~/.config/niwari/gateway.env
+set +a
+```
+
+### 3. Create the administrator
+
+```bash
 ./bin/niwari bootstrap --username admin
 ```
 
-表示された `/niwari/setup?token=...` をブラウザで開き、管理者パスワードを設定します。URLは15分で失効し、一度だけ使えます。
+Open the printed `/niwari/setup?token=...` URL in a browser and set the administrator password. The URL expires after 15 minutes and can be used only once.
 
-### 3. ゲートウェイを起動
+### 4. Start the gateway
 
 ```bash
-export NIWARI_BASE_URL="https://niwari.example.ts.net:8443"
-export NIWARI_COOKIE_SECURE=true
 ./bin/niwari serve
 ```
 
-デフォルトでは `127.0.0.1:8080` を待ち受けます。
+By default it listens on `127.0.0.1:8080`.
 
-### 4. Tailscale Serveで公開
+### 5. Publish with Tailscale Serve
 
 ```bash
 tailscale serve --bg --https=8443 127.0.0.1:8080
 ```
 
-TailscaleのACLでアクセス可能なユーザー／デバイスを制限してください。
+Restrict which users/devices can access it with Tailscale ACLs.
 
-## ユーザー作成
+## Secrets and state
 
-1. 管理者で `/niwari/admin` を開く
-2. ユーザー名と権限を指定して作成
-3. 表示された初期設定URLを本人に渡す
-4. 本人がパスワードを設定
-5. ログイン後、`/niwari/home` からOpenCodeまたはdshを開く
+Niwari keeps runtime configuration, secrets, and mutable state outside the repository. Back up what you need; never commit these files.
 
-メール送信はありません。設定URLは管理者が手渡しします。
-
-## ロールとパーミッション
-
-認可はサーバー側の**パーミッション**だけで決まります。画面は見える操作を減らすだけであり、API・プロキシ・画面のすべての入口で同じ判定を行います。既定は拒否で、明示的に許可された操作だけが通ります。
-
-### 判定順序
-
-1. **ロール** — ユーザーの既定ロール（`users.role` の `admin` / `member`）と、割り当てられた追加ロール（複数可）のパーミッションを合算
-2. **ユーザー個別の許可** — `allow` は1つのパーミッションを追加
-3. **ユーザー個別の拒否** — `deny` はロール・許可より優先して削除
-
-拒否は常に優先されます。カタログにない値は無視されるため、古い行が権限を広げることはありません。
-
-### パーミッション一覧
-
-| パーミッション | 操作 |
-|---|---|
-| `deploy.request` | デプロイ申請 |
-| `deploy.approve` | デプロイ承認・却下 |
-| `deploy.execute` | 直接デプロイ |
-| `deploy.rollback` | ロールバック |
-| `logs.view` | 監査ログ・デプロイジョブ・ログの閲覧 |
-| `transfer.list` | 転送ファイル一覧・転送画面 |
-| `transfer.upload` | 転送アップロード |
-| `transfer.download` | 転送ダウンロード |
-| `transfer.delete` | 転送ファイル削除 |
-| `shell.exec` | シェル実行API |
-| `instance.start` | インスタンス起動 |
-| `instance.stop` | インスタンス停止 |
-| `instance.delete` | インスタンス削除 |
-| `instance.access` | 他ユーザーのコンテナを代理閲覧（view-as） |
-| `user.read` | ユーザー一覧・詳細の閲覧 |
-| `user.manage` | ユーザー作成・設定URL・有効化/無効化・削除 |
-| `role.manage` | ロール管理、ユーザーへの割り当て、個別上書き |
-| `secret.read` | 秘密情報の参照 |
-| `secret.update` | 秘密情報の更新 |
-| `secret.delete` | 秘密情報の削除 |
-| `service.open` | ホームのサービスカード・プロキシの利用 |
-
-`deploy.*` はデプロイ連携で使用します。`secret.*` は秘密情報管理のために定義済みですが、現在のNiwariの画面・APIに秘密情報を参照・更新・削除する操作はありません。`unitdeploy` の秘密ストアはNiwariアダプタに開放しておらず、別のケーパビリティとACLで管理します。
-
-### 既定ロール（移行）
-
-起動時に2つの組み込みロールが作成されます。既存ユーザーの `users.role` は変更せず、その値を既定ロールとして解決するため、**既存ユーザーの権限は広がりも狭まりもしません**。`user_roles` へのバックフィルも行いません。
-
-| ロール | 内容 | 変更 |
+| Path | Mode | Contents / notes |
 |---|---|---|
-| `admin` | 全パーミッション（ワイルドカード `*`） | 変更・削除不可。将来追加されるパーミッションも自動で含む |
-| `member` | `deploy.request`, `transfer.*`, `shell.exec`, `service.open` | パーミッションのみ編集可。削除不可 |
+| `~/.config/niwari/gateway.env` | 0600 | Process environment for `niwari.service`: `NIWARI_BASE_URL`, LLM/Otari endpoints and credentials, `NIWARI_OTARI_MASTER_KEY`, `NIWARI_OTARI_SIGNIN_PASSWORD`, etc. `deploy/otari-model-sync.py` also reads this file |
+| `~/.config/niwari/services.toml` | Recommended 0600 | Service definitions. Container `env` can contain secrets; keep proxy Basic-auth passwords in `gateway.env` and reference them with `password_env` instead of writing them here |
+| `~/.local/share/niwari/master.key` | Auto-created 0600 | Random 32-byte AES key used to encrypt backend credentials and per-user LLM keys stored in `gateway.db` |
+| `~/.local/share/niwari/gateway.db` | 0600 | SQLite database: users, sessions, roles, audit log, deploy requests, encrypted credentials and per-user LLM keys |
+| `~/.config/niwari/`, `~/.local/share/niwari/` | 0700 | Configuration and data directories; keep them readable only by the gateway's Unix user |
 
-`member` の初期値は、ロール導入前のメンバーができた操作（転送・シェル・サービス利用）に、デプロイ連携が全ユーザーへ許可していた申請だけを加えたものです。管理系は含みません。
+- `NIWARI_MASTER_KEY` can point to a different master-key path; the key is generated on first start if missing and must be exactly 32 bytes. Back up `master.key` together with `gateway.db`: without the key, encrypted entries in the database cannot be decrypted.
+- The Otari master key (`NIWARI_OTARI_MASTER_KEY`) and operator sign-in password stay only in the gateway process environment (`gateway.env`), never in containers. Per-user LLM keys are encrypted with `master.key` and injected as `NIWARI_LLM_API_KEY` only into that user's containers.
+- Backend secrets injected into containers (LLM API keys, per-instance Basic-auth passwords, and `secret_env` values) are replaced with `***` in proxied JSON responses up to 1 MiB. SSE, WebSocket, and larger bodies are not buffered, so do not design services that echo secrets over those channels (see [Service definition file](#service-definition-file)).
+- If the optional `unitdeploy` integration is used, its caller tokens and its `master.key`/`secrets.dat` live under `~/.config/unitdeploy/` and `~/.local/share/unitdeploy/` (0600/0700). The Niwari caller deliberately has no secret-store capabilities; see [`deploy/unitdeploy/README.md`](deploy/unitdeploy/README.md).
+- Do not place secrets in `NIWARI_SHARED_DIR`; it is mounted read-only into every user's containers.
+- If you keep setup outputs (such as admin/operator notes) on disk, store them at mode 0600 outside the repository. Rotate credentials by updating `gateway.env`, restarting the service, and, for LLM keys, recreating affected containers as needed.
 
-### 管理画面
+## Creating users
 
-- `/niwari/admin` — ユーザー一覧の要約行（`user.read` / `user.manage` / `role.manage`）と監査ログ（`logs.view`）。各セクションは権限に応じて出し分けます
-- `/niwari/admin/roles` — ロール一覧の要約行。`/niwari/admin/roles/new` で作成、`/niwari/admin/roles/<id>` で名前・説明・パーミッション（検索付きの折りたたみグループ）を編集、カスタムロールは削除
-- `/niwari/admin/users/<id>` — 「パーミッション」セクションで既定ロールと追加ロール（複数）を設定し、個別の上書きは明示的な例外（許可 / 拒否）だけを一覧表示。追加はピッカーから選び、`継承` に戻すと削除。有効なパーミッションは折りたたみで確認できます
+1. Open `/niwari/admin` as an administrator
+2. Create a user with a username and permissions
+3. Hand the displayed one-time setup URL to the user
+4. The user sets their own password
+5. After logging in, open OpenCode or dsh from `/niwari/home`
 
-組み込み `admin` は読み取り専用、`member` はパーミッションのみ編集できます。カスタムロールは `role.manage` を持つユーザーが管理します。
+There is no email delivery. The administrator hands over the setup URL directly.
 
-### 管理権限の保護
+## Roles and permissions
 
-- 最後の `role.manage` 保持者を外す変更（既定ロール変更、ロール削除、ユーザー無効化・削除）は拒否
-- 自分自身の `role.manage` を失う変更は、他の管理者がいても拒否
-- `instance.start` などインスタンス操作は、`user.read` がなければ自分のインスタンスだけに限定
+Authorization is decided solely by server-side **permissions**. The UI only hides operations you cannot perform; the same check runs at every entry point: API, proxy, and screens. The default is deny, and only explicitly permitted operations pass.
 
-### 監査ログ
+### Resolution order
 
-権限変更は `role_create` / `role_update` / `role_delete` / `user_permissions_update` として記録します。`user_permissions_update` は操作者・対象ユーザー・結果のロール・追加/削除されたパーミッション・許可/拒否の内容を detail に残します。ロール編集は追加/削除されたパーミッションを detail に残します。
+1. **Roles** — Combine the permissions of the user's default role (`users.role`, `admin` / `member`) and any assigned additional roles (multiple allowed)
+2. **Per-user allow** — `allow` adds one permission
+3. **Per-user deny** — `deny` removes a permission and takes precedence over roles and allows
 
-### デプロイ連携との対応
+Deny always wins. Unknown values outside the catalog are ignored, so stale rows can never widen access.
 
-`deploy-integration` は `main` にマージ済みで、デプロイ画面もこの仕組みで認可しています。
+### Permission list
 
-| 入口 | パーミッション |
+| Permission | Operation |
 |---|---|
-| `GET /niwari/deploy` と申請API | `deploy.request`（または管理系のいずれか） |
+| `deploy.request` | Submit deployment requests |
+| `deploy.approve` | Approve/reject deployments |
+| `deploy.execute` | Direct deployment |
+| `deploy.rollback` | Rollback |
+| `logs.view` | View audit logs, deploy jobs, and logs |
+| `transfer.list` | List transfer files and open the transfer screen |
+| `transfer.upload` | Upload transfer files |
+| `transfer.download` | Download transfer files |
+| `transfer.delete` | Delete transfer files |
+| `shell.exec` | Shell execution API |
+| `instance.start` | Start instances |
+| `instance.stop` | Stop instances |
+| `instance.delete` | Delete instances |
+| `instance.access` | View another user's container on their behalf (view-as) |
+| `user.read` | View the user list and details |
+| `user.manage` | Create users, issue setup URLs, enable/disable/delete users |
+| `role.manage` | Manage roles, assign roles to users, and set per-user overrides |
+| `secret.read` | Read secrets |
+| `secret.update` | Update secrets |
+| `secret.delete` | Delete secrets |
+| `service.open` | Use home service cards and the proxy |
+
+`deploy.*` is used by the deployment integration. `secret.*` is defined for secret management, but Niwari's current screens and APIs do not provide operations to read, update, or delete secrets. The `unitdeploy` secret store is not exposed to the Niwari adapter and is managed with separate capabilities and ACLs.
+
+### Built-in roles (migration)
+
+Two built-in roles are created at startup. Existing users' `users.role` values are not changed and are resolved as their default role, so **existing users' permissions neither widen nor narrow**. `user_roles` is not backfilled.
+
+| Role | Contents | Editing |
+|---|---|---|
+| `admin` | All permissions (wildcard `*`) | Cannot be changed or deleted. Automatically includes permissions added in the future |
+| `member` | `deploy.request`, `transfer.*`, `shell.exec`, `service.open` | Only permissions are editable. Cannot be deleted |
+
+`member`'s initial permissions are exactly what members could do before roles existed (transfer, shell, service use), plus deployment requests, which the deployment integration previously allowed for every user. It does not include administrative operations.
+
+### Admin pages
+
+- `/niwari/admin` — Summary rows for users (`user.read` / `user.manage` / `role.manage`) and the audit log (`logs.view`). Each section is shown according to permissions
+- `/niwari/admin/roles` — Role list summary rows. Create at `/niwari/admin/roles/new`, edit name, description, and permissions (searchable collapsible groups) at `/niwari/admin/roles/<id>`, and delete custom roles
+- `/niwari/admin/users/<id>` — In the "Permissions" section, set the default role and additional roles (multiple); per-user overrides show only explicit exceptions (allow / deny). Add via the picker; returning to `Inherited` removes the override. Effective permissions can be reviewed in a collapsed view
+
+The built-in `admin` is read-only, and `member` allows editing permissions only. Custom roles are managed by users with `role.manage`.
+
+### Protecting administrative permissions
+
+- Changes that remove the last `role.manage` holder (default role change, role deletion, user disable/delete) are rejected
+- Changes that remove your own `role.manage` are rejected even if another administrator exists
+- Instance operations such as `instance.start` are limited to your own instances unless you have `user.read`
+
+### Audit log
+
+Permission changes are recorded as `role_create` / `role_update` / `role_delete` / `user_permissions_update`. `user_permissions_update` records the actor, target user, resulting roles, added/removed permissions, and allow/deny contents in `detail`. Role edits record added/removed permissions in `detail`.
+
+### Mapping to the deployment integration
+
+The deployment screen also authorizes through this mechanism.
+
+| Entry point | Permission |
+|---|---|
+| `GET /niwari/deploy` and request APIs | `deploy.request` (or any admin permission) |
 | `POST /niwari/deploy/requests` | `deploy.request` |
-| 承認・却下 | `deploy.approve` |
-| 直接デプロイ | `deploy.execute` |
-| ロールバック | `deploy.rollback` |
-| ジョブ画面・ログAPI | `logs.view` またはデプロイ管理系 |
+| Approve / reject | `deploy.approve` |
+| Direct deployment | `deploy.execute` |
+| Rollback | `deploy.rollback` |
+| Job screen / log APIs | `logs.view` or any deploy admin permission |
 
 
-## パスキー（WebAuthn）でログイン
+## Passkey (WebAuthn) login
 
-パスワードログインはそのまま残し、パスキーを追加のログイン手段として使えます。パスキーの管理はログイン済みユーザーが `/niwari/home` から自分の分だけ行えます（管理者による他人のパスキー管理は対象外です）。
+Password login remains available; passkeys can be used as an additional login method. Logged-in users manage only their own passkeys from `/niwari/home` (administrator management of other users' passkeys is out of scope).
 
 ```dotenv
 NIWARI_WEBAUTHN_RPID=niwari.example.ts.net
-# 既定は "https://" + RPID。複数originはカンマ区切り。
-# 非443ポートで公開する場合は必ず明示してください。
+# Defaults to "https://" + RPID. Multiple origins are comma-separated.
+# You must set this explicitly when publishing on a port other than 443.
 NIWARI_WEBAUTHN_ORIGINS=https://niwari.example.ts.net:8443
 ```
 
-- `NIWARI_WEBAUTHN_RPID` が未設定ならパスキー機能は完全に無効です。`/niwari/passkey/*` は404になり、ログイン画面・ホーム画面にもUIは出ません
-- `NIWARI_WEBAUTHN_ORIGINS` が未設定なら `https://` + RPID が唯一の許可originになります。**443以外のポートでデプロイする場合は、ブラウザが送るoriginにポートが含まれるため、`NIWARI_WEBAUTHN_ORIGINS` にそのoriginを明示する必要があります**
-- 登録・削除には現在のパスワードの再入力が必要です。ログインはユーザー名を入力しないdiscoverable credential方式で、UserVerificationは必須です
-- 成功したパスキーログインはパスワードログインと同じセッション発行経路を通り、`niwari_session` Cookieを発行します
-- 監査ログには `passkey_registered` / `passkey_deleted` / `passkey_login` が記録されます
+- If `NIWARI_WEBAUTHN_RPID` is unset, passkeys are completely disabled. `/niwari/passkey/*` returns 404, and no UI appears on the login or home screens
+- If `NIWARI_WEBAUTHN_ORIGINS` is unset, `https://` + RPID is the only allowed origin. **When deploying on a port other than 443, the browser sends an origin containing the port, so you must set that origin explicitly in `NIWARI_WEBAUTHN_ORIGINS`**
+- Registration and deletion require re-entering the current password. Login uses discoverable credentials without entering a username, and UserVerification is required
+- Successful passkey login goes through the same session issuance path as password login and issues the `niwari_session` cookie
+- Audit log records `passkey_registered` / `passkey_deleted` / `passkey_login`
 
-## 他のユーザーのコンテナを見る（管理者）
+## Viewing another user's container (admin)
 
-管理画面でユーザー行の「詳細」を開き、インスタンスの「開く」を押すと、そのユーザーのコンテナを管理者セッションのまま新しいタブで開けます。
+In the admin screen, open "Details" for a user row and press "Open" on an instance to open that user's container in a new tab with the administrator session intact.
 
-- 認可・CSRF・監査は管理者（操作者）のまま、プロキシ先だけが対象ユーザーのコンテナになります
-- 表示中はNiwariの画面上部に「管理者として `<user>` のコンテナを表示中です」と出て、「終了」で元に戻ります
-- 対象ユーザーが無効な場合は開けません。停止中のコンテナは開いたときに起動します
-- 開始・終了は監査ログに `admin_instance_access` / `admin_instance_access_end` として残ります
-- view-as はセッション単位です。同じブラウザの他のタブも対象ユーザーのコンテナを見るため、終了してから自分の作業に戻ってください
+- Authorization, CSRF, and auditing stay with the administrator (the actor); only the proxy target becomes the target user's container
+- While viewing, the top of the Niwari screen shows `Viewing <user>'s container as administrator`; "Exit" returns to your own view
+- Disabled target users cannot be opened. A stopped container starts when opened
+- Start and exit are recorded in the audit log as `admin_instance_access` / `admin_instance_access_end`
+- View-as is per session. Other tabs in the same browser also view the target user's container, so exit before returning to your own work
 
-## コントロールパネル（プロキシHTMLへの注入）
+## Control panel (injected into proxied HTML)
 
-OpenCodeやdshの画面（HTMLの画面遷移）の最上部中央に、庭モチーフのアイコンボタンを注入します。押すとメニューが開き、全ユーザー共通で「サービス選択」「管理画面（管理者のみ）」「ログアウト」、view-as中は「`<user>` を終了」が使えます。アイコンはドラッグで移動でき、位置は `localStorage` に保存されます（同一オリジンなのでサービスをまたいで保持）。
+A garden-motif icon button is injected at the top center of OpenCode and dsh screens (HTML navigations). Pressing it opens a menu with "Service selection", "Admin" (administrators only), and "Logout" for all users, plus "Exit `<user>`" while in view-as. The icon can be dragged, and its position is stored in `localStorage` (shared across services because the origin is the same).
 
-- 対象は `200` かつ `Content-Type: text/html` のナビゲーションのみ。API/JSON/SSE/WebSocketはそのまま流します
-- 4MiBを超えるHTMLと圧縮されたレスポンスは注入せず素通しします
-- パネルはセッションのCSRFトークンを含むため、注入したページは `Cache-Control: no-store` になります
-- `NIWARI_CONTROL_PANEL=false` で無効化できます
-- サービスのCSPがインラインstyleを禁止している場合、パネルは素の見た目になります（リンク・ボタンは動作します）
+- Only `200` responses with `Content-Type: text/html` navigations are targeted. API/JSON/SSE/WebSocket traffic passes through untouched
+- HTML over 4MiB and compressed responses are passed through without injection
+- Because the panel contains the session's CSRF token, injected pages get `Cache-Control: no-store`
+- Disable with `NIWARI_CONTROL_PANEL=false`
+- If a service's CSP forbids inline styles, the panel appears unstyled (links and buttons still work)
 
-## 転送ファイルAPI（/niwari/transfer）
+## Transfer file API (/niwari/transfer)
 
-Museなどの外部エージェントとインスタンス間でファイルを受け渡すための、転送専用のAPIです。対象は自分のインスタンス内の `/data/transfer/` ディレクトリだけ（なければアップロード時に作成）。ワークスペース全体はAPIから見えません。base64をプロンプトに貼る運用を置き換えることを想定しています。
+A dedicated transfer API for passing files between an external agent such as Muse and an instance. Only the `/data/transfer/` directory inside your own instance is exposed (created on upload if missing); the whole workspace is not visible through the API. It is intended to replace pasting base64 into prompts.
 
-| エンドポイント | メソッド | CSRF | 挙動 |
+| Endpoint | Method | CSRF | Behavior |
 |---|---|---|---|
-| `/niwari/transfer/<name>` | PUT | 必須 | リクエストボディの生バイナリをそのままファイルへ。同名ファイルは上書き |
-| `/niwari/transfer/<name>` | GET | 不要 | 生バイナリでダウンロード（`application/octet-stream`、Content-Length付き） |
-| `/niwari/transfer` | GET | 不要 | 一覧（JSON） |
-| `/niwari/transfer/<name>` | DELETE | 必須 | 削除。存在しなければ404 |
+| `/niwari/transfer/<name>` | PUT | Required | Writes the raw request body directly to the file. Overwrites an existing file of the same name |
+| `/niwari/transfer/<name>` | GET | Not required | Download as raw binary (`application/octet-stream`, with Content-Length) |
+| `/niwari/transfer` | GET | Not required | List (JSON) |
+| `/niwari/transfer/<name>` | DELETE | Required | Delete. Returns 404 if missing |
 
-- **認証**: shell API（`POST /niwari/shell/exec`）と同じ方式。`niwari_session` Cookieのセッション認証に加え、状態を変えるPUT/DELETEには `X-CSRF-Token` ヘッダーでCSRFトークンを渡します。トークンは `/niwari/home` のHTML内 `csrf-token` metaタグから取得します。未ログインのリクエストは（shell APIと同じく）ログイン画面への303リダイレクトになります
-- **インスタンス解決**: shell APIと同じ規則。インスタンスを複数持っていて既定rootに該当がない場合だけ `?instance_id=` クエリで指定します（他人のインスタンスIDは404）
-- **サイズ上限**: 1ファイル100MB。Content-Lengthでの事前チェックとストリーミング中のチェックの両方で413を返します。上限を超えたアップロードが既存ファイルを壊すことはありません（一時ファイルに書き込んだ後にアトミックに置換するため）
-- **ファイル名の規則**: 単一セグメントのみ。空名、`.`、`..`、スラッシュ（URLエンコードされた `%2F` もデコード後に拒否）、バックスラッシュ、制御文字、不正UTF-8、255バイト超は400で拒否します
-- **一覧の形式**: `{"instance_id":"ins_...","files":[{"name":"report.pdf","size":1234,"modified_at":1734048000}, ...]}`（名前順）
-- **ブラウザUI**: ログイン後の `/niwari/home` にある「ファイル転送」から `/niwari/files` を開くと、一覧・アップロード（選択／ドラッグ&ドロップ）・ダウンロード・削除（確認付き）を同じAPIで操作できます
-- **監査ログ**: `transfer_upload` / `transfer_download` / `transfer_list` / `transfer_delete` を記録します。detailにはファイル名とサイズのみ入り、**ファイル内容は記録されません**
-- 古いファイルの自動削除は行いません。転送ディレクトリの掃除は利用者側で行ってください
-- ドットから始まる名前（`.hidden` など）はアップロード・ダウンロードはできますが一覧には出ません
+- **Authentication**: Same scheme as the shell API (`POST /niwari/shell/exec`). In addition to `niwari_session` cookie session authentication, state-changing PUT/DELETE requests pass the CSRF token in the `X-CSRF-Token` header. Get the token from the `csrf-token` meta tag in the HTML of `/niwari/home`. Unauthenticated requests (like the shell API) get a 303 redirect to the login screen
+- **Instance resolution**: Same rules as the shell API. Only when you have multiple instances and none corresponds to your default root do you specify one with the `?instance_id=` query parameter (another user's instance ID is 404)
+- **Size limit**: 100MB per file. Both the Content-Length pre-check and the streaming check return 413. An upload over the limit never corrupts an existing file (it writes to a temporary file and atomically replaces it afterward)
+- **File name rules**: A single path segment only. Empty names, `.`, `..`, slashes (URL-encoded `%2F` is rejected after decoding too), backslashes, control characters, invalid UTF-8, and names over 255 bytes are rejected with 400
+- **List format**: `{"instance_id":"ins_...","files":[{"name":"report.pdf","size":1234,"modified_at":1734048000}, ...]}` (sorted by name)
+- **Browser UI**: Open `/niwari/files` from "File transfer" on `/niwari/home` after login to list, upload (select or drag and drop), download, and delete (with confirmation) using the same API
+- **Audit log**: Records `transfer_upload` / `transfer_download` / `transfer_list` / `transfer_delete`. `detail` contains only the file name and size; **file contents are never recorded**
+- Old files are not deleted automatically. Clean up the transfer directory yourself
+- Names starting with a dot (such as `.hidden`) can be uploaded and downloaded but do not appear in the list
 
 ```bash
 BASE=https://niwari.example.ts.net:8443
 
-# 1. ログインしてCookieを保存し、CSRFトークンを取り出す
+# 1. Log in, save the cookie, and extract the CSRF token
 curl -fsS -c jar -d 'username=muse&password=…' "$BASE/niwari/login" -o /dev/null
 CSRF=$(curl -fsS -b jar "$BASE/niwari/home" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p')
 
-# 2. アップロード（生バイナリ）
+# 2. Upload (raw binary)
 curl -fsS -b jar -H "X-CSRF-Token: $CSRF" -T report.pdf "$BASE/niwari/transfer/report.pdf"
 
-# 3. ダウンロード
+# 3. Download
 curl -fsS -b jar -o report.pdf "$BASE/niwari/transfer/report.pdf"
 
-# 4. 一覧
+# 4. List
 curl -fsS -b jar "$BASE/niwari/transfer"
 
-# 5. 削除
+# 5. Delete
 curl -fsS -b jar -X DELETE -H "X-CSRF-Token: $CSRF" "$BASE/niwari/transfer/report.pdf"
 ```
 
-## 自動起動・自動停止
+## Start and stop on demand
 
-- 各サービスへのアクセス時に、既存Volumeを使ってコンテナを起動
-- 2時間以上アクセスがなければ停止
-- セッション、設定、ワークスペースはVolumeに保存
-- 管理画面から起動・停止・削除も可能
-- 削除時はVolumeも削除される
-- イメージ・モデル・共有ディレクトリ等の設定変更時は、Volumeを残してコンテナを再作成
+- Accessing a service starts its container using the existing volume
+- Containers stop after 2 hours without access
+- Sessions, settings, and workspaces are saved in the volume
+- You can also start, stop, and delete from the admin screen
+- Deleting an instance also deletes its volume
+- When settings such as images, models, or the shared directory change, the container is recreated while keeping the volume
 
-OpenCodeのSSE `/api/event` はアイドル判定の対象外です。通常のHTTPリクエストやWebSocket接続中は停止を遅延します。
+OpenCode's SSE `/api/event` is excluded from idle detection. Normal HTTP requests and active WebSocket connections delay stopping.
 
-## 全ユーザー向け読み取り専用共有
+## Read-only sharing for all users
 
-`NIWARI_SHARED_DIR` を設定すると、全ユーザーの全サービスコンテナへ同じディレクトリが `/mnt/shared:ro` としてマウントされます。
+When `NIWARI_SHARED_DIR` is set, the same directory is mounted read-only at `/mnt/shared:ro` in every user's every service container.
 
 ```dotenv
 NIWARI_SHARED_DIR=/home/you/niwari-shared
 ```
 
-コンテナ側:
+Inside the container:
 
 ```text
 /mnt/shared  read-only
 ```
 
-注意点:
+Notes:
 
-- 未設定の場合はマウントされません
-- ホスト側ディレクトリは事前に作成してください
-- コンテナ内UID 1000から読める権限が必要です
-- 書き込みはできません
-- マウント元には秘密情報を置かないでください
+- Not mounted when unset
+- Create the host directory beforehand
+- It must be readable by UID 1000 inside the container
+- It is not writable
+- Do not put secrets in the mount source
 
-## 環境変数
+## Environment variables
 
-| 変数 | 既定値 | 内容 |
+| Variable | Default | Description |
 |---|---|---|
-| `NIWARI_LISTEN_ADDR` | `127.0.0.1:8080` | 待ち受けアドレス |
-| `NIWARI_DB` | `~/.local/share/niwari/gateway.db` | SQLite DB |
-| `NIWARI_MASTER_KEY` | `~/.local/share/niwari/master.key` | バックエンド認証情報の暗号鍵 |
-| `NIWARI_BASE_URL` | `http://127.0.0.1:8080` | 外部URL |
-| `NIWARI_COOKIE_SECURE` | `true` | セッションCookieのSecure属性 |
-| `NIWARI_CONTROL_PANEL` | `true` | プロキシするHTMLページにNiwariのコントロールパネルを注入する |
-| `NIWARI_WEBAUTHN_RPID` | 未設定 | パスキー（WebAuthn）を有効にするRP ID。未設定なら完全に無効 |
-| `NIWARI_WEBAUTHN_ORIGINS` | `https://<RPID>` | 許可するorigin（カンマ区切り）。非443ポートでは明示必須 |
-| `NIWARI_PODMAN` | `podman` | Podmanバイナリ |
-| `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCodeイメージ（サービス定義ファイルがない場合の既定） |
-| `NIWARI_OPENCODE_WORKTREE_DIR` | 未設定 | OpenCodeの `worktree.directory`。worktreeセッションの親ディレクトリ（絶対パス推奨。例: `/data/worktrees`）。未設定ならOpenCode既定 |
-| `NIWARI_OPENCODE_DISABLE_TERMINAL` | `false` | OpenCodeのエージェント用シェルツールを拒否する。OpenCodeのHTTP shell/PTY APIは設定で無効化できないため引き続き到達可能 |
-| `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harnessイメージ（同上） |
-| `NIWARI_SHARED_DIR` | 未設定 | `/mnt/shared:ro` のマウント元 |
-| `NIWARI_LLM_BASE_URL` | 未設定 | LLMゲートウェイのOpenAI-compatible Base URL |
-| `NIWARI_LLM_API_KEY` | 未設定 | 共有モード／フォールバック用のLLMゲートウェイAPIキー |
-| `NIWARI_LLM_KEY_MODE` | `auto` | `auto`（master keyがあればper-user）、`per-user`、`shared` |
-| `NIWARI_LLM_KEY_FALLBACK` | `fail` | per-user発行失敗時。`fail`（起動失敗）か `shared`（共有キーへ退避） |
-| `NIWARI_LLM_USER_BUDGET_USD` | `5` | ユーザー毎の月次予算（USD）。`0`で上限なし |
-| `NIWARI_LLM_USER_BUDGET_RESET` | `calendar_month` | 予算のリセット境界（`calendar_day` / `calendar_week` / `calendar_month`） |
-| `NIWARI_OTARI_ADMIN_URL` | `NIWARI_LLM_BASE_URL` | Otari管理APIのBase URL（ゲートウェイからのみ使用。ダッシュボードのupstreamもここから導出） |
-| `NIWARI_OTARI_MASTER_KEY` | 未設定 | Otari管理API用master key（コンテナには渡さない） |
-| `NIWARI_OTARI_TENANT` | `niwari` | Otari上のユーザー／予算IDの接頭辞 |
-| `NIWARI_OTARI_SIGNIN_EMAIL` | 未設定 | ダッシュボード自動ログイン用のoperatorメールアドレス（`_PASSWORD`とセットで設定） |
-| `NIWARI_OTARI_SIGNIN_PASSWORD` | 未設定 | ダッシュボード自動ログイン用のoperatorパスワード |
-| `NIWARI_OTARI_ALLOWED_MODELS` | 未設定 | 発行キーへ押し込むモデルallow-list（`instance:model`セレクターをそのままOtariへ送る。未設定なら適用しない） |
-| `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | 既定モデルID |
-| `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | UIで選択可能なモデルID |
-| `NIWARI_IDLE_TIMEOUT` | `2h` | 自動停止までの時間 |
-| `NIWARI_SHELL_TIMEOUT` | `60s` | シェル実行APIの1コマンドあたりの制限時間 |
-| `NIWARI_SESSION_TTL` | `168h` | ログインセッション有効時間 |
-| `NIWARI_SETUP_TTL` | `15m` | 初期設定URL有効時間 |
-| `NIWARI_MEMORY` | `4g` | コンテナ別メモリ上限 |
-| `NIWARI_CPUS` | `2` | コンテナ別CPU上限 |
-| `NIWARI_PIDS` | `512` | コンテナ別PID上限 |
-| `NIWARI_SERVICES_FILE` | `~/.config/niwari/services.toml` | サービス定義ファイル（TOML、省略時は内蔵既定） |
-| `NIWARI_DEPLOY_SOCKET` | 未設定 | ホスト側 `unitdeploy`（同じリポジトリの汎用コア）のUnixソケット。未設定ならデプロイ連携は完全に無効 |
-| `NIWARI_DEPLOY_TOKEN_FILE` | 未設定 | `unitdeploy` の `niwari` 呼び出し用トークンファイル（0600）。ソケット設定時は必須 |
-| `NIWARI_DEPLOY_CALLER` | `niwari` | `unitdeploy` に名乗る呼び出し元名 |
-| `NIWARI_DEPLOY_TIMEOUT` | `15s` | `unitdeploy` API呼び出しのタイムアウト |
+| `NIWARI_LISTEN_ADDR` | `127.0.0.1:8080` | Listen address |
+| `NIWARI_DB` | `~/.local/share/niwari/gateway.db` | SQLite database |
+| `NIWARI_MASTER_KEY` | `~/.local/share/niwari/master.key` | Encryption key for backend credentials |
+| `NIWARI_BASE_URL` | `http://127.0.0.1:8080` | External URL |
+| `NIWARI_COOKIE_SECURE` | `true` | Secure attribute for the session cookie |
+| `NIWARI_CONTROL_PANEL` | `true` | Inject Niwari's control panel into proxied HTML pages |
+| `NIWARI_WEBAUTHN_RPID` | Unset | RP ID that enables passkeys (WebAuthn). Completely disabled when unset |
+| `NIWARI_WEBAUTHN_ORIGINS` | `https://<RPID>` | Allowed origins (comma-separated). Must be explicit on ports other than 443 |
+| `NIWARI_TRUSTED_PROXIES` | Unset | CIDRs (or bare IPs) whose `X-Forwarded-For` is trusted. Empty means loopback only (the local TLS terminator) |
+| `NIWARI_PODMAN` | `podman` | Podman binary |
+| `NIWARI_OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.4.2` | OpenCode image (default when no service definition file exists) |
+| `NIWARI_OPENCODE_WORKTREE_DIR` | Unset | OpenCode `worktree.directory`. Parent directory for worktree sessions (absolute path recommended, e.g. `/data/worktrees`). OpenCode's default when unset |
+| `NIWARI_OPENCODE_DISABLE_TERMINAL` | `false` | Denies the OpenCode agent shell tool. OpenCode's HTTP shell/PTY APIs remain reachable because they cannot be disabled in config |
+| `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harness image (as above) |
+| `NIWARI_SHARED_DIR` | Unset | Source of the `/mnt/shared:ro` mount |
+| `NIWARI_LLM_BASE_URL` | Unset | OpenAI-compatible base URL of the LLM gateway |
+| `NIWARI_LLM_API_KEY` | Unset | Shared-mode/fallback LLM gateway API key |
+| `NIWARI_LLM_BACKEND` | Resolved from key mode (`per-user` → `otari`, otherwise `shared`) | LLM backend: `otari`, `shared`, or `opencode-go` |
+| `NIWARI_LLM_KEY_MODE` | `auto` | `auto` (per-user when a master key is set), `per-user`, or `shared` |
+| `NIWARI_LLM_KEY_FALLBACK` | `fail` | Behavior when per-user key issuance fails: `fail` (startup fails) or `shared` (fall back to the shared key) |
+| `NIWARI_LLM_USER_BUDGET_USD` | `5` | Budget cap per user (USD) for each reset period. `0` disables the cap |
+| `NIWARI_LLM_USER_BUDGET_RESET` | `calendar_month` | Budget reset boundary (`calendar_day` / `calendar_week` / `calendar_month`) |
+| `NIWARI_OTARI_ADMIN_URL` | `NIWARI_LLM_BASE_URL` | Base URL of the Otari management API (gateway only; the dashboard upstream is also derived from it) |
+| `NIWARI_OTARI_MASTER_KEY` | Unset | Master key for the Otari management API (never passed to containers) |
+| `NIWARI_OTARI_TENANT` | `niwari` | Prefix for Otari user/budget IDs |
+| `NIWARI_OTARI_SIGNIN_EMAIL` | Unset | Operator email for dashboard auto-login (set together with `_PASSWORD`) |
+| `NIWARI_OTARI_SIGNIN_PASSWORD` | Unset | Operator password for dashboard auto-login |
+| `NIWARI_OTARI_ALLOWED_MODELS` | Unset | Model allow-list pushed to issued keys (`instance:model` selectors passed to Otari verbatim; not applied when unset) |
+| `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | Default model ID |
+| `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | Model IDs selectable in the UI |
+| `NIWARI_IDLE_TIMEOUT` | `2h` | Time before automatic stop |
+| `NIWARI_SHELL_TIMEOUT` | `60s` | Per-command timeout for the shell execution API |
+| `NIWARI_SESSION_TTL` | `168h` | Login session lifetime |
+| `NIWARI_SETUP_TTL` | `15m` | Setup URL lifetime |
+| `NIWARI_MEMORY` | `4g` | Memory limit per container |
+| `NIWARI_CPUS` | `2` | CPU limit per container |
+| `NIWARI_PIDS` | `512` | PID limit per container |
+| `NIWARI_SERVICES_FILE` | `~/.config/niwari/services.toml` | Service definition file (TOML; built-in defaults when omitted) |
+| `NIWARI_DEPLOY_SOCKET` | Unset | Unix socket of the host-side `unitdeploy` (generic core in the same repository). Deployment integration is completely disabled when unset |
+| `NIWARI_DEPLOY_TOKEN_FILE` | Unset | Token file for `unitdeploy`'s `niwari` caller (0600). Required when the socket is set |
+| `NIWARI_DEPLOY_CALLER` | `niwari` | Caller name presented to `unitdeploy` |
+| `NIWARI_DEPLOY_TIMEOUT` | `15s` | Timeout for `unitdeploy` API calls |
+
+`NIWARI_PORT`, `NIWARI_PUBLIC_URL`, and `NIWARI_TRUSTED_HOST` are injected into token-auth service containers and are not gateway settings. The optional `deploy/otari-model-sync.py` script also reads `NIWARI_MODEL_SYNC_EXCLUDE` and `NIWARI_MODEL_SYNC_PROVIDER` from its environment or `gateway.env`.
 
 ## OpenTelemetry
 
-`OTEL_EXPORTER_OTLP_ENDPOINT` を設定したときだけ、OTLP/HTTP で traces と metrics を送信します。サービス名は `OTEL_SERVICE_NAME`（既定値 `niwari`）です。未設定時は計装を一切有効化しない（no-op）ため、従来どおり動作します。logs は OTLP に送らず、これまでどおり slog が stderr に出力します。初期化に失敗した場合は警告を出して、計装なしで起動を続けます。
+Only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set does Niwari send traces and metrics over OTLP/HTTP. The service name is `OTEL_SERVICE_NAME` (default `niwari`). When unset, instrumentation is not enabled at all (no-op), so behavior is unchanged. Logs are not sent over OTLP; slog continues writing to stderr as before. If initialization fails, a warning is logged and startup continues without instrumentation.
 
 ```sh
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 \
@@ -462,95 +517,95 @@ OTEL_SERVICE_NAME=niwari \
 niwari serve
 ```
 
-## サービス定義ファイル
+## Service definition file
 
-`~/.config/niwari/services.toml` に各サービスのコンテナとURLを定義できます。ファイルがなければ内蔵の既定（OpenCodeを`/`に、dshを`/dsh/`に、`/opencode`を`/`へのエイリアスとして）を使います。Hermes Agentは [`deploy/services.example.toml`](deploy/services.example.toml) の `hermes` ブロックのように、このファイルへ追加します。書式は同ファイルを参照してください。
+You can define each service's container and URL in `~/.config/niwari/services.toml`. If the file does not exist, built-in defaults are used (OpenCode at `/`, dsh at `/dsh/`, and `/opencode` as an alias for `/`). Add Hermes Agent to this file as in the `hermes` block of [`deploy/services.example.toml`](deploy/services.example.toml). See that file for the format.
 
-- `kind`：サービス種別。省略時は `container`（ユーザーごとにPodmanコンテナを起動）。`proxy` はコンテナを持たず、`upstream`（絶対http(s) URL、base path付き可）へそのまま転送します。共有Hermesや内部ダッシュボードなど、どこかで既に動いているものをNiwariの認証・ロール制御の内側に出すときに使います
-  - proxyサービスでは `image`/`port`/`command`/`env`/`health`/`idle_timeout`/`mount` などのコンテナ専用フィールドは設定エラーになります（何も起動しないので）
-  - `path = "/"`（rootサービス）は絶対パスSPA（HermesやOtariダッシュボードなど）向け。エイリアス（例: `/hermes-shared`）を開いたユーザーの既定rootになり、originルートに置かれるため壊れません。`root_default = true` は不可
-  - `path = "/prefix/"` はサブパス耐性のある上流向け。マウント接頭辞を剥がして転送します
-  - `auth = "basic"`（任意）は固定資格情報を注入します。ユーザー名は `username`（既定はサービス名）、パスワードは `password_env` に指定した**gateway起動時の環境変数**から読みます（services.tomlに秘密を書かない）。niwariのHermesイメージから共有インスタンスを立てた場合、entrypointが `OPENCODE_PASSWORD` からhtpasswdを作るため、同じ値を注入すればそのまま使えます
-  - `upstream` はゲートウェイプロセスからのみ使われます。`127.0.0.1` でも構いません（コンテナへ注入される `NIWARI_LLM_BASE_URL` とは無関係）
-- `roles`：サービスを開けるロール。`["admin"]`、`["member"]`、`["member","admin"]` の部分集合で、省略時は全ユーザー。**containerサービスでも使えます**。対象ロール以外にはホーム画面のカードが出ず、エイリアス・パス・`X-Niwari-Service` いずれの入口も403になります
-- `path`：サービスのマウント先。`"/"`（rootサービス）か `"/prefix/"` 形式。rootサービスは複数可（1つだけ `root_default = true`、各ユーザーはエイリアス経由で自分の既定rootを選択）
-- `aliases`：エイリアス。rootサービスでは「そのサービスを自分の既定にして `/` を開く」切替入口（例：`/opencode`）、パスサービスではマウント先へのリダイレクト
-- `auth`：`basic`（ゲートウェイがインスタンスごとのパスワードでBasic認証を注入）か `token`（起動トークン交換。下記契約）
-- `health`：起動完了判定。basicの既定は `GET /api/info`（認証付き）、tokenでは宣言必須
-- `enabled`：`false` にすると `/niwari/home` から隠れ、起動もできなくなります
-- `idle_timeout`：サービスごとの自動停止時間（既定は `NIWARI_IDLE_TIMEOUT`）
-- `command` / `env` / `workdir`：コンテナの起動レシピ。未指定なら `serve --hostname 0.0.0.0 --port <port>`。tokenサービスには `NIWARI_PORT`、`NIWARI_PUBLIC_URL`（= BaseURL + path）、`NIWARI_TRUSTED_HOST` が注入されます
-- `config_file`：Go text/templateでレンダリングしてコンテナに読み込み専用マウントするファイル（`target`＝コンテナ内パス、`content`＝インライン、または `template`＝ホスト側ファイル）。テンプレ変数：`.InstanceID`、`.LLMBaseURL`、`.LLMAPIKey`、`.LLMModel`、`.LLMModels`
-- `secret_env`：`env` のうちレスポンスへ流出させてはならない変数名。該当値はプロキシするJSONボディ内で `***` に置換されます（バックエンドが設定をechoしてくる事故対策）。ゲートウェイが注入するインスタンスのBasic認証パスワードと LLM APIキーは宣言なしで常に伏字対象です
-- `mount`：ホストディレクトリをコンテナへ**書き込み可**でマウント（`[[service.mount]]`、`host`＝ホスト側絶対パス・実在必須、`target`＝コンテナ内絶対パス）。マウントを持つサービスはkeep-idユーザー名前空間で動き、**IDE内での編集がホストではゲートウェイ実行ユーザー自身のファイルとして現れます**（git作業ツリーの共有に最適）
-- `tmp_exec`：`true` にするとコンテナの `/tmp` を `exec` 可でマウントします（既定は `noexec`）。Goなどがテストバイナリを `/tmp` に書いて実行するため、コンテナ内でビルド・テストする開発用サービスでは必須です。通常のサービスでは `noexec` のままにしてください
+- `kind`: Service type. Defaults to `container` (starts a Podman container per user). `proxy` has no container and forwards directly to `upstream` (absolute http(s) URL, optional base path). Use it to put something already running elsewhere, such as a shared Hermes or an internal dashboard, behind Niwari's authentication and role control
+  - For proxy services, container-only fields such as `image`/`port`/`command`/`env`/`health`/`idle_timeout`/`mount` are configuration errors (nothing is started)
+  - `path = "/"` (root service) is for absolute-path SPAs (Hermes, Otari dashboard, etc.). It becomes the default root of the user who opens the alias (e.g. `/hermes-shared`) and is placed at the origin root so it does not break. `root_default = true` is not allowed
+  - `path = "/prefix/"` is for subpath-safe upstreams. The mount prefix is stripped before forwarding
+  - `auth = "basic"` (optional) injects fixed credentials. The username is `username` (defaults to the service name), and the password is read from the **gateway startup environment variable** named by `password_env` (do not write secrets into services.toml). If you run a shared instance from Niwari's Hermes image, the entrypoint creates htpasswd from `OPENCODE_PASSWORD`, so injecting the same value works directly
+  - `upstream` is used only from the gateway process. It may be `127.0.0.1` (unrelated to `NIWARI_LLM_BASE_URL`, which is injected into containers)
+- `roles`: Roles allowed to open the service. A subset of `["admin"]`, `["member"]`, `["member","admin"]`; all users when omitted. **Works for container services too**. Users outside the target roles see no home card, and every entry point — alias, path, and `X-Niwari-Service` — returns 403
+- `path`: Mount point of the service. `"/"` (root service) or `"/prefix/"`. Multiple root services are allowed (exactly one sets `root_default = true`; each user chooses their default root via aliases)
+- `aliases`: Aliases. For root services, the switching entry point that sets the service as your default and opens `/` (e.g. `/opencode`); for path services, a redirect to the mount
+- `auth`: `basic` (gateway injects Basic auth with a per-instance password) or `token` (launch-token exchange; contract below)
+- `health`: Startup readiness check. For basic, the default is `GET /api/info` (authenticated); for token, it is required
+- `enabled`: Set to `false` to hide from `/niwari/home` and prevent starting
+- `idle_timeout`: Per-service automatic stop time (defaults to `NIWARI_IDLE_TIMEOUT`)
+- `command` / `env` / `workdir`: Container launch recipe. If unspecified, `serve --hostname 0.0.0.0 --port <port>`. Token services receive `NIWARI_PORT`, `NIWARI_PUBLIC_URL` (= BaseURL + path), and `NIWARI_TRUSTED_HOST`
+- `config_file`: A file rendered with Go text/template and mounted read-only into the container (`target` = container path, `content` = inline, or `template` = host file). Template variables: `.InstanceID`, `.LLMBaseURL`, `.LLMAPIKey`, `.LLMModel`, `.LLMModels`
+- `secret_env`: Names of `env` variables that must not leak into responses. Their values are replaced with `***` inside proxied JSON bodies (protects against a backend echoing its config). The per-instance Basic auth password and LLM API key injected by the gateway are always redacted without declaration
+- `mount`: Mount a host directory into the container **writable** (`[[service.mount]]`, `host` = absolute host path that must exist, `target` = absolute container path). Services with mounts run in a keep-id user namespace, and **edits made inside the IDE appear on the host as files owned by the gateway's Unix user** (good for sharing a git working tree)
+- `tmp_exec`: When `true`, mounts the container's `/tmp` executable (default is `noexec`). Go and similar tools write and execute test binaries in `/tmp`, so this is required for development services that build and test inside the container. Leave `noexec` for normal services
 
-**secretの伏字**：ゲートウェイは自分がコンテナへ渡した秘密（LLM APIキー、インスタンスごとのBasic認証パスワード、`secret_env` 宣言値）を、プロキシするJSONレスポンスから自動的に `***` へ置換します。OpenCode v2.4.xの `/api/config` が `{env:...}` 参照を解決済みの平文キーで返す（v2.4.2/v2.4.3で確認済み）ため、ゲートウェイ側で防いでいます。SSE・WebSocket・1MiB超の大きなボディはバッファしないため対象外です（それらに秘密をechoするサービスは `secret_env` を使っても防げないので設計しないでください）。
+**Secret redaction**: The gateway automatically replaces secrets it passed to a container (LLM API keys, per-instance Basic auth passwords, `secret_env` values) with `***` in proxied JSON responses. OpenCode v2.4.x's `/api/config` returns resolved plaintext keys for `{env:...}` references (verified on v2.4.2/v2.4.3), so the gateway guards against it. SSE, WebSocket, and bodies larger than 1MiB are not buffered and are out of scope (do not design services that echo secrets over those channels, even with `secret_env`).
 
-**token系の契約**（dshがリファレンス実装）：コンテナは起動ログにトークンを含む行を出力し（`token_pattern` のキャプチャグループ1がトークン）、`{path}?token=` を自分のCookie（`<auth_cookie_prefix>*`）に交換、期限切れは401を返します（ゲートウェイが再取得してリダイレクト）。LLM設定は不要なtokenサービスにも対応します。秘密を含む `env` を書けるため、services.tomlは0600推奨です。
+**Token contract** (dsh is the reference implementation): The container prints a line containing a launch token in its startup logs (capture group 1 of `token_pattern` is the token), exchanges `{path}?token=` for its own cookie (`<auth_cookie_prefix>*`), and returns 401 when expired (the gateway re-fetches and redirects). It also works for token services that do not need LLM configuration. Since `env` can contain secrets, services.toml is recommended to be mode 0600.
 
-OpenCodeのWeb UIは資産もAPIもルート絶対パス（`/_assets/*`、`/api/*`）で配信されるため、`path = "/opencode/"` のような真のサブパス配置はできません。ルートに置き、`aliases = ["/opencode"]` を入口として使ってください。Hermes Agentも同じ理由でrootサービス＋`/hermes` エイリアスにします。dshはNiwariが `--public-url` / `--trusted-host` を渡すためサブパス運用が可能です。設定を変更したら `systemctl --user restart niwari` で反映します（既存コンテナはspecハッシュが変わるため、次回アクセス時に再作成されます）。
+OpenCode's Web UI serves both assets and APIs from root-absolute paths (`/_assets/*`, `/api/*`), so a true subpath deployment such as `path = "/opencode/"` is not possible. Place it at the root and use `aliases = ["/opencode"]` as the entry point. Hermes Agent uses a root service plus a `/hermes` alias for the same reason. dsh can run under a subpath because Niwari passes `--public-url` / `--trusted-host`. Apply configuration changes with `systemctl --user restart niwari` (existing containers get a different spec hash and are recreated on next access).
 
-## niwariをniwari経由で開発する（セルフホスティング）
+## Developing niwari through niwari (self-hosting)
 
-OpenCode／dsh／Hermes Agentのワークスペースへ同じホストディレクトリ（例: `~/src`）を `mount` すると、どのサービスからも同じチェックアウトを編集できます。管理者とmuseのように、同じサービスのインスタンスを持つ全ユーザーが**同一の作業ツリー**を共有します。
+Mounting the same host directory (for example `~/src`) into the workspaces of OpenCode, dsh, and Hermes Agent lets every service edit the same checkout. All users who have an instance of the same service — such as the administrator and muse — share **the same working tree**.
 
 ```bash
-# 1. 開発ツール入りイメージ（mise・git・Cコンパイラ入り。Goなどは各リポジトリで導入する）
+# 1. Image with development tools (mise, git, C compiler; Go etc. installed per repository)
 podman build -f deploy/opencode-dev.Containerfile -t localhost/opencode-dev:local .
 ```
 
 ```toml
-# 2. services.toml の opencode サービスでイメージを差し替え、マウントを宣言
+# 2. Replace the image in the opencode service in services.toml and declare the mount
 [[service]]
 name  = "opencode"
 image = "localhost/opencode-dev:local"
-# /tmp を exec 可にする。これが無いと go がテストバイナリを実行できません
+# Make /tmp executable. Without this, go cannot run test binaries
 tmp_exec = true
 idle_timeout = "2h"
-# ...（既定どおり path = "/" / aliases = ["/opencode"] / root_default = true）
+# ... (defaults: path = "/" / aliases = ["/opencode"] / root_default = true)
 
 [[service.mount]]
 host   = "/home/<user>/src"
 target = "/data/workspace/src"
 ```
 
-dshやHermes Agentでも同じ `[[service.mount]]` を書けば、`/data/workspace/src` が同じ内容になります（dsh側は `auth = "token"` などの既存設定を残したまま追記）。
+Add the same `[[service.mount]]` for dsh or Hermes Agent, and `/data/workspace/src` has the same contents (keep existing settings such as `auth = "token"` for dsh).
 
 ```toml
 [[service]]
 name = "dsh"
-# ...（既存の path / auth / command / config_file など）
+# ... (existing path / auth / command / config_file, etc.)
 
 [[service.mount]]
 host   = "/home/<user>/src"
 target = "/data/workspace/src"
 ```
 
-3. `systemctl --user restart niwari`。既存インスタンスは次回アクセス時に再作成されます（ボリュームは保持。keep-id化に伴いボリューム内のファイル所有者がゲートウェイ実行ユーザーに揃います）。
+3. `systemctl --user restart niwari`. Existing instances are recreated on next access (volumes are kept; with keep-id, file ownership inside the volume aligns with the gateway's Unix user).
 
-opencode-dev と dsh の両イメージには言語ツールチェーンを焼かず、mise だけを入れています。IDE内でリポジトリの `.mise.toml` に従って初回に導入してください。インストール先は `/data` のインスタンスボリュームなので、コンテナを作り直しても残ります。
+Neither opencode-dev nor dsh bakes language toolchains into the image; both include only mise. Install toolchains inside the IDE according to the repository's `.mise.toml` the first time. Installs go into the `/data` instance volume, so they survive container recreation.
 
 ```bash
 cd /data/workspace/src/niwari
 mise install
-go version   # .mise.toml の Go（例: 1.26）
+go version   # the Go version from .mise.toml (e.g. 1.26)
 ```
 
-`/data/workspace` 配下の `.mise.toml` は信頼済みなので `mise trust` は不要です。`.mise.toml` のないディレクトリでは、PATH 上の既存ツールにフォールバックします。
+`.mise.toml` files under `/data/workspace` are trusted, so `mise trust` is not needed. In directories without `.mise.toml`, it falls back to existing tools on `PATH`.
 
-IDE内では `cd /data/workspace/src/niwari` で `go build ./...`・`go test ./...`・`go test -race ./...`・`git` がそのまま動き、編集・コミットは**ホストの作業ツリーに直接**入ります。gitの名前は `git -c user.name=muse -c user.email=muse@example commit` のように指定してください（イメージの既定は `niwari-dev`）。`-race` のためイメージには gcc と musl-dev が入り、`CGO_ENABLED=1` になっています。
+Inside the IDE, `cd /data/workspace/src/niwari` and run `go build ./...`, `go test ./...`, `go test -race ./...`, and `git` directly; edits and commits go **straight into the host working tree**. Specify the git identity with `git -c user.name=muse -c user.email=muse@example commit` and similar (the image defaults to `niwari-dev`). For `-race`, the image includes gcc and musl-dev and sets `CGO_ENABLED=1`.
 
-- ホストのターミナルとIDEが**同じチェックアウト**を触ります。同時編集には注意してください
-- OpenCodeのworktreeセッション（新規worktreeで始めるセッション）の作成先は `NIWARI_OPENCODE_WORKTREE_DIR` で制御できます（例: `/data/worktrees`）。設定しないとプロジェクトのプライマリチェックアウト相対の既定位置に作られます
-- コンテナ内にpodmanは無いため、Podman結合テスト（`NIWARI_*_INTEGRATION=1`）はホスト側で実行します
-- マウント先（`target`）は `/data`（インスタンスボリューム）や `/mnt/shared` と衝突しない絶対パスなら自由です
+- The host terminal and the IDE touch **the same checkout**. Be careful with concurrent edits
+- The location for OpenCode worktree sessions (sessions started in a new worktree) is controlled by `NIWARI_OPENCODE_WORKTREE_DIR` (e.g. `/data/worktrees`). When unset, it uses OpenCode's default relative to the project's primary checkout
+- There is no podman inside the container, so run Podman integration tests on the host (`NIWARI_*_INTEGRATION=1`)
+- The mount target (`target`) can be any absolute path that does not collide with `/data` (the instance volume) or `/mnt/shared`
 
-## OtariなどのLLMゲートウェイに接続
+## Connecting to an LLM gateway such as Otari
 
-Otari自体のPodman Quadlet定義は [`deploy/otari.container`](deploy/otari.container) にまとめています。ダッシュボードで管理するプロバイダー情報やAPIキーは、永続Volume `otari` 内のSQLiteに保存されます。
+The Podman Quadlet definition for Otari itself is in [`deploy/otari.container`](deploy/otari.container). Provider information and API keys managed in the dashboard are stored in SQLite inside the persistent `otari` volume.
 
-OpenCodeとdshの両方からLLMゲートウェイを経由してモデルを利用できます。
+Both OpenCode and dsh can use models through the LLM gateway. In the examples below, replace `100.64.0.1` with the host's Tailscale IPv4 address (for example, the output of `tailscale ip -4`) or its MagicDNS name.
 
 ```bash
 export NIWARI_LLM_BASE_URL="http://100.64.0.1:8000/api/v1"
@@ -559,24 +614,23 @@ export NIWARI_LLM_MODEL="deepseek-v4.1-flash"
 export NIWARI_LLM_MODELS="deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,iceman-contributor-free,muse-spark-1.3-contributor"
 ```
 
-OpenCodeにはOpenAI provider設定を生成し、dshには専用patchを生成します。APIキーは環境変数としてのみ渡し、設定ファイルには書き込みません。
+Niwari generates an OpenAI provider configuration for OpenCode and a dedicated patch for dsh. API keys are passed only as environment variables and are not written to config files.
 
-### ユーザー毎のAPIキー
+### Per-user API keys
 
-`NIWARI_OTARI_MASTER_KEY` を設定すると（`NIWARI_LLM_KEY_MODE=auto` の既定）、Niwariは初回アクセス時に各Niwariユーザーへ専用のOtari APIキーを自動発行します。
+When `NIWARI_OTARI_MASTER_KEY` is set (the default with `NIWARI_LLM_KEY_MODE=auto`), Niwari automatically issues a dedicated Otari API key for each Niwari user on first access.
 
-- Otari側にユーザー `niwari-<userID>`、予算 `niwari-<userID>-budget`、キー `niwari/<username>` を作成
-- 予算は既定で `$5`／`calendar_month`。`NIWARI_LLM_USER_BUDGET_USD` と `NIWARI_LLM_USER_BUDGET_RESET` で変更
-- キーのスコープは `inference:run` と `usage:read` のみ（後者はユーザー自身の残予算を読むため）
-- `NIWARI_OTARI_ALLOWED_MODELS` を設定した場合のみ、そのエントリーをそのままリモートユーザーとキーの `allowed_models` へ適用し、Otariがリクエストを拒否します。設定変更時は次回アクセスにキーをローテーションせず同期します
-- 発行したキーは `master.key` で暗号化して `gateway.db` に保存し、そのユーザーのコンテナにだけ `NIWARI_LLM_API_KEY` として注入
-- ユーザー無効化でOtariキーも無効化、有効化で再開
-- 設定した予算を変更すると、次回アクセス時にOtari側の予算へ同期（キーはローテーションしない）
-- **`/niwari/home` にそのユーザーの今月の使用料・残予算・リセット日が表示されます**（per-userモードのみ。そのユーザーのキーでOtariの `GET /api/v1/key/budget` を読むため、表示は実効値そのものです）
+- Creates Otari user `niwari-<userID>`, budget `niwari-<userID>-budget`, and key `niwari/<username>`
+- The default budget is `$5` / `calendar_month`. Change it with `NIWARI_LLM_USER_BUDGET_USD` and `NIWARI_LLM_USER_BUDGET_RESET`
+- Key scopes are only `inference:run` and `usage:read` (the latter lets the user read their own remaining budget)
+- Only when `NIWARI_OTARI_ALLOWED_MODELS` is set does Niwari apply its entries verbatim to the remote user's and key's `allowed_models`, letting Otari reject requests. When the setting changes, it is synced on next access without rotating the key
+- Issued keys are encrypted with `master.key` and stored in `gateway.db`, then injected as `NIWARI_LLM_API_KEY` only into that user's containers
+- Disabling a user also disables the Otari key; enabling resumes it
+- Changing the configured budget syncs the Otari-side budget on next access (without rotating the key)
 
-master keyはNiwariプロセスの環境変数にだけ置き、コンテナには渡しません。発行に失敗した場合は**起動を失敗**させます（共有キーへ黙って退避しない）。可用性を優先する場合だけ `NIWARI_LLM_KEY_FALLBACK=shared` を設定してください。
+Place the master key only in the Niwari process environment, never in containers. If issuance fails, **startup fails** (it does not silently fall back to the shared key). Set `NIWARI_LLM_KEY_FALLBACK=shared` only when you prioritize availability.
 
-`NIWARI_LLM_API_KEY` は `shared` モードとフォールバック時だけ使います。`per-user` モードでは空でも構いません。
+`NIWARI_LLM_API_KEY` is used only in `shared` mode and for fallback. It may be empty in `per-user` mode.
 
 ```dotenv
 NIWARI_LLM_BASE_URL=http://100.64.0.1:8000/api/v1
@@ -586,60 +640,60 @@ NIWARI_LLM_USER_BUDGET_USD=5
 NIWARI_LLM_USER_BUDGET_RESET=calendar_month
 ```
 
-キーをローテーションした場合やモードを切り替えた場合はコンテナのspecハッシュが変わるため、次回アクセス時にコンテナが再作成されます（データVolumeは維持）。
+Rotating a key or switching modes changes the container spec hash, so the container is recreated on next access (the data volume is preserved).
 
-OpenCode GoをOtariのOpenAI-compatible providerとして使う場合、OtariのClient options JSONで `x-opencode-session` を補完してください。
+When using OpenCode Go as an OpenAI-compatible provider in Otari, add `x-opencode-session` in Otari's Client options JSON.
 
 ```json
 {"default_headers":{"x-opencode-session":"ses_niwari_local_gateway"}}
 ```
 
-`NIWARI_LLM_API_KEY` は各ユーザーコンテナ内から参照できます。per-userモードではユーザー毎のキーと予算上限が適用されるため、`shared` モードを使う場合だけ専用キーと予算上限を設定し、信頼できるtailnet内でのみ利用してください。
+`NIWARI_LLM_API_KEY` is visible from inside each user container. Per-user mode applies a per-user key and budget cap, so set a dedicated key and budget cap only when using `shared` mode, and use it only within a trusted tailnet.
 
-### Otariダッシュボードを開く（管理者のみ）
+### Open the Otari dashboard (admin only)
 
-LLMバックエンドがotariのとき、Niwariは**Otariダッシュボードを内蔵のproxyサービスとして自動追加**します。追加のポートも設定も不要です。
+When the LLM backend is otari, Niwari **automatically adds the Otari dashboard as a built-in proxy service**. No extra port or configuration is needed.
 
-- ホーム画面（`/niwari/home`）に管理者だけへ「Otari」カードが出ます
-- `/otari` を開くとダッシュボードがそのユーザーの既定rootになります（既存rootサービスと同じ仕組み）。ダッシュボードはSPAで絶対パス（`/assets`、`/api/v1`）を使うため、originルートに置くことで壊れずに動きます。OpenCodeへ戻るときは `/opencode` を開いてください
-- Memberロールにはカードも `/otari` も出ません（403）
-- upstreamは `NIWARI_OTARI_ADMIN_URL`（未設定なら `NIWARI_LLM_BASE_URL`）から導出します。ゲートウェイプロセムからのみ使われるため、`NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000` を指定すれば転送はloopback経由にできます（コンテナへ渡される `NIWARI_LLM_BASE_URL` は別変数なので影響なし）
-- NiwariのセッションCookieはOtariへ転送されません。Otari側のセッションCookie（`otari_*`）がユーザーコンテナへ流れることもありません（コンテナ転送時に除去します）
-- `services.toml` に自分で `name = "otari"` のサービスを書くと内蔵定義は追加されません（upstreamやロールのカスタマイズ、`enabled = false` での非表示も可能。ただし自動ログインは付きません）
+- The "Otari" card appears only to administrators on the home screen (`/niwari/home`)
+- Opening `/otari` makes the dashboard that user's default root (the same mechanism as other root services). The dashboard is an SPA using absolute paths (`/assets`, `/api/v1`), so placing it at the origin root keeps it working. To return to OpenCode, open `/opencode`
+- Members see neither the card nor `/otari` (403)
+- The upstream is derived from `NIWARI_OTARI_ADMIN_URL` (or `NIWARI_LLM_BASE_URL` when unset). It is used only from the gateway process; setting `NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000` keeps forwarding over loopback (unrelated to `NIWARI_LLM_BASE_URL`, which is passed to containers)
+- Niwari's session cookie is not forwarded to Otari. Otari's session cookies (`otari_*`) do not flow into user containers either (stripped when forwarding to containers)
+- If you define your own service with `name = "otari"` in `services.toml`, the built-in definition is not added (you can customize upstream or roles, or hide it with `enabled = false`, but auto-login is not applied)
 
-**ログインなしで開く（自動ログイン）**: `NIWARI_OTARI_SIGNIN_EMAIL` と `NIWARI_OTARI_SIGNIN_PASSWORD` にOtariのoperatorアカウント（セットアップで登録したもの）を設定すると、Niwariがサーバー側でサインインしてセッションCookieを同じレスポンスで渡します。ブラウザ側にOtariのログイン画面は出ません。ページを開くたびにNiwariがセッションの有効性を確認し、切れていれば再サインインします。credentialはgateway.env（0600推奨）に置かれ、ブラウザへ送られることはありません。未設定の場合、またはOtariが拒否した場合は、これまでどおりOtari自身のログイン画面が出ます
+**Open without login (auto-login)**: When `NIWARI_OTARI_SIGNIN_EMAIL` and `NIWARI_OTARI_SIGNIN_PASSWORD` are set to an Otari operator account (the one registered during setup), Niwari signs in on the server side and hands over the session cookie in the same response. No Otari login screen appears in the browser. On every page open, Niwari checks the session's validity and signs in again if it has expired. The credentials live in gateway.env (recommended 0600) and are never sent to the browser. When unset, or when Otari rejects them, Otari's own login screen appears as before.
 
-  - セットアップ直後（operatorをまだclaimしていない）状態なら `NIWARI_OTARI_MASTER_KEY` だけでもサインインできます。一度でもemail/パスワードでclaimするとmaster keyでのサインインは拒否されるため、その後は `_SIGNIN_EMAIL` / `_SIGNIN_PASSWORD` を使ってください
+  - Right after setup (before the operator is claimed), `NIWARI_OTARI_MASTER_KEY` alone can also sign in. Once the account is claimed with an email/password, master-key sign-in is rejected, so use `_SIGNIN_EMAIL` / `_SIGNIN_PASSWORD` afterward
 
-**旧方式（専用ポート）からの移行**: `NIWARI_OTARI_PROXY_ADDR` と2つ目の `tailscale serve --https=8444` は廃止されました。gateway.envから変数を削除し、該当するtailscale serveのエントリを削除してください（残っていると起動時に警告が出ます）。
+**Migration from the old dedicated-port setup**: `NIWARI_OTARI_PROXY_ADDR` and the second `tailscale serve --https=8444` entry are retired. Remove the variable from gateway.env and delete the corresponding tailscale serve entry (startup logs a warning if it is still present).
 
-### OtariでDeepSeek Flash／GLM＋contributor系だけを許可
+### Allow only DeepSeek Flash / GLM + contributor models in Otari
 
-モデル制限は2つの層でかかります。**ダッシュボードのHosted providersでモデルのservingを絞るのが主戦場**です（Niwariの構成に関係なく全キーへ効く）。
+Model restriction happens in two layers. **Restricting model serving in the dashboard's Hosted providers is the primary control** (it applies to all keys regardless of Niwari's configuration).
 
-1. **Provider単位の配信制限**（ダッシュボードで設定、全キーへ効く）: OtariダッシュボードのOpenCode Go Providerで、次を設定してください
-   - DeepSeek V4.1 Flashを有効
-   - GLM 5.3／GLM 5.3 Flashを有効
-   - contributor系（Iceman Contributor、Muse Spark 1.3 Contributor）を有効
-   - **free系（Beam Free、HungerG Free、Hy4 flash Free）を無効** — OpenCode GoのOpenAI互換エンドポイントはこれらを410（Gone）や400で拒否するため、Otari経由では呼べません
-   - 他ベンダーのモデルを無効
-   - DeepSeek V4 Proを無効
-   - Muse Spark 1.2 Contributorを無効
-   - `Serve unlisted models` を無効
+1. **Provider-level serving restriction** (set in the dashboard; applies to all keys): In the OpenCode Go provider of the Otari dashboard, configure:
+   - Enable DeepSeek V4.1 Flash
+   - Enable GLM 5.3 / GLM 5.3 Flash
+   - Enable the contributor models (Iceman Contributor, Muse Spark 1.3 Contributor)
+   - **Disable the free models (Beam Free, HungerG Free, Hy4 flash Free)** — OpenCode Go's OpenAI-compatible endpoint rejects them with 410 (Gone) or 400, so they cannot be called through Otari
+   - Disable models from other vendors
+   - Disable DeepSeek V4 Pro
+   - Disable Muse Spark 1.2 Contributor
+   - Disable `Serve unlisted models`
 
-   これでNiwari経由のキーから呼べるのは上記5モデルだけになります。価格はOtariのPricing画面で設定してください。contributor系は OpenCode Go 実費（Iceman $0、Muse Spark 1.3 は $0.10/$0.20 per 1M）に揃えます（`require_pricing` が有効なため、価格のないモデルはservingオンにできません。管理API `PATCH /api/v1/hosted-providers/OpenCode%20Go/models/<row-id>` でも設定可）
+   With this, only the five models above can be called from keys issued through Niwari. Set prices on Otari's Pricing screen. Match contributor prices to OpenCode Go actual costs (Iceman $0; Muse Spark 1.3 $0.10/$0.20 per 1M) (`require_pricing` is enabled, so models without prices cannot have serving turned on. They can also be set via the management API `PATCH /api/v1/hosted-providers/OpenCode%20Go/models/<row-id>`).
 
-2. **キー単位のallow-list**（`NIWARI_OTARI_ALLOWED_MODELS`、任意）: リモートユーザーと発行キーへ `allowed_models` を押し込みます。**エントリーはOtariの `instance:model` セレクター書式でなければ拒否されます**（例: `openai:gpt-4o`、`openai:*`、カタログID `mistralai/mistral-small-3`）。裸の別名（`deepseek-v4.1-flash` など）はallow-listには使えません
+2. **Per-key allow-list** (`NIWARI_OTARI_ALLOWED_MODELS`, optional): Pushes `allowed_models` into the remote user and issued key. **Entries must use Otari's `instance:model` selector syntax** (e.g. `openai:gpt-4o`, `openai:*`, catalog ID `mistralai/mistral-small-3`). Bare aliases (such as `deepseek-v4.1-flash`) cannot be used in the allow-list.
 
-   **重要な制限**: ダッシュボードで登録したHosted provider（DB管理のインスタンス）経由で**だけ**配信されるモデルは、allow-listエントリーで名指しできないため、この層では制限できません（設定すると全モデルが拒否され、コンテナ起動に失敗します）。Hosted provider運用ではこの変数を**未設定のまま**にして、層1のProvider設定で制限してください。any-llmのベンダープロバイダや `config.yml` の `providers:` で宣言したインスタンス経由なら有効です
+   **Important limitation**: Models served **only** through Hosted providers registered in the dashboard (DB-managed instances) cannot be named in allow-list entries, so this layer cannot restrict them (setting it rejects all models and container startup fails). In Hosted provider deployments, leave this variable **unset** and restrict via layer 1's Provider settings. It works for any-llm vendor providers or instances declared under `providers:` in `config.yml`.
 
-3. **contributor系の毎日自動同期**（`otari-model-sync.timer`、任意）: 層1のうちcontributor系を手作業で保つ代わりに、[`deploy/otari-model-sync.py`](deploy/otari-model-sync.py) が毎日00:00（±10分、`Persistent=true`）にロスターを取得し、IDが `contributor` を含むモデルを自動で許可します（free系はOtari経由で410/400になるため対象外）。OpenCode Goが新しいcontributorモデルを追加すれば翌日に拾われます
-   - 価格の未設定モデルは末尾 `-free` → $0/$0（Iceman型）、それ以外 → $0.10/$0.20 で補完（設定済みの価格は変更しない）
-   - `NIWARI_MODEL_SYNC_EXCLUDE`（gateway.env、カンマ区切り）に挙げたIDは管理対象から外し、servingがオンならオフへ戻します（現在: `muse-spark-1.2-contributor`。新しいMuse Sparkが出たら古い方をここへ足してください）
-   - `NIWARI_LLM_MODELS` を「パターン一致しない運営モデル＋管理対象（ソート済み）」へ書き換え、変わったときだけ `niwari.service` を再起動します
-   - 動作確認: `journalctl --user -u otari-model-sync.service`、試算のみ `python3 deploy/otari-model-sync.py --dry-run`
+3. **Daily automatic sync of contributor models** (`otari-model-sync.timer`, optional): Instead of maintaining layer 1's contributor models by hand, [`deploy/otari-model-sync.py`](deploy/otari-model-sync.py) fetches the roster daily at 00:00 (±10 minutes, `Persistent=true`) and automatically enables models whose IDs contain `contributor` (free models are excluded because they return 410/400 through Otari). When OpenCode Go adds a new contributor model, it is picked up the next day.
+   - Models without a price are filled in as `-free` suffix → $0/$0 (Iceman style), otherwise → $0.10/$0.20 (existing prices are never changed)
+   - IDs listed in `NIWARI_MODEL_SYNC_EXCLUDE` (gateway.env, comma-separated) are removed from management and switched off if serving is on (currently: `muse-spark-1.2-contributor`; when a new Muse Spark appears, add the older one here)
+   - Rewrites `NIWARI_LLM_MODELS` to "operator models that do not match the pattern + managed models (sorted)", and restarts `niwari.service` only when the list changes
+   - Check operation: `journalctl --user -u otari-model-sync.service`; dry run only: `python3 deploy/otari-model-sync.py --dry-run`
 
-## systemdで常時起動
+## Running continuously with systemd
 
 `~/.config/niwari/gateway.env`:
 
@@ -658,15 +712,16 @@ NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,iceman-contributor-f
 NIWARI_IDLE_TIMEOUT=2h
 ```
 
-実際の認証情報・接続情報はこのファイルにのみ保存し、Gitには含めないでください。
+Store real credentials and connection details only in this file, and never include it in Git. The file layout, backup scope, and rotation notes are summarized in [Secrets and state](#secrets-and-state). Install the unit from [`deploy/niwari.service`](deploy/niwari.service) (adjusting `WorkingDirectory` and `ExecStart` if your checkout is not at `~/src/niwari`):
 
 ```bash
+ln -sf ~/src/niwari/deploy/niwari.service ~/.config/systemd/user/niwari.service
 chmod 600 ~/.config/niwari/gateway.env
 systemctl --user daemon-reload
-systemctl --user restart niwari.service
+systemctl --user enable --now niwari.service
 ```
 
-ログ:
+Logs:
 
 ```bash
 journalctl --user -u niwari.service -f
@@ -674,41 +729,41 @@ podman ps --filter name=niwari-
 podman logs -f <container-name>
 ```
 
-CSRF失敗はユーザー名・User ID・IP・パスを記録し、監査ログにも `csrf_reject` を残します。トークン自体は記録しません。
+CSRF failures record the username, User ID, IP, and path, and also write `csrf_reject` to the audit log. The token itself is never recorded.
 
-dshの起動URLにはプロセス起動時に発行されたトークンが含まれるため、`podman logs` の閲覧権限にも注意してください。
+Because dsh's launch URL contains a token issued when the process starts, also pay attention to who can read `podman logs`.
 
-## デプロイ連携（unitdeploy / Niwari アダプタ）
+## Deployment integration (unitdeploy / Niwari adapter)
 
-同じリポジトリに、systemd user unit を限定的に操作する汎用のホスト側エージェント **`unitdeploy`** と、それを使う **Niwari 連携アダプタ** があります。`NIWARI_DEPLOY_SOCKET` と `NIWARI_DEPLOY_TOKEN_FILE` を設定すると、Niwari の `/niwari/deploy` からデプロイ連携が有効になります。
+This repository contains both **`unitdeploy`**, a generic host-side agent that performs limited operations on systemd user units, and the **Niwari integration adapter** that uses it. Setting `NIWARI_DEPLOY_SOCKET` and `NIWARI_DEPLOY_TOKEN_FILE` enables the deployment integration at `/niwari/deploy` in Niwari.
 
-- **汎用コア（Niwari 非依存）**: `cmd/unitdeploy` + `internal/deployer`（クライアントは `internal/deployer/client`）。Unix socket だけで待ち受け、マニフェストで許可された unit・操作だけを固定メニューで実行します（`deploy(service, branch)` / `status(job)` / `logs(job)` / `rollback(service)` / 許可された unit への `restart` / `start` / `stop` / `status` / 秘密情報の管理・注入）。任意コマンドや任意 systemctl 引数は受け付けません。設定・unit・マニフェスト例と詳細は [`deploy/unitdeploy/README.md`](deploy/unitdeploy/README.md) を参照してください。
-- **Niwari アダプタ**: `internal/deploy`（unitdeploy クライアント）、`internal/server/deploy.go` + `templates/deploy.html`、`internal/store` の `deploy_requests` が、認証・ロール・CSRF・承認フロー・画面・Niwari 側監査ログを提供します。Niwari は汎用コアのクライアントの一つという位置づけです。
-- **管理者（admin）**: `/niwari/deploy` で直接デプロイ開始・ロールバック・申請の承認/却下、ジョブ状態とログ閲覧ができる。APIは `POST /niwari/deploy`、`POST /niwari/deploy/rollback`、`POST /niwari/deploy/requests/{id}/approve`、`POST /niwari/deploy/requests/{id}/reject`、`GET /niwari/deploy/api/jobs/{id}`、`GET /niwari/deploy/api/jobs/{id}/logs`（状態変更はCSRF必須）
-- **メンバー／エージェント**: `POST /niwari/deploy/requests` で申請だけできる。`GET /niwari/deploy/api/requests` と `GET /niwari/deploy/api/requests/{id}` で自分の申請と紐づくジョブ状態を確認できる。直接デプロイ・承認・却下・ロールバック・他人の申請やログの閲覧は403/404
-- **承認の境界**: メンバーの申請は `deploy_requests` テーブルに `pending` で保存され、管理者が承認したときにだけNiwariがunitdeployへ `deploy` を送る。承認処理はDB上で原子的に `approving` へ遷移させ、unitdeployが失敗したら `pending` に戻す
-- **Niwari再起動を跨ぐジョブ**: unitdeploy側で非同期実行され、ジョブ状態・ログはホストに永続化される。NiwariはジョブIDだけを保存するため、Niwari自身のデプロイでNiwariが再起動しても、復帰後に `/niwari/deploy` の一覧・詳細から結果を取得できる
-- **秘密情報**: Niwariアダプタの呼び出し元には `unitdeploy` の `secrets.admin` / `secrets.use` ケーパビリティを与えない。秘密情報の値はNiwariの画面・API・監査ログ・ジョブログのいずれにも返らない。
-- **監査ログ**: `deploy_start` / `deploy_start_failed` / `deploy_rollback` / `deploy_request_create` / `deploy_request_approve` / `deploy_request_approve_failed` / `deploy_request_reject` をNiwariの監査ログに記録する
-- **無効時**: 環境変数が未設定なら各ルートは404を返し、ホーム/ナビにもデプロイ導線を出さない
+- **Generic core (independent of Niwari)**: `cmd/unitdeploy` + `internal/deployer` (client in `internal/deployer/client`). It listens only on a Unix socket and executes only units and operations allowed by manifests through a fixed menu (`deploy(service, branch)` / `status(job)` / `logs(job)` / `rollback(service)` / `restart` / `start` / `stop` / `status` on allowed units / secret management and injection). It does not accept arbitrary commands or arbitrary systemctl arguments. See [`deploy/unitdeploy/README.md`](deploy/unitdeploy/README.md) for configuration, unit and manifest examples, and details.
+- **Niwari adapter**: `internal/deploy` (unitdeploy client), `internal/server/deploy.go` + `templates/deploy.html`, and `deploy_requests` in `internal/store` provide authentication, roles, CSRF, approval flow, screens, and Niwari-side audit logs. Niwari is one client of the generic core.
+- **Administrators (`admin`)**: At `/niwari/deploy`, start direct deployments, roll back, approve/reject requests, and view job status and logs. APIs: `POST /niwari/deploy`, `POST /niwari/deploy/rollback`, `POST /niwari/deploy/requests/{id}/approve`, `POST /niwari/deploy/requests/{id}/reject`, `GET /niwari/deploy/api/jobs/{id}`, `GET /niwari/deploy/api/jobs/{id}/logs` (state changes require CSRF).
+- **Members/agents**: Can only submit requests with `POST /niwari/deploy/requests`. `GET /niwari/deploy/api/requests` and `GET /niwari/deploy/api/requests/{id}` show their own requests and linked job status. Direct deploy, approve, reject, rollback, and viewing other users' requests or logs return 403/404.
+- **Approval boundary**: Member requests are stored as `pending` in the `deploy_requests` table, and only when an administrator approves does Niwari send `deploy` to unitdeploy. Approval atomically transitions to `approving` in the database and returns to `pending` if the unitdeploy call fails.
+- **Jobs surviving Niwari restarts**: Jobs run asynchronously on the unitdeploy side, and job state and logs are persisted on the host. Niwari stores only the job ID, so even if deploying Niwari itself restarts Niwari, once it comes back the results are available in the `/niwari/deploy` list and details.
+- **Secrets**: The Niwari adapter's caller is not given `unitdeploy`'s `secrets.admin` / `secrets.use` capabilities. Secret values never appear in Niwari screens, APIs, audit logs, or job logs.
+- **Audit log**: Records `deploy_start` / `deploy_start_failed` / `deploy_rollback` / `deploy_request_create` / `deploy_request_approve` / `deploy_request_approve_failed` / `deploy_request_reject` in Niwari's audit log.
+- **When disabled**: If the environment variables are unset, each route returns 404 and no deployment links appear in the home page or navigation.
 
-## テスト
+## Tests
 
-### 静的解析とGitフック
+### Static analysis and Git hooks
 
-設定は `.golangci.yml`（golangci-lint）と `lefthook.yml`（Gitフック）にあります。miseを使う場合は `.mise.toml` でGo・golangci-lint・lefthookのバージョンを揃えられます。
+Configuration is in `.golangci.yml` (golangci-lint) and `lefthook.yml` (Git hooks). When using mise, `.mise.toml` pins matching versions of Go, golangci-lint, and lefthook.
 
 ```bash
-mise install   # go / golangci-lint / lefthook を導入
-make hooks     # pre-commit: lint + go mod tidyの確認 / pre-push: go test
+mise install   # installs go / golangci-lint / lefthook
+make hooks     # pre-commit: lint + go mod tidy check / pre-push: go test
 make lint
-make fmt       # gofmt / goimports を適用
+make fmt       # applies gofmt / goimports
 make check     # lint + test
 ```
 
-`make hooks` は `.git/hooks` にフックをインストールします。外す場合は `lefthook uninstall` を実行してください。
+`make hooks` installs hooks into `.git/hooks`. To remove them, run `lefthook uninstall`.
 
-### Go＋Rapid
+### Go + Rapid
 
 ```bash
 go test ./...
@@ -716,7 +771,7 @@ go test -race ./...
 go vet ./...
 ```
 
-### Podman結合テスト
+### Podman integration tests
 
 OpenCode:
 
@@ -730,11 +785,11 @@ DeepSeek Harness:
 NIWARI_DSH_PODMAN_INTEGRATION=1 go test ./internal/runtime ./internal/server -run 'Test(DSH|NiwariDSH)PodmanIntegration' -v
 ```
 
-dsh結合テストは起動・ヘルスチェック・起動トークン・共有マウントの読み取り専用・設定変更時の再作成・WebSocketアップグレード・ログアウト時の切断を確認します。
+The dsh integration test verifies startup, health check, launch token, read-only shared mount, recreation on config change, WebSocket upgrade, and disconnection on logout.
 
-### 稼働中インスタンスのE2E
+### E2E against a running instance
 
-デプロイ済みのNiwariへ実際のURLでアクセスし、Tailscale証明書、認証、旧パスのリダイレクト、OpenCode、dshのトークン交換、ログアウト後のセッション失効を確認します。コンテナのビルドや起動は行いません。
+Accesses a deployed Niwari at its real URL and verifies the Tailscale certificate, authentication, legacy path redirects, OpenCode, dsh token exchange, and session invalidation after logout. It does not build or start containers. Replace the URL and password-file path with your deployment's values.
 
 ```bash
 NIWARI_E2E_BASE_URL=https://niwari.example.ts.net:8443 \
@@ -742,17 +797,17 @@ NIWARI_E2E_ADMIN_PASSWORD="$(sed -n 's/^Password: //p' ~/.config/niwari/niwari-a
 make e2e
 ```
 
-| 変数 | 既定 | 内容 |
+| Variable | Default | Description |
 |---|---|---|
-| `NIWARI_E2E_BASE_URL` | 未設定 | 対象URL。未設定ならE2Eはスキップ |
-| `NIWARI_E2E_ADMIN_USERNAME` | `admin` | 管理者ユーザー名 |
-| `NIWARI_E2E_ADMIN_PASSWORD` | 必須 | 管理者パスワード |
-| `NIWARI_E2E_MEMBER_USERNAME` | 未設定 | MemberでProxyを確認する場合のユーザー名 |
-| `NIWARI_E2E_MEMBER_PASSWORD` | 未設定 | 同上のパスワード |
-| `NIWARI_E2E_DESTRUCTIVE` | 未設定 | `1` でログアウト時にWebSocketが切断されることを確認 |
-| `NIWARI_E2E_INSECURE_TLS` | 未設定 | `1` で自己署名証明書を許可（Tailscale証明書では不要） |
+| `NIWARI_E2E_BASE_URL` | Unset | Target URL. E2E is skipped when unset |
+| `NIWARI_E2E_ADMIN_USERNAME` | `admin` | Administrator username |
+| `NIWARI_E2E_ADMIN_PASSWORD` | Required | Administrator password |
+| `NIWARI_E2E_MEMBER_USERNAME` | Unset | Username when verifying the proxy as a Member |
+| `NIWARI_E2E_MEMBER_PASSWORD` | Unset | Password for the same |
+| `NIWARI_E2E_DESTRUCTIVE` | Unset | `1` verifies that WebSockets are disconnected on logout |
+| `NIWARI_E2E_INSECURE_TLS` | Unset | `1` allows self-signed certificates (not needed with Tailscale certificates) |
 
-`NIWARI_E2E_DESTRUCTIVE=1` のテストは管理者のログアウトを実行するため、同じ管理者で開いている他のWebSocketも切断されます。
+The `NIWARI_E2E_DESTRUCTIVE=1` test logs out the administrator, which also disconnects other WebSockets opened as that administrator.
 
 ### Quint
 
@@ -765,28 +820,32 @@ npx @informalsystems/quint run spec/auth.qnt --max-samples=5000 --max-steps=15
 npx @informalsystems/quint run spec/instances.qnt --max-samples=5000 --max-steps=20
 ```
 
-## セキュリティ上の前提
+## Security assumptions
 
-- tailnet内限定で利用する
-- Tailscale ACLで公開範囲を制限する
-- ゲートウェイは外部へ直接ポート公開しない
-- Podman APIソケットをネットワークに公開しない
-- バックエンドコンテナは`127.0.0.1`のランダムポートのみ公開する
-- ユーザーコンテナにホストのDocker/Podmanソケットを渡さない
-- ホストディレクトリは設定した共有ディレクトリのみを読み取り専用でマウントする
-- rootless Podmanを使用する
-- `master.key` と `gateway.db` をバックアップする
+- Use only within a tailnet
+- Restrict exposure with Tailscale ACLs
+- Do not expose gateway ports directly to the outside
+- Do not expose the Podman API socket to the network
+- Backend containers are published only on random `127.0.0.1` ports
+- Do not pass the host Docker/Podman socket into user containers
+- Only the configured shared directory is mounted read-only from the host
+- Use rootless Podman
+- Back up `master.key` and `gateway.db`
 
-rootless Podmanはホストrootからは切り離されますが、コンテナ同士はホストカーネルを共有します。外部の敵対的なユーザーを扱う場合は、gVisor、Kata、マイクロVMなどへの移行を検討してください。
+Rootless Podman is isolated from host root, but containers share the host kernel. If you handle hostile external users, consider moving to gVisor, Kata, microVMs, or similar.
 
-dshはエージェントのコード実行・ネットワークアクセスが可能なオーナー権限のサービスです。Niwariの認証と読み取り専用ルートだけを境界として扱わないでください。ログアウト・ユーザー無効化・Niwariセッション期限では、確立済みのWebSocketも切断します。
+dsh is an owner-privileged service with agent code execution and network access. Do not treat Niwari's authentication and read-only root filesystem as the only boundary. Logout, user disabling, and Niwari session expiry also disconnect established WebSockets.
 
-## 制限事項
+## Limitations
 
-- 内蔵既定はOpenCodeとDeepSeek Harness。`services.toml` でHermes Agentなど任意のbasic／tokenサービスを追加可能。`kind = "proxy"` でコンテナを持たない転送サービスも定義可能（LLMバックエンドがotariならOtariダッシュボードを自動追加）
-- 権限は操作単位のパーミッションで判定する。組み込みロールは `admin` / `member` の2つで、カスタムロールの追加とユーザー個別の `allow` / `deny` 上書きが可能（deny優先）。`roles` でサービス単位のアクセス制限もできる（proxy／container両方）
-- メール送信、SSO、SCIMは未対応
-- 単一ホストのSQLite／Podman構成
-- コンテナのディスク使用量はPodman Volumeに依存
-- 管理者は全ユーザーの全サービスを起動・停止・削除・閲覧可能
-- 初期設定URLとdsh起動URLはクエリ文字列で表示されるため、履歴やログへの注意が必要
+- Built-in defaults are OpenCode and DeepSeek Harness. Add arbitrary basic/token services such as Hermes Agent via `services.toml`. Services with `kind = "proxy"` and no container can also be defined (the Otari dashboard is added automatically when the LLM backend is otari)
+- Permissions are operation-level. Built-in roles are `admin` / `member`; custom roles and per-user `allow` / `deny` overrides are supported (deny wins). Per-service access control via `roles` is also available (both proxy and container services)
+- Email delivery, SSO, and SCIM are not supported
+- Single-host SQLite/Podman architecture
+- Container disk usage depends on Podman volumes
+- Administrators can start, stop, delete, and view all services for all users
+- Setup URLs and dsh launch URLs appear in query strings, so be careful with history and logs
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

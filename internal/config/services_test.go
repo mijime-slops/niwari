@@ -546,7 +546,7 @@ func TestParseProxyService(t *testing.T) {
 name     = "hermes-shared"
 title    = "共有Hermes"
 kind     = "proxy"
-upstream = "http://100.64.0.1:9120"
+upstream = "http://203.0.113.10:9120"
 path     = "/"
 aliases  = ["/hermes-shared"]
 roles    = ["Member", "admin"]
@@ -573,7 +573,7 @@ enabled  = false
 	if shared.Kind != ServiceKindProxy || shared.Path != "/" || !shared.RootCapable || shared.RootDefault {
 		t.Fatalf("shared = %+v", shared)
 	}
-	if shared.Upstream == nil || shared.Upstream.String() != "http://100.64.0.1:9120" {
+	if shared.Upstream == nil || shared.Upstream.String() != "http://203.0.113.10:9120" {
 		t.Fatalf("upstream = %+v", shared.Upstream)
 	}
 	if shared.Auth != "" || shared.Image != "" || shared.Port != 0 {
@@ -698,7 +698,7 @@ func TestAppendBuiltinServices(t *testing.T) {
 	cfg = base()
 	cfg.LLMBackend = "otari"
 	cfg.LLMKeyMode = "per-user"
-	cfg.LLMBaseURL = "http://100.64.0.1:8000/api/v1"
+	cfg.LLMBaseURL = "http://203.0.113.10:8000/api/v1"
 	cfg.OtariAdminURL = "http://127.0.0.1:8000/api/v1"
 	cfg.OtariMasterKey = "mk-test"
 	if err := AppendBuiltinServices(cfg); err != nil {

@@ -1,5 +1,8 @@
 # Deployment
 
+The examples assume the repository is checked out at `~/src/niwari`; adjust
+the paths if your checkout differs.
+
 ## Otari
 
 Otari is managed with Podman Quadlet. The source of truth is
@@ -11,6 +14,10 @@ The installed unit is a symlink:
 ~/.config/containers/systemd/otari.container
   -> ~/src/niwari/deploy/otari.container
 ```
+
+`otari.container` publishes the API on loopback and on a Tailscale IPv4
+address placeholder (`100.64.0.1`). Replace that address with this host's
+Tailscale IPv4 address (`tailscale ip -4`) before starting the unit.
 
 Apply changes with:
 
@@ -193,8 +200,8 @@ successful update prunes it.
 
 ## DeepSeek Harness image
 
-Niwari starts one dsh container per user. Build the local image before enabling
-the service:
+Niwari starts a dsh container per user and service instance. Build the local
+image before enabling the service:
 
 ```bash
 cd ~/src/niwari
@@ -261,14 +268,16 @@ Niwari stops an idle container and its gateway with it.
 The image is pinned to the upstream `v0.23.6` manifest digest. To follow
 upstream, bump the tag and digest in the Containerfile and rebuild.
 
-## unitdeploy（限定 systemd user unit 操作・デプロイ基盤）
+## unitdeploy (limited systemd user unit operations / deployment core)
 
-同じリポジトリの汎用コア `cmd/unitdeploy` + `internal/deployer` と、Niwari 連携アダプタの設定例です。
+Example configuration for the generic core `cmd/unitdeploy` + `internal/deployer`
+and the Niwari integration adapter in the same repository.
 
-- systemd user unit 例: [`unitdeploy/unitdeploy.service`](unitdeploy/unitdeploy.service)
-- 設定例: [`unitdeploy/unitdeploy.toml.example`](unitdeploy/unitdeploy/unitdeploy.toml.example)
-- サービス別マニフェスト例: [`unitdeploy/services/niwari.toml.example`](unitdeploy/services/niwari.toml.example) / [`unitdeploy/services/otari.toml.example`](unitdeploy/services/otari.toml.example)
-- `gateway.env` → rendered env 切替 drop-in 例: [`unitdeploy/niwari-env.dropin.conf`](unitdeploy/niwari-env.dropin.conf)
-- 詳細（構成・権限モデル・脅威モデル・導入手順・制限）: [`unitdeploy/README.md`](unitdeploy/README.md)
+- systemd user unit example: [`unitdeploy/unitdeploy.service`](unitdeploy/unitdeploy.service)
+- configuration example: [`unitdeploy/unitdeploy.toml.example`](unitdeploy/unitdeploy/unitdeploy.toml.example)
+- per-service manifest examples: [`unitdeploy/services/niwari.toml.example`](unitdeploy/services/niwari.toml.example) / [`unitdeploy/services/otari.toml.example`](unitdeploy/services/otari.toml.example)
+- `gateway.env` → rendered env drop-in example: [`unitdeploy/niwari-env.dropin.conf`](unitdeploy/niwari-env.dropin.conf)
+- details (architecture, permission model, threat model, installation, limitations): [`unitdeploy/README.md`](unitdeploy/README.md)
 
-ビルドはリポジトリルートで `make build`（`bin/niwari` と `bin/unitdeploy` を生成）。
+Build from the repository root with `make build` (produces `bin/niwari` and
+`bin/unitdeploy`).

@@ -9,6 +9,7 @@ ContainerName=otari
 Image=docker.io/mzdotai/otari:latest
 Volume=otari:/data
 PublishPort=127.0.0.1:8000:8000
+# Replace 100.64.0.1 with this host's Tailscale IPv4 address (tailscale ip -4).
 PublishPort=100.64.0.1:8000:8000
 
 [Service]

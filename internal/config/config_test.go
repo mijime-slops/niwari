@@ -151,15 +151,15 @@ func TestSharedKeyModeStillRequiresAKey(t *testing.T) {
 
 func TestOtariOriginDerivation(t *testing.T) {
 	cfg := Default()
-	cfg.LLMBaseURL = "http://100.64.0.1:8000/api/v1"
-	if got := cfg.EffectiveOtariAdminURL(); got != "http://100.64.0.1:8000/api/v1" {
+	cfg.LLMBaseURL = "http://203.0.113.10:8000/api/v1"
+	if got := cfg.EffectiveOtariAdminURL(); got != "http://203.0.113.10:8000/api/v1" {
 		t.Fatalf("admin URL = %q", got)
 	}
 	origin, err := cfg.EffectiveOtariOriginURL()
 	if err != nil {
 		t.Fatalf("origin derivation failed: %v", err)
 	}
-	if origin != "http://100.64.0.1:8000" {
+	if origin != "http://203.0.113.10:8000" {
 		t.Fatalf("origin = %q, want the management base without its path", origin)
 	}
 	cfg.OtariAdminURL = "https://otari.example.com/api"

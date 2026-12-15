@@ -212,7 +212,7 @@ func TestCreateArgsTmpExec(t *testing.T) {
 func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 	spec := Spec{
 		BackendPassword: "backend-secret",
-		LLMBaseURL:      "http://100.64.0.1:8000/api/v1/",
+		LLMBaseURL:      "http://203.0.113.10:8000/api/v1/",
 		LLMAPIKey:       "tk-test",
 		LLMModel:        "longcat-2.5",
 		LLMProviderName: "OpenCode Go",
@@ -250,7 +250,7 @@ func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 		t.Fatalf("model = %q", cfg.Model)
 	}
 	provider := cfg.Providers["openai"]
-	if provider.Settings.BaseURL != "http://100.64.0.1:8000/api/v1" || provider.Settings.APIKey != "{env:NIWARI_LLM_API_KEY}" {
+	if provider.Settings.BaseURL != "http://203.0.113.10:8000/api/v1" || provider.Settings.APIKey != "{env:NIWARI_LLM_API_KEY}" {
 		t.Fatalf("provider = %+v", provider)
 	}
 	if provider.Name != "OpenCode Go" {
@@ -266,7 +266,7 @@ func TestBuildEnvDataWorktreeDir(t *testing.T) {
 	spec := Spec{
 		ServiceName: "opencode", BackendPassword: "pw", Port: 4096,
 		ServiceAuth: ServiceAuthBasic,
-		LLMBaseURL:  "http://100.64.0.1:8000/api/v1", LLMAPIKey: "tk-test", LLMModel: "longcat-2.5",
+		LLMBaseURL:  "http://203.0.113.10:8000/api/v1", LLMAPIKey: "tk-test", LLMModel: "longcat-2.5",
 		OpenCodeWorktreeDir: "/data/worktrees",
 	}
 	data, err := buildEnvData(spec)
@@ -351,7 +351,7 @@ func TestBuildEnvDataDisableTerminal(t *testing.T) {
 	spec := Spec{
 		ServiceName: "opencode", BackendPassword: "pw", Port: 4096,
 		ServiceAuth:             ServiceAuthBasic,
-		LLMBaseURL:              "http://100.64.0.1:8000/api/v1",
+		LLMBaseURL:              "http://203.0.113.10:8000/api/v1",
 		LLMAPIKey:               "tk-test",
 		LLMModel:                "longcat-2.5",
 		LLMProviderName:         "LLM",
@@ -442,7 +442,7 @@ func TestBuildEnvDataForDSH(t *testing.T) {
 	spec := Spec{
 		ServiceName: "dsh", BackendPassword: "unused", Port: 3080,
 		ServicePath: "/dsh/", ServiceAuth: ServiceAuthToken,
-		BaseURL: "https://gateway.test:8443", LLMBaseURL: "http://100.64.0.1:8000/api/v1",
+		BaseURL: "https://gateway.test:8443", LLMBaseURL: "http://203.0.113.10:8000/api/v1",
 		LLMAPIKey: "tk-test", LLMModel: "deepseek-v4.1-flash",
 		Env: map[string]string{"DSH_HOME": "/data", "TMPDIR": "/data/tmp", "NIWARI_LLM_API_KEY": "tk-test"},
 	}

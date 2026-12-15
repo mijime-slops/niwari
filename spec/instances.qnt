@@ -1,6 +1,7 @@
 module instances {
   // Abstract model of internal/manager and the instances table.
-  // One user has at most one OpenCode instance. Time is bounded for model checking.
+  // The Go implementation has one instance per user and service; this model
+  // abstracts one slot per user with the service fixed to opencode. Time is bounded for model checking.
 
   type User = str
   type InstanceState = str

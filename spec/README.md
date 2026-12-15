@@ -24,9 +24,13 @@ Main invariants:
 
 ## `instances.qnt`
 
+This model abstracts the lifecycle of one instance slot per user. The Go
+implementation generalizes the same lifecycle to one instance per user and
+service; the model fixes the service ID to `opencode`.
+
 Models:
 
-- one instance per user
+- one instance slot per user (service fixed to `opencode`)
 - `missing`, `provisioning`, `running`, `stopping`, `stopped`, `failed`
 - active connection counts
 - idle timer progression
@@ -37,7 +41,7 @@ Main invariants:
 - active connections require a running instance
 - non-running instances have no active connections
 - active connections reset the idle timer
-- each user owns exactly one OpenCode instance slot
+- each user owns exactly one instance slot, and its service ID is fixed to `opencode` in this model
 
 ## Verification scope
 
