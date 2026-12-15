@@ -104,6 +104,21 @@ func transferRequestFrom(r *http.Request, name string) manager.TransferRequest {
 	}
 }
 
+// transferPagePath is the browser screen for the transfer API. The API
+// itself stays at /niwari/transfer (JSON) and /niwari/transfer/<name>, so
+// the page cannot share those paths without changing the API contract.
+const transferPagePath = "/niwari/files"
+
+// handleTransferPage renders the browser transfer screen. The page only
+// carries the shell, CSRF meta tag and localized labels; transfer.js talks
+// to the existing /niwari/transfer API for every operation.
+func (s *Server) handleTransferPage(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	data := s.viewDataFor(r, session)
+	data.TransferMaxSize = transferMaxSize
+	s.render(w, r, http.StatusOK, "transfer.html", data)
+}
+
 // handleTransferUpload PUTs the raw request body into the caller's
 // instance as /data/transfer/<name>, overwriting any existing file.
 func (s *Server) handleTransferUpload(w http.ResponseWriter, r *http.Request) {

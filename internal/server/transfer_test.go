@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -566,5 +568,101 @@ func TestTransferColdStartsStoppedInstance(t *testing.T) {
 	}
 	if updated.State != "running" {
 		t.Fatalf("instance state after transfer = %q", updated.State)
+	}
+}
+
+func TestTransferPageRequiresAuthentication(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	anonymous := e.client(t)
+	resp, _ := doRequest(t, anonymous, http.MethodGet, e.server.URL+transferPagePath, nil)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/niwari/login" {
+		t.Fatalf("page status = %d location = %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+func TestTransferPageRendersControlsAndCSRF(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client, csrf, _ := shellTestUser(t, e, "muse", "member password 123")
+
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+transferPagePath, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("page status = %d body = %s", resp.StatusCode, body)
+	}
+	if got := resp.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
+		t.Fatalf("content-type = %q", got)
+	}
+	if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options = %q", got)
+	}
+	if got := resp.Header.Get("Content-Security-Policy"); !strings.Contains(got, "default-src 'self'") {
+		t.Fatalf("Content-Security-Policy = %q", got)
+	}
+	match := metaCSRFPattern.FindStringSubmatch(body)
+	if len(match) != 2 || match[1] != csrf {
+		t.Fatalf("CSRF meta tag missing or wrong: %v", match)
+	}
+	for _, want := range []string{
+		`id="transfer-drop"`,
+		`type="file"`,
+		`id="transfer-files"`,
+		`id="transfer-delete-dialog"`,
+		`/niwari/static/transfer.js`,
+		`data-api="/niwari/transfer"`,
+		`名前`,
+		`サイズ`,
+		`更新日時`,
+		`アップロード`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("transfer page is missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestTransferPageUsesSelectedLanguage(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client, _, _ := shellTestUser(t, e, "muse", "member password 123")
+	resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/lang?lang=en&next="+url.QueryEscape(transferPagePath), nil)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != transferPagePath {
+		t.Fatalf("language switch status = %d location = %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	_, body := doRequest(t, client, http.MethodGet, e.server.URL+transferPagePath, nil)
+	for _, want := range []string{"File transfer", "Upload", "Name", "Size", "Modified", "Delete file"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("English transfer page is missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestTransferPageLinkedFromHome(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client, _, _ := shellTestUser(t, e, "muse", "member password 123")
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("home status = %d body = %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `href="/niwari/files"`) || !strings.Contains(body, "ファイル転送") {
+		t.Fatalf("home page does not link to the transfer screen: %s", body)
+	}
+}
+
+func TestTransferScriptIsServed(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client, _, _ := shellTestUser(t, e, "muse", "member password 123")
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/static/transfer.js", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("script status = %d body = %s", resp.StatusCode, body)
+	}
+	for _, want := range []string{`"/niwari/transfer"`, "X-CSRF-Token", "DELETE", "PUT"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("transfer.js is missing %q", want)
+		}
+	}
+}
+
+func TestTransferPageIsLanguageReturnTarget(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, transferPagePath+"?x=1", nil)
+	if got := languageNextPath(req); got != transferPagePath+"?x=1" {
+		t.Fatalf("languageNextPath = %q", got)
 	}
 }

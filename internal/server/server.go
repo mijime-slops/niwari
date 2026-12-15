@@ -99,26 +99,27 @@ type budgetView struct {
 }
 
 type viewData struct {
-	User           *store.User
-	CSRF           template.HTML
-	CSRFToken      string
-	Flash          string
-	Error          string
-	Username       string
-	Token          string
-	Users          []store.User
-	Instances      []store.InstanceView
-	Usage          []accountUsage
-	Audit          []auditEntry
-	SetupURL       string
-	Services       []serviceLink
-	Budget         *budgetView
-	Passkeys       []store.WebAuthnCredential
-	PasskeyEnabled bool
-	ViewAs         *store.User
-	ViewAsService  string
-	Lang           string
-	LangNext       string
+	User            *store.User
+	CSRF            template.HTML
+	CSRFToken       string
+	Flash           string
+	Error           string
+	Username        string
+	Token           string
+	Users           []store.User
+	Instances       []store.InstanceView
+	Usage           []accountUsage
+	Audit           []auditEntry
+	SetupURL        string
+	Services        []serviceLink
+	Budget          *budgetView
+	Passkeys        []store.WebAuthnCredential
+	PasskeyEnabled  bool
+	ViewAs          *store.User
+	ViewAsService   string
+	Lang            string
+	LangNext        string
+	TransferMaxSize int64
 
 	// Admin user detail page. AdminUser is the account the page is about;
 	// UserInstances, UserUsage and UserAudit are its own rows.
@@ -162,7 +163,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		},
 	}
 	templates := make(map[string]*template.Template)
-	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "error.html"} {
+	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "error.html", "transfer.html"} {
 		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -210,6 +211,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/login", s.handleLogin)
 	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
 	mux.HandleFunc("GET /niwari/home", s.requireUser(s.handleHome))
+	mux.HandleFunc("GET "+transferPagePath, s.requireUser(s.handleTransferPage))
 	if s.webauthn != nil {
 		mux.HandleFunc("POST /niwari/passkey/register/begin", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterBegin)))
 		mux.HandleFunc("POST /niwari/passkey/register/finish", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterFinish)))
@@ -317,7 +319,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func isGatewayPage(path string) bool {
-	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
+	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || path == transferPagePath || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
