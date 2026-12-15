@@ -179,3 +179,15 @@ Niwari stops an idle container and its gateway with it.
 
 The image is pinned to the upstream `v0.23.6` manifest digest. To follow
 upstream, bump the tag and digest in the Containerfile and rebuild.
+
+## unitdeploy（限定 systemd user unit 操作・デプロイ基盤）
+
+同じリポジトリの汎用コア `cmd/unitdeploy` + `internal/deployer` と、Niwari 連携アダプタの設定例です。
+
+- systemd user unit 例: [`unitdeploy/unitdeploy.service`](unitdeploy/unitdeploy.service)
+- 設定例: [`unitdeploy/unitdeploy.toml.example`](unitdeploy/unitdeploy/unitdeploy.toml.example)
+- サービス別マニフェスト例: [`unitdeploy/services/niwari.toml.example`](unitdeploy/services/niwari.toml.example) / [`unitdeploy/services/otari.toml.example`](unitdeploy/services/otari.toml.example)
+- `gateway.env` → rendered env 切替 drop-in 例: [`unitdeploy/niwari-env.dropin.conf`](unitdeploy/niwari-env.dropin.conf)
+- 詳細（構成・権限モデル・脅威モデル・導入手順・制限）: [`unitdeploy/README.md`](unitdeploy/README.md)
+
+ビルドはリポジトリルートで `make build`（`bin/niwari` と `bin/unitdeploy` を生成）。

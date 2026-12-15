@@ -132,7 +132,10 @@ podman build -f deploy/hermes.Containerfile -t localhost/hermes-agent:local .
 
 ```bash
 cd ~/src/niwari
-go build -o bin/niwari ./cmd/niwari
+make build   # bin/niwari と bin/unitdeploy をビルド
+# 個別にビルドする場合:
+# go build -o bin/niwari ./cmd/niwari
+# go build -o bin/unitdeploy ./cmd/unitdeploy
 ```
 
 Goが未導入の場合、miseなら以下で導入できます。
@@ -341,10 +344,10 @@ NIWARI_SHARED_DIR=/home/you/niwari-shared
 | `NIWARI_CPUS` | `2` | コンテナ別CPU上限 |
 | `NIWARI_PIDS` | `512` | コンテナ別PID上限 |
 | `NIWARI_SERVICES_FILE` | `~/.config/niwari/services.toml` | サービス定義ファイル（TOML、省略時は内蔵既定） |
-| `NIWARI_DEPLOY_SOCKET` | 未設定 | ホスト側 `niwari-deployer` のUnixソケット。未設定ならデプロイ連携は完全に無効 |
-| `NIWARI_DEPLOY_TOKEN_FILE` | 未設定 | `niwari-deployer` の `niwari` 呼び出し用トークンファイル（0600）。ソケット設定時は必須 |
-| `NIWARI_DEPLOY_CALLER` | `niwari` | デプロイヤーに名乗る呼び出し元名 |
-| `NIWARI_DEPLOY_TIMEOUT` | `15s` | デプロイヤーAPI呼び出しのタイムアウト |
+| `NIWARI_DEPLOY_SOCKET` | 未設定 | ホスト側 `unitdeploy`（同じリポジトリの汎用コア）のUnixソケット。未設定ならデプロイ連携は完全に無効 |
+| `NIWARI_DEPLOY_TOKEN_FILE` | 未設定 | `unitdeploy` の `niwari` 呼び出し用トークンファイル（0600）。ソケット設定時は必須 |
+| `NIWARI_DEPLOY_CALLER` | `niwari` | `unitdeploy` に名乗る呼び出し元名 |
+| `NIWARI_DEPLOY_TIMEOUT` | `15s` | `unitdeploy` API呼び出しのタイムアウト |
 
 ## OpenTelemetry
 
@@ -572,15 +575,17 @@ CSRF失敗はユーザー名・User ID・IP・パスを記録し、監査ログ�
 
 dshの起動URLにはプロセス起動時に発行されたトークンが含まれるため、`podman logs` の閲覧権限にも注意してください。
 
-## デプロイ連携（niwari-deployer）
+## デプロイ連携（unitdeploy / Niwari アダプタ）
 
-`NIWARI_DEPLOY_SOCKET` と `NIWARI_DEPLOY_TOKEN_FILE` を設定すると、ホスト側の別プロジェクト `../niwari-deployer`（Unixソケット専用の常駐エージェント）と連携し、`/niwari/deploy` からサービスをデプロイできます。デプロイヤーは任意コマンドを受け付けず、ホスト側マニフェストに書かれた固定メニュー（`deploy(service, branch)` / `status(job)` / `logs(job)` / `rollback(service)`）だけを実行します。
+同じリポジトリに、systemd user unit を限定的に操作する汎用のホスト側エージェント **`unitdeploy`** と、それを使う **Niwari 連携アダプタ** があります。`NIWARI_DEPLOY_SOCKET` と `NIWARI_DEPLOY_TOKEN_FILE` を設定すると、Niwari の `/niwari/deploy` からデプロイ連携が有効になります。
 
+- **汎用コア（Niwari 非依存）**: `cmd/unitdeploy` + `internal/deployer`（クライアントは `internal/deployer/client`）。Unix socket だけで待ち受け、マニフェストで許可された unit・操作だけを固定メニューで実行します（`deploy(service, branch)` / `status(job)` / `logs(job)` / `rollback(service)` / 許可された unit への `restart` / `start` / `stop` / `status` / 秘密情報の管理・注入）。任意コマンドや任意 systemctl 引数は受け付けません。設定・unit・マニフェスト例と詳細は [`deploy/unitdeploy/README.md`](deploy/unitdeploy/README.md) を参照してください。
+- **Niwari アダプタ**: `internal/deploy`（unitdeploy クライアント）、`internal/server/deploy.go` + `templates/deploy.html`、`internal/store` の `deploy_requests` が、認証・ロール・CSRF・承認フロー・画面・Niwari 側監査ログを提供します。Niwari は汎用コアのクライアントの一つという位置づけです。
 - **管理者（admin）**: `/niwari/deploy` で直接デプロイ開始・ロールバック・申請の承認/却下、ジョブ状態とログ閲覧ができる。APIは `POST /niwari/deploy`、`POST /niwari/deploy/rollback`、`POST /niwari/deploy/requests/{id}/approve`、`POST /niwari/deploy/requests/{id}/reject`、`GET /niwari/deploy/api/jobs/{id}`、`GET /niwari/deploy/api/jobs/{id}/logs`（状態変更はCSRF必須）
 - **メンバー／エージェント**: `POST /niwari/deploy/requests` で申請だけできる。`GET /niwari/deploy/api/requests` と `GET /niwari/deploy/api/requests/{id}` で自分の申請と紐づくジョブ状態を確認できる。直接デプロイ・承認・却下・ロールバック・他人の申請やログの閲覧は403/404
-- **承認の境界**: メンバーの申請は `deploy_requests` テーブルに `pending` で保存され、管理者が承認したときにだけNiwariがデプロイヤーへ `deploy` を送る。承認処理はDB上で原子的に `approving` へ遷移させ、デプロイヤーが失敗したら `pending` に戻す
-- **Niwari再起動を跨ぐジョブ**: デプロイヤー側で非同期実行され、ジョブ状態・ログはホストに永続化される。NiwariはジョブIDだけを保存するため、Niwari自身のデプロイでNiwariが再起動しても、復帰後に `/niwari/deploy` の一覧・詳細から結果を取得できる
-- **秘密情報**: Niwariには `niwari-deployer` の `secrets.admin` / `secrets.use` ケーパビリティを与えない。秘密情報の値はNiwariの画面・API・監査ログ・ジョブログのいずれにも返らない。詳細は `../niwari-deployer/README.md` を参照
+- **承認の境界**: メンバーの申請は `deploy_requests` テーブルに `pending` で保存され、管理者が承認したときにだけNiwariがunitdeployへ `deploy` を送る。承認処理はDB上で原子的に `approving` へ遷移させ、unitdeployが失敗したら `pending` に戻す
+- **Niwari再起動を跨ぐジョブ**: unitdeploy側で非同期実行され、ジョブ状態・ログはホストに永続化される。NiwariはジョブIDだけを保存するため、Niwari自身のデプロイでNiwariが再起動しても、復帰後に `/niwari/deploy` の一覧・詳細から結果を取得できる
+- **秘密情報**: Niwariアダプタの呼び出し元には `unitdeploy` の `secrets.admin` / `secrets.use` ケーパビリティを与えない。秘密情報の値はNiwariの画面・API・監査ログ・ジョブログのいずれにも返らない。
 - **監査ログ**: `deploy_start` / `deploy_start_failed` / `deploy_rollback` / `deploy_request_create` / `deploy_request_approve` / `deploy_request_approve_failed` / `deploy_request_reject` をNiwariの監査ログに記録する
 - **無効時**: 環境変数が未設定なら各ルートは404を返し、ホーム/ナビにもデプロイ導線を出さない
 

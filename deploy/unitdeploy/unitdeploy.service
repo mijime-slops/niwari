@@ -1,0 +1,15 @@
+[Unit]
+Description=unitdeploy - limited systemd user unit deploy agent (unix socket only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/src/niwari/bin/unitdeploy serve --config %h/.config/unitdeploy/unitdeploy.toml
+Restart=on-failure
+RestartSec=3
+UMask=0077
+Environment=PATH=%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

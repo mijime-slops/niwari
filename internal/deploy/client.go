@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	headerCaller = "X-Deployer-Caller"
-	headerToken  = "X-Deployer-Token"
+	headerCaller = "X-Unitdeploy-Caller"
+	headerToken  = "X-Unitdeploy-Token"
 )
 
 // ServiceInfo is the non-secret metadata of one host-side deploy manifest.
@@ -49,7 +49,7 @@ type Job struct {
 	FinishedAt     int64  `json:"finished_at,omitempty"`
 }
 
-// APIError is a non-2xx response from the deploy agent.
+// APIError is a non-2xx response from the unitdeploy agent.
 type APIError struct {
 	StatusCode int
 	Message    string
@@ -58,9 +58,9 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	if e.JobID != "" {
-		return fmt.Sprintf("deployer returned %d: %s (active job %s)", e.StatusCode, e.Message, e.JobID)
+		return fmt.Sprintf("unitdeploy returned %d: %s (active job %s)", e.StatusCode, e.Message, e.JobID)
 	}
-	return fmt.Sprintf("deployer returned %d: %s", e.StatusCode, e.Message)
+	return fmt.Sprintf("unitdeploy returned %d: %s", e.StatusCode, e.Message)
 }
 
 type Client struct {

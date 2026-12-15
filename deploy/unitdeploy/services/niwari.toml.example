@@ -1,0 +1,108 @@
+# Service manifest: copy to ~/.config/unitdeploy/services/niwari.toml
+# The filename must match the service name.
+
+name = "niwari"
+description = "Niwari gateway (self deploy)"
+repo = "~/src/niwari"
+target_branch = "main"
+# Fixed argv, never supplied by API callers. Keep this a direct toolchain
+# command rather than a repository script.
+build = ["go", "build", "-o", "bin/niwari", "./cmd/niwari"]
+unit = "niwari.service"
+health_url = "http://127.0.0.1:8080/healthz"
+health_timeout = "30s"
+health_interval = "500ms"
+build_timeout = "10m"
+restart_timeout = "60s"
+rollback = "git"
+operations = ["restart", "start", "stop", "status"]
+env_file = "~/.local/share/unitdeploy/rendered/niwari.env"
+
+# Non-secret variables written into the rendered EnvironmentFile.
+[env]
+NIWARI_DEPLOY_SOCKET = "/run/user/1000/unitdeploy/unitdeploy.sock"
+NIWARI_DEPLOY_TOKEN_FILE = "/home/you/.config/unitdeploy/niwari.token"
+
+# Secret references. Each name is created by:
+#   unitdeploy secret import-env --file ~/.config/niwari/gateway.env --prefix niwari/
+# Only the referenced values are injected into the rendered env file (0600)
+# immediately before systemctl restart; API/status/logs never return them.
+[[secret]]
+env = "NIWARI_LLM_BASE_URL"
+name = "niwari/NIWARI_LLM_BASE_URL"
+
+[[secret]]
+env = "NIWARI_LLM_API_KEY"
+name = "niwari/NIWARI_LLM_API_KEY"
+
+[[secret]]
+env = "NIWARI_LLM_MODEL"
+name = "niwari/NIWARI_LLM_MODEL"
+
+[[secret]]
+env = "NIWARI_LLM_MODELS"
+name = "niwari/NIWARI_LLM_MODELS"
+
+[[secret]]
+env = "NIWARI_MODEL_SYNC_EXCLUDE"
+name = "niwari/NIWARI_MODEL_SYNC_EXCLUDE"
+
+[[secret]]
+env = "NIWARI_DSH_IMAGE"
+name = "niwari/NIWARI_DSH_IMAGE"
+
+[[secret]]
+env = "NIWARI_LISTEN_ADDR"
+name = "niwari/NIWARI_LISTEN_ADDR"
+
+[[secret]]
+env = "NIWARI_BASE_URL"
+name = "niwari/NIWARI_BASE_URL"
+
+[[secret]]
+env = "NIWARI_COOKIE_SECURE"
+name = "niwari/NIWARI_COOKIE_SECURE"
+
+[[secret]]
+env = "NIWARI_DB"
+name = "niwari/NIWARI_DB"
+
+[[secret]]
+env = "NIWARI_MASTER_KEY"
+name = "niwari/NIWARI_MASTER_KEY"
+
+[[secret]]
+env = "NIWARI_OTARI_ADMIN_URL"
+name = "niwari/NIWARI_OTARI_ADMIN_URL"
+
+[[secret]]
+env = "NIWARI_OTARI_SIGNIN_EMAIL"
+name = "niwari/NIWARI_OTARI_SIGNIN_EMAIL"
+
+[[secret]]
+env = "NIWARI_OTARI_SIGNIN_PASSWORD"
+name = "niwari/NIWARI_OTARI_SIGNIN_PASSWORD"
+
+[[secret]]
+env = "NIWARI_OTARI_MASTER_KEY"
+name = "niwari/NIWARI_OTARI_MASTER_KEY"
+
+[[secret]]
+env = "NIWARI_LLM_KEY_MODE"
+name = "niwari/NIWARI_LLM_KEY_MODE"
+
+[[secret]]
+env = "NIWARI_OPENCODE_WORKTREE_DIR"
+name = "niwari/NIWARI_OPENCODE_WORKTREE_DIR"
+
+[[secret]]
+env = "NIWARI_IDLE_TIMEOUT"
+name = "niwari/NIWARI_IDLE_TIMEOUT"
+
+[[secret]]
+env = "NIWARI_WEBAUTHN_RPID"
+name = "niwari/NIWARI_WEBAUTHN_RPID"
+
+[[secret]]
+env = "NIWARI_WEBAUTHN_ORIGINS"
+name = "niwari/NIWARI_WEBAUTHN_ORIGINS"

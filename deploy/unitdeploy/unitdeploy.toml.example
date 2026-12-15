@@ -1,0 +1,27 @@
+# unitdeploy host configuration (copy to ~/.config/unitdeploy/unitdeploy.toml)
+# Paths starting with ~ are expanded to $HOME by unitdeploy.
+# Keep this file and the token files at mode 0600.
+
+# Default: /run/user/<uid>/unitdeploy/unitdeploy.sock
+socket = "/run/user/1000/unitdeploy/unitdeploy.sock"
+state_dir = "~/.local/share/unitdeploy"
+services_dir = "~/.config/unitdeploy/services"
+# Default: <state_dir>/audit.jsonl
+# audit_file = "~/.local/share/unitdeploy/audit.jsonl"
+systemctl_bin = "systemctl"
+
+# Host-side operator CLI. It is the only caller with secret capabilities and
+# direct systemd unit operations.
+[[caller]]
+name = "operator"
+token_file = "~/.config/unitdeploy/operator.token"
+capabilities = ["deploy", "rollback", "unit.control", "jobs.read", "secrets.admin", "secrets.use", "audit.read"]
+
+# Niwari adapter client (one client of the generic core). It can
+# start/observe deploys and deliberately has NO secret capabilities: even if a
+# secret ACL accidentally named niwari, the gateway still cannot read, update
+# or delete secret values.
+[[caller]]
+name = "niwari"
+token_file = "~/.config/unitdeploy/niwari.token"
+capabilities = ["deploy", "rollback", "jobs.read"]
