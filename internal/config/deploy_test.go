@@ -20,19 +20,19 @@ func TestDeployConfigDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("default config rejected: %v", err)
 	}
 
-	cfg.DeployTokenFile = "/home/user/.config/unitdeploy/niwari.token"
+	cfg.DeployTokenFile = "/home/user/.config/unitgate/niwari.token"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("token file without socket accepted")
 	}
 
 	cfg.DeployTokenFile = ""
 	cfg.DeploySocket = "relative.sock"
-	cfg.DeployTokenFile = "/home/user/.config/unitdeploy/niwari.token"
+	cfg.DeployTokenFile = "/home/user/.config/unitgate/niwari.token"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("relative socket accepted")
 	}
 
-	cfg.DeploySocket = "/run/user/1000/unitdeploy/unitdeploy.sock"
+	cfg.DeploySocket = "/run/user/1000/unitgate/unitgate.sock"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid deploy config rejected: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestDeployConfigDefaultsAndValidation(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("missing token file accepted")
 	}
-	cfg.DeployTokenFile = "/home/user/.config/unitdeploy/niwari.token"
+	cfg.DeployTokenFile = "/home/user/.config/unitgate/niwari.token"
 	cfg.DeployCaller = ""
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("empty caller accepted")

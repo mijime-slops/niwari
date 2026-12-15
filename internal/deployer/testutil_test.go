@@ -29,9 +29,9 @@ func asAPIError(err error) (*testAPIError, bool) {
 
 func (e *testAPIError) Error() string {
 	if e.JobID != "" {
-		return fmt.Sprintf("unitdeploy returned %d: %s (active job %s)", e.StatusCode, e.Message, e.JobID)
+		return fmt.Sprintf("unitgate returned %d: %s (active job %s)", e.StatusCode, e.Message, e.JobID)
 	}
-	return fmt.Sprintf("unitdeploy returned %d: %s", e.StatusCode, e.Message)
+	return fmt.Sprintf("unitgate returned %d: %s", e.StatusCode, e.Message)
 }
 
 type testClient struct {

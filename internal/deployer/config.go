@@ -65,24 +65,24 @@ func defaultRuntimeDir() string {
 
 func defaultDataDir() string {
 	if v := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); v != "" {
-		return filepath.Join(v, "unitdeploy")
+		return filepath.Join(v, "unitgate")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "share", "unitdeploy")
+	return filepath.Join(home, ".local", "share", "unitgate")
 }
 
 func defaultConfigDir() string {
 	if v := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); v != "" {
-		return filepath.Join(v, "unitdeploy")
+		return filepath.Join(v, "unitgate")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "unitdeploy")
+	return filepath.Join(home, ".config", "unitgate")
 }
 
 // DefaultConfig returns the built-in paths for the host user.
 func DefaultConfig() Config {
 	return Config{
-		Socket:       filepath.Join(defaultRuntimeDir(), "unitdeploy", "unitdeploy.sock"),
+		Socket:       filepath.Join(defaultRuntimeDir(), "unitgate", "unitgate.sock"),
 		StateDir:     defaultDataDir(),
 		ServicesDir:  filepath.Join(defaultConfigDir(), "services"),
 		SystemctlBin: "systemctl",
@@ -90,10 +90,10 @@ func DefaultConfig() Config {
 }
 
 func defaultConfigPath() string {
-	if v := strings.TrimSpace(os.Getenv("UNITDEPLOY_CONFIG")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("UNITGATE_CONFIG")); v != "" {
 		return expandHome(v)
 	}
-	return filepath.Join(defaultConfigDir(), "unitdeploy.toml")
+	return filepath.Join(defaultConfigDir(), "unitgate.toml")
 }
 
 // ConfigPathOrDefault returns the config path a CLI invocation should use.
@@ -104,7 +104,7 @@ func ConfigPathOrDefault(path string) string {
 	return defaultConfigPath()
 }
 
-// LoadConfig loads unitdeploy.toml, resolves defaults, validates callers and
+// LoadConfig loads unitgate.toml, resolves defaults, validates callers and
 // reads their token files (0600 or stricter). Token values are never logged.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()

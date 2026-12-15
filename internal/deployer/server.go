@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	HeaderCaller = "X-Unitdeploy-Caller"
-	HeaderToken  = "X-Unitdeploy-Token"
+	HeaderCaller = "X-Unitgate-Caller"
+	HeaderToken  = "X-Unitgate-Token"
 )
 
 type connContextKey struct{}

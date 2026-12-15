@@ -7,7 +7,7 @@ QUINT ?= npx --yes @informalsystems/quint
 
 build:
 	$(GO) build -o bin/niwari ./cmd/niwari
-	$(GO) build -o bin/unitdeploy ./cmd/unitdeploy
+	$(GO) build -o bin/unitgate ./cmd/unitgate
 
 test:
 	$(GO) test ./...

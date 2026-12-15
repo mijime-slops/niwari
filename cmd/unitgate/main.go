@@ -41,17 +41,17 @@ func run(args []string) error {
 }
 
 func defaultConfigArg() string {
-	if v := strings.TrimSpace(os.Getenv("UNITDEPLOY_CONFIG")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("UNITGATE_CONFIG")); v != "" {
 		return v
 	}
 	home, _ := os.UserHomeDir()
-	return home + "/.config/unitdeploy/unitdeploy.toml"
+	return home + "/.config/unitgate/unitgate.toml"
 }
 
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	var configPath string
-	fs.StringVar(&configPath, "config", defaultConfigArg(), "unitdeploy config file")
+	fs.StringVar(&configPath, "config", defaultConfigArg(), "unitgate config file")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ func serve(args []string) error {
 	if err := srv.Listen(); err != nil {
 		return err
 	}
-	logger.Info("unitdeploy listening", "socket", cfg.Socket, "services", len(manifests))
+	logger.Info("unitgate listening", "socket", cfg.Socket, "services", len(manifests))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -103,9 +103,9 @@ type clientFlags struct {
 
 func newClient(fs *flag.FlagSet, args []string) (*client.Client, deployer.Config, []string, error) {
 	cf := &clientFlags{}
-	fs.StringVar(&cf.configPath, "config", defaultConfigArg(), "unitdeploy config file")
+	fs.StringVar(&cf.configPath, "config", defaultConfigArg(), "unitgate config file")
 	fs.StringVar(&cf.callerName, "caller", "operator", "caller principal name")
-	fs.StringVar(&cf.socket, "socket", "", "unitdeploy unix socket (overrides config)")
+	fs.StringVar(&cf.socket, "socket", "", "unitgate unix socket (overrides config)")
 	fs.StringVar(&cf.tokenFile, "token-file", "", "caller token file (overrides config)")
 	if err := fs.Parse(args); err != nil {
 		return nil, deployer.Config{}, nil, err
@@ -453,7 +453,7 @@ func printJSON(v any) {
 }
 
 func printHelp() {
-	fmt.Println(`unitdeploy - limited systemd user unit deploy agent
+	fmt.Println(`unitgate - limited systemd user unit deploy agent
 
 Commands:
   serve                              Run the daemon (unix socket only)

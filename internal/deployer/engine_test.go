@@ -140,7 +140,7 @@ func newTestHarness(t *testing.T, opt harnessOptions) *testHarness {
 		}
 		cfg.WriteString("]\n\n")
 	}
-	configPath := filepath.Join(root, "unitdeploy.toml")
+	configPath := filepath.Join(root, "unitgate.toml")
 	writeFile(t, configPath, cfg.String(), 0o600)
 	loaded, err := LoadConfig(configPath)
 	if err != nil {
