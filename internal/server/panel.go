@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mijime-slops/niwari/internal/auth"
+	"github.com/mijime-slops/niwari/internal/perms"
 	"github.com/mijime-slops/niwari/internal/store"
 )
 
@@ -72,7 +72,7 @@ var controlPanelTemplate = template.Must(template.New("control-panel").Parse(`
 func (s *Server) controlPanel(session *store.Session, lang string) []byte {
 	data := controlPanelData{
 		CSRF:  csrfField(session.CSRFToken),
-		Admin: session.User.Role == auth.RoleAdmin,
+		Admin: sessionCanAny(session, perms.UserRead, perms.RoleManage, perms.LogsView),
 		Lang:  lang,
 	}
 	if session.ViewAsUser != nil {

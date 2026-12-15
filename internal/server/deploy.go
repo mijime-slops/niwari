@@ -10,9 +10,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/deploy"
 	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/perms"
 	"github.com/mijime-slops/niwari/internal/store"
 )
 
@@ -41,17 +41,11 @@ func (s *Server) deployRoute(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// requireDeployAdminJSON mirrors requireAdmin for read-only deploy JSON APIs:
-// members get a JSON 403 instead of the HTML error page.
-func (s *Server) requireDeployAdminJSON(next http.HandlerFunc) http.HandlerFunc {
-	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
-		session := sessionFrom(r)
-		if session.User.Role != auth.RoleAdmin {
-			writeJSONError(w, http.StatusForbidden, s.tr(r, "error.admin_required"))
-			return
-		}
-		next(w, r)
-	})
+// sessionCanManageDeploy reports whether the session may see every deploy
+// request and job: approval, direct execution, rollback and log access all
+// expose deployment-wide state.
+func sessionCanManageDeploy(session *store.Session) bool {
+	return sessionCanAny(session, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback, perms.LogsView)
 }
 
 func wantsDeployJSON(r *http.Request) bool {
@@ -147,8 +141,8 @@ func (s *Server) deployFlash(r *http.Request) string {
 func (s *Server) fillDeployPage(r *http.Request, data *viewData) {
 	ctx := r.Context()
 	session := sessionFrom(r)
-	isAdmin := session.User.Role == auth.RoleAdmin
-	data.DeployIsAdmin = isAdmin
+	manage := sessionCanManageDeploy(session)
+	data.DeployIsAdmin = manage
 	services, err := s.deployClient.ListServices(ctx)
 	if err != nil {
 		data.DeployError = s.tr(r, "deploy.error.unavailable") + ": " + err.Error()
@@ -156,7 +150,7 @@ func (s *Server) fillDeployPage(r *http.Request, data *viewData) {
 	} else {
 		data.DeployServices = services
 	}
-	if isAdmin {
+	if manage {
 		jobs, err := s.deployClient.ListJobs(ctx, "", 20)
 		if err != nil {
 			s.log.Warn("list deployer jobs failed", "error", err)
@@ -165,7 +159,7 @@ func (s *Server) fillDeployPage(r *http.Request, data *viewData) {
 		}
 	}
 	requesterID := session.UserID
-	if isAdmin {
+	if manage {
 		requesterID = ""
 	}
 	requests, err := s.store.ListDeployRequests(ctx, requesterID, 100)
@@ -370,7 +364,7 @@ func (s *Server) handleDeployRollback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeployAPIRequests(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	requesterID := session.UserID
-	if session.User.Role == auth.RoleAdmin {
+	if sessionCanManageDeploy(session) {
 		requesterID = ""
 	}
 	requests, err := s.store.ListDeployRequests(r.Context(), requesterID, 100)
@@ -395,7 +389,7 @@ func (s *Server) handleDeployAPIRequest(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusInternalServerError, s.tr(r, "deploy.error.request_failed"))
 		return
 	}
-	if session.User.Role != auth.RoleAdmin && req.RequesterID != session.UserID {
+	if !sessionCanManageDeploy(session) && req.RequesterID != session.UserID {
 		// Do not reveal that another user's request exists.
 		writeJSONError(w, http.StatusNotFound, s.tr(r, "deploy.error.request_not_found"))
 		return

@@ -28,14 +28,19 @@ var transferMaxSize int64 = 100 << 20
 const transferNameMax = 255
 
 // transferRoute wraps the state-changing transfer handlers with the
-// gateway's session middleware and a header-only CSRF check. The plain
-// requireCSRF helper probes FormValue first, which would consume the raw
-// request body a multipart client sent and silently turn the upload into
-// an empty file; this route therefore accepts only the X-CSRF-Token
-// header, and never reads the body before the handler does.
-func (s *Server) transferRoute(next http.HandlerFunc) http.HandlerFunc {
+// gateway's session middleware, the operation's permission and a header-only
+// CSRF check. The plain requireCSRF helper probes FormValue first, which would
+// consume the raw request body a multipart client sent and silently turn the
+// upload into an empty file; this route therefore accepts only the
+// X-CSRF-Token header, and never reads the body before the handler does.
+func (s *Server) transferRoute(permission string, next http.HandlerFunc) http.HandlerFunc {
 	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
+		if !sessionCan(session, permission) {
+			s.log.Warn("permission denied", "user", session.User.Username, "user_id", session.UserID, "permission", permission, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r))
+			writeJSONError(w, http.StatusForbidden, s.tr(r, "error.permission_denied"))
+			return
+		}
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(session.CSRFToken)) != 1 {
 			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.Header.Get("X-CSRF-Token") != "")
 			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")

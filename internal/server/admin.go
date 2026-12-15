@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/perms"
 	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/store"
 )
@@ -24,15 +26,57 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 }
 
 // fillAdmin loads the admin page's lists and resolves the audit log's stored
-// IDs to the names shown in the audit section.
+// IDs to the names shown in the audit section. Each section is loaded only
+// when the actor's permissions can see it.
 func (s *Server) fillAdmin(r *http.Request, data *viewData) {
 	ctx := r.Context()
-	data.Users, _ = s.store.ListUsers(ctx)
-	data.Instances, _ = s.store.ListInstanceViews(ctx)
-	keys, _ := s.store.ListUserLLMKeys(ctx)
-	data.Usage = s.accountUsageFor(ctx, data.Users, data.Instances, keys)
-	logs, _ := s.store.ListAudit(ctx, 50)
-	data.Audit = s.auditEntries(r, logs, data.Users, data.Instances)
+	session := sessionFrom(r)
+	canUsers := sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage)
+	if canUsers {
+		data.Users, _ = s.store.ListUsers(ctx)
+		data.Instances, _ = s.store.ListInstanceViews(ctx)
+		keys, _ := s.store.ListUserLLMKeys(ctx)
+		data.Usage = s.accountUsageFor(ctx, data.Users, data.Instances, keys)
+	}
+	if sessionCan(session, perms.LogsView) {
+		logs, _ := s.store.ListAudit(ctx, 50)
+		data.Audit = s.auditEntries(r, logs, data.Users, data.Instances)
+	}
+	if sessionCan(session, perms.RoleManage) {
+		data.Roles = s.roleSummaries(ctx)
+	}
+}
+
+// roleSummaries pairs every role with its permission and member counts. A
+// built-in role's members are the accounts whose default role has that name;
+// a custom role's members are its explicit assignments.
+func (s *Server) roleSummaries(ctx context.Context) []roleSummary {
+	roles, _ := s.store.ListRoles(ctx)
+	users, _ := s.store.ListUsers(ctx)
+	assignments, _ := s.store.ListRoleAssignments(ctx)
+	members := make(map[string]int, len(roles))
+	for _, user := range users {
+		for _, role := range roles {
+			if role.Builtin && strings.EqualFold(role.Name, user.Role) {
+				members[role.ID]++
+			}
+		}
+	}
+	for _, assignment := range assignments {
+		members[assignment.RoleID]++
+	}
+	summaries := make([]roleSummary, 0, len(roles))
+	for _, role := range roles {
+		count := len(role.Permissions)
+		for _, permission := range role.Permissions {
+			if permission == perms.All {
+				count = len(perms.AllIDs())
+				break
+			}
+		}
+		summaries = append(summaries, roleSummary{Role: role, PermissionCount: count, MemberCount: members[role.ID]})
+	}
+	return summaries
 }
 
 // handleAdminUser renders one account's detail page: everything about that
@@ -51,19 +95,100 @@ func (s *Server) handleAdminUser(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "admin_user.html", data)
 }
 
-// fillAdminUser loads the detail page's per-account rows.
+// fillAdminUser loads the detail page's per-account rows. The account and its
+// instances need user.read; the permission editor needs role.manage; the audit
+// trail needs logs.view.
 func (s *Server) fillAdminUser(r *http.Request, data *viewData, user *store.User) {
 	ctx := r.Context()
+	session := sessionFrom(r)
 	data.AdminUser = user
-	data.UserInstances, _ = s.store.ListInstanceViewsByUser(ctx, user.ID)
-	keys, _ := s.store.ListUserLLMKeys(ctx)
-	usage := s.accountUsageFor(ctx, []store.User{*user}, data.UserInstances, keys)
-	if len(usage) > 0 {
-		data.UserUsage = &usage[0]
+	if sessionCan(session, perms.UserRead) {
+		data.UserInstances, _ = s.store.ListInstanceViewsByUser(ctx, user.ID)
+		keys, _ := s.store.ListUserLLMKeys(ctx)
+		usage := s.accountUsageFor(ctx, []store.User{*user}, data.UserInstances, keys)
+		if len(usage) > 0 {
+			data.UserUsage = &usage[0]
+		}
 	}
-	users, _ := s.store.ListUsers(ctx)
-	logs, _ := s.store.ListAuditByUser(ctx, user.ID, 50)
-	data.UserAudit = s.auditEntries(r, logs, users, data.UserInstances)
+	if sessionCan(session, perms.LogsView) {
+		users, _ := s.store.ListUsers(ctx)
+		logs, _ := s.store.ListAuditByUser(ctx, user.ID, 50)
+		data.UserAudit = s.auditEntries(r, logs, users, data.UserInstances)
+	}
+	if sessionCan(session, perms.RoleManage) {
+		s.fillUserPermissionEditor(r, data, user)
+	}
+}
+
+// fillUserPermissionEditor prepares the per-user default role, role assignment
+// and override matrix.
+func (s *Server) fillUserPermissionEditor(r *http.Request, data *viewData, user *store.User) {
+	ctx := r.Context()
+	model, err := s.loadAccessModel(ctx)
+	if err != nil {
+		s.log.Error("load access model failed", "user", user.ID, "error", err)
+		return
+	}
+	access := model.accessFor(*user)
+	rolesOnly := model.clone()
+	rolesOnly.setOverrides(user.ID, nil)
+	fromRoles := rolesOnly.accessFor(*user).Permissions
+
+	assigned := model.assignments[user.ID]
+	custom := make([]store.Role, 0, len(model.roles))
+	for _, role := range model.roles {
+		if role.Builtin {
+			continue
+		}
+		custom = append(custom, role)
+	}
+	sort.Slice(custom, func(i, j int) bool { return strings.ToLower(custom[i].Name) < strings.ToLower(custom[j].Name) })
+	assignedIDs := make([]string, 0, len(assigned))
+	for id := range assigned {
+		assignedIDs = append(assignedIDs, id)
+	}
+	sort.Strings(assignedIDs)
+	overrides := make(map[string]string, len(model.overrides[user.ID]))
+	for permission, effect := range model.overrides[user.ID] {
+		overrides[permission] = effect
+	}
+
+	data.UserRoleChoices = custom
+	data.UserRoleIDs = assignedIDs
+	data.UserOverrides = overrides
+	data.UserPermissionGroups = permissionOverrideEditorFor(languageFrom(r), access, fromRoles, overrides)
+	data.UserEffectiveCount = len(access.Permissions)
+}
+
+// targetHoldsPermission reports whether a target account currently holds a
+// permission. User administration uses it to stop a user.manage-only actor
+// from taking over an account that can manage roles.
+func (s *Server) targetHoldsPermission(ctx context.Context, target store.User, permission string) (bool, error) {
+	model, err := s.loadAccessModel(ctx)
+	if err != nil {
+		return false, err
+	}
+	return model.accessFor(target).Permissions.Has(permission), nil
+}
+
+// requireManageRoleTarget refuses user administration aimed at an account
+// that holds role.manage unless the actor can manage roles too. Without this,
+// user.manage alone could reset an administrator's password or disabled flag.
+func (s *Server) requireManageRoleTarget(w http.ResponseWriter, r *http.Request, target store.User) bool {
+	session := sessionFrom(r)
+	if sessionCan(session, perms.RoleManage) {
+		return true
+	}
+	holds, err := s.targetHoldsPermission(r.Context(), target, perms.RoleManage)
+	if err != nil {
+		s.adminError(w, r, "admin.error.permission_update")
+		return false
+	}
+	if holds {
+		s.permissionDeniedPage(w, r)
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +200,12 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if role != auth.RoleAdmin && role != auth.RoleMember {
 		s.adminError(w, r, "admin.error.invalid_role")
+		return
+	}
+	// Creating an administrator is a role-management act: a user.manage-only
+	// role must not mint an account that outranks it.
+	if role == auth.RoleAdmin && !sessionCan(sessionFrom(r), perms.RoleManage) {
+		s.permissionDeniedPage(w, r)
 		return
 	}
 	id, err := ids.New("usr")
@@ -109,6 +240,9 @@ func (s *Server) handleUserSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.Status == auth.StatusDisabled {
 		s.adminError(w, r, "admin.error.disabled_setup")
+		return
+	}
+	if !s.requireManageRoleTarget(w, r, user) {
 		return
 	}
 	setupURL, err := s.newSetupURL(r.Context(), user)
@@ -152,6 +286,13 @@ func (s *Server) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		s.adminError(w, r, "admin.error.user_not_found")
 		return
 	}
+	if !s.requireManageRoleTarget(w, r, user) {
+		return
+	}
+	if err := s.guardUserRemoval(r, actor.User, user); err != nil {
+		s.adminError(w, r, roleGuardKey(err))
+		return
+	}
 	if err := s.store.DisableUser(r.Context(), userID); err != nil {
 		s.adminError(w, r, "admin.error.disable_user")
 		return
@@ -177,6 +318,9 @@ func (s *Server) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.GetUser(r.Context(), userID)
 	if err != nil {
 		s.adminError(w, r, "admin.error.user_not_found")
+		return
+	}
+	if !s.requireManageRoleTarget(w, r, user) {
 		return
 	}
 	status := auth.StatusActive
@@ -213,18 +357,14 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		s.adminError(w, r, "admin.error.user_not_found")
 		return
 	}
+	if !s.requireManageRoleTarget(w, r, user) {
+		return
+	}
 	// Check the guard before any destructive external step, so a refused
 	// deletion leaves the account completely untouched.
-	if user.Role == auth.RoleAdmin {
-		others, err := s.store.CountAdminsExcluding(r.Context(), userID)
-		if err != nil {
-			s.adminError(w, r, "admin.error.delete_user", err)
-			return
-		}
-		if others == 0 {
-			s.adminError(w, r, "admin.error.last_admin")
-			return
-		}
+	if err := s.guardUserRemoval(r, actor.User, user); err != nil {
+		s.adminError(w, r, roleGuardKey(err))
+		return
 	}
 
 	// Close proxied connections first so the instance can be stopped even
@@ -273,6 +413,9 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInstanceStart(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if _, ok := s.instanceForActor(w, r, id); !ok {
+		return
+	}
 	if err := s.manager.Start(r.Context(), id); err != nil {
 		s.adminError(w, r, "admin.error.start_failed", err)
 		return
@@ -284,6 +427,9 @@ func (s *Server) handleInstanceStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInstanceStop(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if _, ok := s.instanceForActor(w, r, id); !ok {
+		return
+	}
 	if err := s.manager.Stop(r.Context(), id); err != nil {
 		s.adminError(w, r, "admin.error.stop_failed", err)
 		return
@@ -295,6 +441,9 @@ func (s *Server) handleInstanceStop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInstanceDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if _, ok := s.instanceForActor(w, r, id); !ok {
+		return
+	}
 	// Capture the label and the owning account before the row disappears; the
 	// audit entry and the response page must both stay meaningful afterwards.
 	targetName := s.instanceAuditTarget(r.Context(), id)
@@ -334,6 +483,7 @@ func (s *Server) renderAdminAfterInstance(w http.ResponseWriter, r *http.Request
 // session keeps acting as the admin for authorization and auditing, while
 // service resolution and acquisition use the target user.
 func (s *Server) handleInstanceAccess(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
 	instance, err := s.store.GetInstance(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.adminError(w, r, "admin.error.instance_not_found")
@@ -342,6 +492,10 @@ func (s *Server) handleInstanceAccess(w http.ResponseWriter, r *http.Request) {
 	target, err := s.store.GetUser(r.Context(), instance.UserID)
 	if err != nil {
 		s.adminError(w, r, "admin.error.user_not_found")
+		return
+	}
+	if target.ID != session.UserID && !sessionCan(session, perms.UserRead) {
+		s.permissionDeniedPage(w, r)
 		return
 	}
 	if target.Status != auth.StatusActive {
@@ -353,7 +507,6 @@ func (s *Server) handleInstanceAccess(w http.ResponseWriter, r *http.Request) {
 		s.adminError(w, r, "admin.error.service_not_found")
 		return
 	}
-	session := sessionFrom(r)
 	if target.ID == session.UserID {
 		// Opening one's own instance is a normal service entry, not view-as.
 		_ = s.store.SetSessionViewAs(r.Context(), session.ID, "", "")
@@ -404,6 +557,31 @@ func (s *Server) adminError(w http.ResponseWriter, r *http.Request, key string, 
 	data := s.viewDataFor(r, sessionFrom(r))
 	data.Error = s.tr(r, key, args...)
 	s.render(w, r, http.StatusBadRequest, "error.html", data)
+}
+
+// permissionDeniedPage renders the standard 403 page.
+func (s *Server) permissionDeniedPage(w http.ResponseWriter, r *http.Request) {
+	data := s.viewDataFor(r, sessionFrom(r))
+	data.Error = s.tr(r, "error.permission_denied")
+	s.render(w, r, http.StatusForbidden, "error.html", data)
+}
+
+// instanceForActor loads an instance and checks that the actor may operate on
+// it. A user who can read users may act on anybody's instance; otherwise the
+// instance must belong to the actor. This keeps a custom role that only holds
+// instance.start from reaching another account's containers by guessing IDs.
+func (s *Server) instanceForActor(w http.ResponseWriter, r *http.Request, id string) (store.InstanceView, bool) {
+	view, err := s.store.GetInstanceView(r.Context(), id)
+	if err != nil {
+		s.adminError(w, r, "admin.error.instance_not_found")
+		return view, false
+	}
+	session := sessionFrom(r)
+	if view.UserID != session.UserID && !sessionCan(session, perms.UserRead) {
+		s.permissionDeniedPage(w, r)
+		return view, false
+	}
+	return view, true
 }
 
 func (s *Server) renderAdmin(w http.ResponseWriter, r *http.Request, flashKey, setupURL string) {
@@ -510,15 +688,17 @@ func auditTargetKind(action string) string {
 		action == "admin_instance_access", action == "admin_instance_access_end",
 		action == "passkey_registered", action == "passkey_deleted", action == "passkey_login":
 		return "user"
+	case strings.HasPrefix(action, "role_"):
+		return "role"
 	}
 	return ""
 }
 
 func auditTone(action string) string {
 	switch action {
-	case "user_disable", "user_delete", "instance_delete", "transfer_delete", "csrf_reject", "passkey_deleted":
+	case "user_disable", "user_delete", "instance_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete":
 		return "danger"
-	case "user_create", "instance_start", "admin_instance_access", "passkey_registered":
+	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update":
 		return "accent"
 	}
 	return ""

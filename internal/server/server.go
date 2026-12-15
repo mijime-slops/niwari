@@ -25,6 +25,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/deploy"
 	"github.com/mijime-slops/niwari/internal/ids"
 	"github.com/mijime-slops/niwari/internal/manager"
+	"github.com/mijime-slops/niwari/internal/perms"
 	"github.com/mijime-slops/niwari/internal/store"
 	"github.com/mijime-slops/niwari/internal/telemetry"
 )
@@ -141,6 +142,40 @@ type viewData struct {
 	DeployJob         *deploy.Job
 	DeployLogs        string
 	DeployError       string
+
+	// Authorization. These mirror the session's resolved permission set so
+	// templates only decide what to draw; every endpoint checks again.
+	CanUserRead       bool
+	CanUserManage     bool
+	CanRoleManage     bool
+	CanLogsView       bool
+	CanTransfer       bool
+	CanDeployRequest  bool
+	CanDeployApprove  bool
+	CanDeployExecute  bool
+	CanDeployRollback bool
+	CanInstanceStart  bool
+	CanInstanceStop   bool
+	CanInstanceDelete bool
+	CanInstanceAccess bool
+	NavAdmin          bool
+	NavDeploy         bool
+
+	// Role administration. Roles is the list page; Role and RoleEditor are
+	// the create/edit form.
+	Roles         []roleSummary
+	Role          *store.Role
+	RoleEditor    *permissionEditor
+	RoleMembers   []string
+	RoleDeletable bool
+
+	// Per-user permission editor on the account detail page.
+	UserDefaultRoles     []string
+	UserRoleChoices      []store.Role
+	UserRoleIDs          []string
+	UserOverrides        map[string]string
+	UserPermissionGroups []permissionOverrideGroup
+	UserEffectiveCount   int
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -175,10 +210,18 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 			}
 			return count
 		},
+		"contains": func(list []string, value string) bool {
+			for _, item := range list {
+				if item == value {
+					return true
+				}
+			}
+			return false
+		},
 	}
 	templates := make(map[string]*template.Template)
-	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "error.html", "transfer.html", "deploy.html"} {
-		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/"+name)
+	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "admin_roles.html", "error.html", "transfer.html", "deploy.html"} {
+		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/perm.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}
@@ -232,7 +275,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/login", s.handleLogin)
 	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
 	mux.HandleFunc("GET /niwari/home", s.requireUser(s.handleHome))
-	mux.HandleFunc("GET "+transferPagePath, s.requireUser(s.handleTransferPage))
+	mux.HandleFunc("GET "+transferPagePath, s.requirePagePermission(perms.TransferList, s.handleTransferPage))
 	if s.webauthn != nil {
 		mux.HandleFunc("POST /niwari/passkey/register/begin", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterBegin)))
 		mux.HandleFunc("POST /niwari/passkey/register/finish", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterFinish)))
@@ -247,43 +290,51 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		mux.HandleFunc("POST /niwari/passkey/{rest...}", http.NotFound)
 		mux.HandleFunc("GET /niwari/passkey/{rest...}", http.NotFound)
 	}
-	mux.HandleFunc("POST /niwari/shell/exec", s.requireUser(s.requireCSRF(s.handleShellExec)))
+	mux.HandleFunc("POST /niwari/shell/exec", s.requireUser(s.requireAPIPermission(perms.ShellExec, s.requireCSRF(s.handleShellExec))))
 	// Transfer file API for the instance's /data/transfer directory: raw
 	// binary in and out, session-authenticated like the shell API. The
 	// state-changing verbs also require the session's CSRF token (the
 	// X-CSRF-Token header); the GETs are safe and work with the cookie
 	// alone, which keeps plain curl downloads simple.
-	mux.HandleFunc("PUT /niwari/transfer/{name}", s.transferRoute(s.handleTransferUpload))
-	mux.HandleFunc("DELETE /niwari/transfer/{name}", s.transferRoute(s.handleTransferDelete))
-	mux.HandleFunc("GET /niwari/transfer/{name}", s.requireUser(s.handleTransferDownload))
-	mux.HandleFunc("GET /niwari/transfer", s.requireUser(s.handleTransferList))
+	mux.HandleFunc("PUT /niwari/transfer/{name}", s.transferRoute(perms.TransferUpload, s.handleTransferUpload))
+	mux.HandleFunc("DELETE /niwari/transfer/{name}", s.transferRoute(perms.TransferDelete, s.handleTransferDelete))
+	mux.HandleFunc("GET /niwari/transfer/{name}", s.requireUser(s.requireAPIPermission(perms.TransferDownload, s.handleTransferDownload)))
+	mux.HandleFunc("GET /niwari/transfer", s.requireUser(s.requireAPIPermission(perms.TransferList, s.handleTransferList)))
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
-	mux.HandleFunc("GET /niwari/admin", s.requireAdmin(s.handleAdmin))
-	mux.HandleFunc("GET /niwari/admin/users/{id}", s.requireAdmin(s.handleAdminUser))
-	mux.HandleFunc("POST /niwari/admin/users", s.requireAdmin(s.handleCreateUser))
-	mux.HandleFunc("POST /niwari/admin/users/{id}/setup", s.requireAdmin(s.handleUserSetup))
-	mux.HandleFunc("POST /niwari/admin/users/{id}/disable", s.requireAdmin(s.handleUserDisable))
-	mux.HandleFunc("POST /niwari/admin/users/{id}/enable", s.requireAdmin(s.handleUserEnable))
-	mux.HandleFunc("POST /niwari/admin/users/{id}/delete", s.requireAdmin(s.handleUserDelete))
-	mux.HandleFunc("POST /niwari/admin/instances/{id}/start", s.requireAdmin(s.handleInstanceStart))
-	mux.HandleFunc("POST /niwari/admin/instances/{id}/stop", s.requireAdmin(s.handleInstanceStop))
-	mux.HandleFunc("POST /niwari/admin/instances/{id}/delete", s.requireAdmin(s.handleInstanceDelete))
-	mux.HandleFunc("POST /niwari/admin/instances/{id}/access", s.requireAdmin(s.handleInstanceAccess))
-	mux.HandleFunc("POST /niwari/admin/access/exit", s.requireAdmin(s.handleInstanceAccessExit))
+	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView}, s.handleAdmin))
+	mux.HandleFunc("GET /niwari/admin/roles", s.requirePagePermission(perms.RoleManage, s.handleRoles))
+	mux.HandleFunc("POST /niwari/admin/roles", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleCreate))
+	mux.HandleFunc("GET /niwari/admin/roles/{id}", s.requirePagePermission(perms.RoleManage, s.handleRoleEdit))
+	mux.HandleFunc("POST /niwari/admin/roles/{id}", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleUpdate))
+	mux.HandleFunc("POST /niwari/admin/roles/{id}/delete", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleDelete))
+	mux.HandleFunc("GET /niwari/admin/users/{id}", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage}, s.handleAdminUser))
+	mux.HandleFunc("POST /niwari/admin/users", s.requirePermissionCSRF(perms.UserManage, s.handleCreateUser))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/setup", s.requirePermissionCSRF(perms.UserManage, s.handleUserSetup))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/disable", s.requirePermissionCSRF(perms.UserManage, s.handleUserDisable))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/enable", s.requirePermissionCSRF(perms.UserManage, s.handleUserEnable))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/delete", s.requirePermissionCSRF(perms.UserManage, s.handleUserDelete))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/roles", s.requirePermissionCSRF(perms.RoleManage, s.handleUserPermissions))
+	mux.HandleFunc("POST /niwari/admin/instances/{id}/start", s.requirePermissionCSRF(perms.InstanceStart, s.handleInstanceStart))
+	mux.HandleFunc("POST /niwari/admin/instances/{id}/stop", s.requirePermissionCSRF(perms.InstanceStop, s.handleInstanceStop))
+	mux.HandleFunc("POST /niwari/admin/instances/{id}/delete", s.requirePermissionCSRF(perms.InstanceDelete, s.handleInstanceDelete))
+	mux.HandleFunc("POST /niwari/admin/instances/{id}/access", s.requirePermissionCSRF(perms.InstanceAccess, s.handleInstanceAccess))
+	// Leaving a view-as session only touches the actor's own session, so it
+	// stays available even if instance.access was revoked while viewing.
+	mux.HandleFunc("POST /niwari/admin/access/exit", s.requireUser(s.requireCSRF(s.handleInstanceAccessExit)))
 	// Deploy integration routes are always registered so a disabled
 	// integration answers 404 instead of falling through to a root proxy.
-	mux.HandleFunc("GET /niwari/deploy", s.deployRoute(s.requireUser(s.handleDeployPage)))
-	mux.HandleFunc("POST /niwari/deploy", s.deployRoute(s.requireAdmin(s.handleDeployStart)))
-	mux.HandleFunc("POST /niwari/deploy/requests", s.deployRoute(s.requireUser(s.requireCSRF(s.handleDeployRequestCreate))))
-	mux.HandleFunc("POST /niwari/deploy/requests/{id}/approve", s.deployRoute(s.requireAdmin(s.handleDeployRequestApprove)))
-	mux.HandleFunc("POST /niwari/deploy/requests/{id}/reject", s.deployRoute(s.requireAdmin(s.handleDeployRequestReject)))
-	mux.HandleFunc("POST /niwari/deploy/rollback", s.deployRoute(s.requireAdmin(s.handleDeployRollback)))
-	mux.HandleFunc("GET /niwari/deploy/jobs/{id}", s.deployRoute(s.requireAdmin(s.handleDeployJobPage)))
-	mux.HandleFunc("GET /niwari/deploy/api/requests", s.deployRoute(s.requireUser(s.handleDeployAPIRequests)))
-	mux.HandleFunc("GET /niwari/deploy/api/requests/{id}", s.deployRoute(s.requireUser(s.handleDeployAPIRequest)))
-	mux.HandleFunc("GET /niwari/deploy/api/jobs/{id}", s.deployRoute(s.requireDeployAdminJSON(s.handleDeployAPIJob)))
-	mux.HandleFunc("GET /niwari/deploy/api/jobs/{id}/logs", s.deployRoute(s.requireDeployAdminJSON(s.handleDeployAPIJobLogs)))
+	mux.HandleFunc("GET /niwari/deploy", s.deployRoute(s.requireAnyPagePermission([]string{perms.DeployRequest, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback, perms.LogsView}, s.handleDeployPage)))
+	mux.HandleFunc("POST /niwari/deploy", s.deployRoute(s.requirePermissionCSRF(perms.DeployExecute, s.handleDeployStart)))
+	mux.HandleFunc("POST /niwari/deploy/requests", s.deployRoute(s.requirePermissionCSRF(perms.DeployRequest, s.handleDeployRequestCreate)))
+	mux.HandleFunc("POST /niwari/deploy/requests/{id}/approve", s.deployRoute(s.requirePermissionCSRF(perms.DeployApprove, s.handleDeployRequestApprove)))
+	mux.HandleFunc("POST /niwari/deploy/requests/{id}/reject", s.deployRoute(s.requirePermissionCSRF(perms.DeployApprove, s.handleDeployRequestReject)))
+	mux.HandleFunc("POST /niwari/deploy/rollback", s.deployRoute(s.requirePermissionCSRF(perms.DeployRollback, s.handleDeployRollback)))
+	mux.HandleFunc("GET /niwari/deploy/jobs/{id}", s.deployRoute(s.requireAnyPagePermission([]string{perms.LogsView, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleDeployJobPage)))
+	mux.HandleFunc("GET /niwari/deploy/api/requests", s.deployRoute(s.requireUser(s.requireAnyAPIPermission([]string{perms.DeployRequest, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback, perms.LogsView}, s.handleDeployAPIRequests))))
+	mux.HandleFunc("GET /niwari/deploy/api/requests/{id}", s.deployRoute(s.requireUser(s.requireAnyAPIPermission([]string{perms.DeployRequest, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback, perms.LogsView}, s.handleDeployAPIRequest))))
+	mux.HandleFunc("GET /niwari/deploy/api/jobs/{id}", s.deployRoute(s.requireUser(s.requireAnyAPIPermission([]string{perms.LogsView, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleDeployAPIJob))))
+	mux.HandleFunc("GET /niwari/deploy/api/jobs/{id}/logs", s.deployRoute(s.requireUser(s.requireAnyAPIPermission([]string{perms.LogsView, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleDeployAPIJobLogs))))
 	// Legacy gateway paths keep working through redirects so existing
 	// bookmarks and already-handed-out setup links survive the move.
 	legacy := http.HandlerFunc(redirectLegacy)
@@ -398,18 +449,19 @@ func (s *Server) currentSession(r *http.Request) (*store.Session, error) {
 	if session.User.Status != auth.StatusActive {
 		return nil, store.ErrSessionExpired
 	}
+	s.resolveAccess(r.Context(), &session)
 	s.resolveViewAs(r.Context(), &session)
 	return &session, nil
 }
 
 // resolveViewAs loads the target of an admin's "view as" session. If the
-// actor is no longer an admin or the target is gone or disabled, the override
-// is cleared so the session falls back to the actor.
+// actor is no longer allowed to view other containers or the target is gone or
+// disabled, the override is cleared so the session falls back to the actor.
 func (s *Server) resolveViewAs(ctx context.Context, session *store.Session) {
 	if session.ViewAsUserID == "" {
 		return
 	}
-	if session.User.Role != auth.RoleAdmin {
+	if !sessionCan(session, perms.InstanceAccess) {
 		_ = s.store.SetSessionViewAs(ctx, session.ID, "", "")
 		session.ViewAsUserID, session.ViewAsService = "", ""
 		return
@@ -443,6 +495,21 @@ func (s *Server) viewDataFor(r *http.Request, session *store.Session) viewData {
 		DeployEnabled:  s.deployClient != nil,
 		Lang:           languageFrom(r),
 	}
+	data.CanUserRead = sessionCan(session, perms.UserRead)
+	data.CanUserManage = sessionCan(session, perms.UserManage)
+	data.CanRoleManage = sessionCan(session, perms.RoleManage)
+	data.CanLogsView = sessionCan(session, perms.LogsView)
+	data.CanTransfer = sessionCan(session, perms.TransferList)
+	data.CanDeployRequest = sessionCan(session, perms.DeployRequest)
+	data.CanDeployApprove = sessionCan(session, perms.DeployApprove)
+	data.CanDeployExecute = sessionCan(session, perms.DeployExecute)
+	data.CanDeployRollback = sessionCan(session, perms.DeployRollback)
+	data.CanInstanceStart = sessionCan(session, perms.InstanceStart)
+	data.CanInstanceStop = sessionCan(session, perms.InstanceStop)
+	data.CanInstanceDelete = sessionCan(session, perms.InstanceDelete)
+	data.CanInstanceAccess = sessionCan(session, perms.InstanceAccess)
+	data.NavAdmin = data.CanUserRead || data.CanUserManage || data.CanRoleManage || data.CanLogsView
+	data.NavDeploy = s.deployClient != nil && (data.CanDeployRequest || data.CanDeployApprove || data.CanDeployExecute || data.CanDeployRollback || data.CanLogsView)
 	if session.ViewAsUser != nil {
 		data.ViewAs = session.ViewAsUser
 		data.ViewAsService = session.ViewAsService
@@ -546,30 +613,9 @@ func redirectLegacy(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, status)
 }
 
-func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
-	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
-		session := r.Context().Value(sessionKey{}).(*store.Session)
-		if session.User.Role != auth.RoleAdmin {
-			data := s.viewDataFor(r, session)
-			data.Error = s.tr(r, "error.admin_required")
-			s.render(w, r, http.StatusForbidden, "error.html", data)
-			return
-		}
-		if r.Method == http.MethodPost && !s.validCSRF(r, session.CSRFToken) {
-			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
-			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
-			data := s.viewDataFor(r, session)
-			data.Error = s.tr(r, "error.csrf_invalid")
-			s.render(w, r, http.StatusForbidden, "error.html", data)
-			return
-		}
-		next(w, r)
-	})
-}
-
-// requireCSRF guards a POST from an authenticated user. It is the member-level
-// counterpart of the check baked into requireAdmin and answers JSON because
-// the passkey endpoints are called from fetch().
+// requireCSRF guards a POST from an authenticated user. It is the
+// non-permission-specific counterpart of requirePermissionCSRF and answers
+// JSON because the passkey endpoints are called from fetch().
 func (s *Server) requireCSRF(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
@@ -833,9 +879,10 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		if !def.Enabled {
 			continue
 		}
-		// Cards follow the actor's role; a member never sees services they
-		// cannot open (the admin's view-as target does not change that).
-		if !def.AllowsRole(session.User.Role) {
+		// Cards follow the actor's permissions and roles; a member never
+		// sees services they cannot open (the admin's view-as target does
+		// not change that).
+		if !s.allowsService(session, def) {
 			continue
 		}
 		if service, err := s.store.GetServiceByName(r.Context(), def.Name); err == nil && !service.Enabled {
@@ -896,9 +943,10 @@ func (s *Server) handleServiceAlias(path string) http.HandlerFunc {
 func (s *Server) handleRootSwitch(def config.ServiceDef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
-		// The role gate runs before the preference is written so a member
-		// can never pin their root to a service they may not open.
-		if !def.AllowsRole(session.User.Role) {
+		// The permission and role gates run before the preference is
+		// written so a member can never pin their root to a service they
+		// may not open.
+		if !s.allowsService(session, def) {
 			data := s.viewDataFor(r, session)
 			data.Error = s.tr(r, "error.service_forbidden", def.Title)
 			s.render(w, r, http.StatusForbidden, "error.html", data)
@@ -969,29 +1017,36 @@ func (s *Server) resolveService(r *http.Request, session *store.Session) (config
 	if session != nil && session.ViewAsUser != nil && session.ViewAsService != "" {
 		// An admin opened a specific instance; keep routing the root to
 		// that service while the view-as session is active.
-		if def, ok := s.cfg.ServiceByName(session.ViewAsService); ok && def.RootCapable && def.Enabled && def.AllowsRole(session.User.Role) {
+		if def, ok := s.cfg.ServiceByName(session.ViewAsService); ok && def.RootCapable && def.Enabled && def.AllowsAnyRole(actorRoles(session)) {
 			return def, path, false, ""
 		}
 	}
 	if session != nil && effectiveUser(session).DefaultRoot != "" {
-		if def, ok := s.cfg.ServiceByName(effectiveUser(session).DefaultRoot); ok && def.RootCapable && def.Enabled && def.AllowsRole(session.User.Role) {
+		if def, ok := s.cfg.ServiceByName(effectiveUser(session).DefaultRoot); ok && def.RootCapable && def.Enabled && def.AllowsAnyRole(actorRoles(session)) {
 			return def, path, false, ""
 		}
 	}
-	if def, ok := s.cfg.DefaultRoot(); ok && def.AllowsRole(actorRole(session)) {
+	if def, ok := s.cfg.DefaultRoot(); ok && def.AllowsAnyRole(actorRoles(session)) {
 		return def, path, false, ""
 	}
 	return config.ServiceDef{}, "", false, ""
 }
 
-// actorRole is the role service access is decided on. It is always the
-// signed-in user's own role; the view-as target only changes whose
-// containers are proxied, never what the actor may reach.
-func actorRole(session *store.Session) string {
+// allowsService is the single service gate used by the launcher, aliases and
+// the proxy: the actor needs service.open and one of their role names must be
+// listed in the service definition (an empty list allows any signed-in user).
+func (s *Server) allowsService(session *store.Session, def config.ServiceDef) bool {
+	return sessionCan(session, perms.ServiceOpen) && def.AllowsAnyRole(actorRoles(session))
+}
+
+// actorRoles is the role set service access is decided on. It is always the
+// signed-in user's own roles; the view-as target only changes whose containers
+// are proxied, never what the actor may reach.
+func actorRoles(session *store.Session) []string {
 	if session == nil {
-		return ""
+		return nil
 	}
-	return session.User.Role
+	return session.RoleNames
 }
 
 // handleRootServiceWorker answers the PWA service worker URL of root services

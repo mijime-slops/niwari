@@ -6,6 +6,7 @@
   </div>
   <div class="page-actions">
     <span class="pill">{{.TF "admin.summary" (len .Users) (countInstances .Instances "running") (countInstances .Instances "stopped")}}</span>
+    {{if .CanRoleManage}}<a class="button ghost" href="/niwari/admin/roles"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg><span class="btn-label">{{.T "admin.roles.open"}}</span></a>{{end}}
     <a class="button ghost" href="/niwari/admin" title="{{.T "admin.reload"}}" aria-label="{{.T "admin.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "admin.reload"}}</span></a>
   </div>
 </div>
@@ -23,7 +24,7 @@
   </div>
 </section>{{end}}
 
-<section class="card">
+{{if .CanUserManage}}<section class="card">
   <div class="section-head">
     <div>
       <h2>{{.T "admin.create.heading"}}{{.Hint "admin.create.sub"}}</h2>
@@ -35,9 +36,28 @@
     <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
     <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "admin.create.submit"}}</span></button>
   </form>
-</section>
+</section>{{end}}
 
-<section class="card">
+{{if .CanRoleManage}}<section class="card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "admin.roles.heading"}}{{.Hint "admin.roles.sub"}}</h2>
+    </div>
+    <span class="count-chip">{{.TF "roles.count" (len .Roles)}}</span>
+  </div>
+  <div class="table-wrap"><table class="data-table role-summary-table">
+    <thead><tr><th>{{.T "roles.col.name"}}</th><th>{{.T "roles.col.kind"}}</th><th>{{.T "roles.col.permissions"}}</th><th>{{.T "roles.col.members"}}</th><th></th></tr></thead>
+    <tbody>{{range .Roles}}<tr>
+      <td><span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .Name}}</span><span class="identity-name">{{.Name}}</span></span></td>
+      <td>{{if .Builtin}}<span class="badge">{{$.T "roles.kind.builtin"}}</span>{{else}}<span class="badge active">{{$.T "roles.kind.custom"}}</span>{{end}}</td>
+      <td><span class="mono-sm">{{$.TF "roles.permission_count" .PermissionCount}}</span></td>
+      <td><span class="mono-sm">{{$.TF "roles.member_count" .MemberCount}}</span></td>
+      <td class="actions"><a class="act" href="/niwari/admin/roles/{{.ID}}" title="{{$.T "roles.open"}}" aria-label="{{$.TF "roles.open_named" .Name}}"><span class="btn-label">{{$.T "roles.open"}}</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron"/></svg></a></td>
+    </tr>{{end}}</tbody>
+  </table></div>
+</section>{{end}}
+
+{{if or .CanUserRead .CanRoleManage .CanUserManage}}<section class="card">
   <div class="section-head">
     <div>
       <h2>{{.T "admin.users.heading"}}{{.Hint "admin.users.sub"}}</h2>
@@ -55,9 +75,9 @@
       <td class="actions"><a class="act primary" href="/niwari/admin/users/{{.User.ID}}" title="{{$.T "admin.users.detail"}}" aria-label="{{$.TF "admin.users.detail_named" .User.Username}}"><span class="btn-label">{{$.T "admin.users.detail"}}</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron"/></svg></a></td>
     </tr>{{else}}<tr><td colspan="6"><div class="empty">{{$.T "admin.users.empty"}}</div></td></tr>{{end}}</tbody>
   </table></div>
-</section>
+</section>{{end}}
 
-<section class="card" id="audit">
+{{if .CanLogsView}}<section class="card" id="audit">
   <div class="section-head">
     <div>
       <h2>{{.T "admin.audit.heading"}}{{.Hint "admin.audit.sub"}}</h2>
@@ -77,4 +97,5 @@
     </tr>{{else}}<tr><td colspan="4"><div class="empty">{{$.T "admin.audit.empty"}}</div></td></tr>{{end}}</tbody>
   </table></div>
 </section>
+{{end}}
 {{end}}

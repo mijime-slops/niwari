@@ -1,0 +1,136 @@
+{{define "title"}}{{.T "roles.title"}}{{end}}
+{{define "content"}}
+{{if .Role}}
+<div class="page-head">
+  <div>
+    <a class="link back-link" href="/niwari/admin/roles">{{.T "roles.back"}}</a>
+    <h1 class="detail-title">{{.Role.Name}}
+      {{if .Role.Builtin}}<span class="badge">{{.T "roles.kind.builtin"}}</span>{{else}}<span class="badge active">{{.T "roles.kind.custom"}}</span>{{end}}
+      <span class="count-chip">{{.TF "roles.permission_count" .RoleEditor.Count}}</span>
+    </h1>
+  </div>
+  <div class="page-actions">
+    <a class="button ghost" href="/niwari/admin/roles/{{.Role.ID}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "roles.reload"}}</span></a>
+  </div>
+</div>
+
+{{if .RoleEditor.Disabled}}
+<section class="card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "roles.builtin.admin.heading"}}</h2>
+    </div>
+    <span class="badge warn">{{.T "roles.immutable"}}</span>
+  </div>
+  <p class="muted">{{.T "roles.builtin.admin.body"}}</p>
+  {{template "permission_checkboxes" .RoleEditor}}
+</section>
+{{else}}
+<form method="post" action="/niwari/admin/roles/{{.Role.ID}}" class="role-form">
+  {{.CSRF}}
+  <section class="card">
+    <div class="section-head">
+      <div>
+        <h2>{{.T "roles.detail.heading"}}</h2>
+      </div>
+      {{if .Role.Builtin}}<span class="badge">{{.T "roles.kind.builtin"}}</span>{{end}}
+    </div>
+    {{if .Role.Builtin}}
+    <dl class="kv">
+      <div class="kv-row"><dt>{{.T "roles.col.name"}}</dt><dd class="mono-sm">{{.Role.Name}}</dd></div>
+      <div class="kv-row"><dt>{{.T "roles.col.kind"}}</dt><dd><span class="badge">{{.T "roles.kind.builtin"}}</span></dd></div>
+    </dl>
+    {{else}}
+    <div class="role-meta">
+      <label class="field"><span>{{.T "roles.col.name"}}</span><input name="name" value="{{.Role.Name}}" pattern="[a-z][a-z0-9_\-]{1,31}" required></label>
+      <label class="field"><span>{{.T "roles.col.description"}}</span><input name="description" value="{{.Role.Description}}" maxlength="200"></label>
+    </div>
+    {{end}}
+  </section>
+  <section class="card">
+    <div class="section-head">
+      <div>
+        <h2>{{.T "roles.permissions.heading"}}</h2>
+      </div>
+      <span class="count-chip">{{.TF "roles.permission_count" .RoleEditor.Count}}</span>
+    </div>
+    {{template "permission_checkboxes" .RoleEditor}}
+    <div class="form-actions">
+      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{.T "roles.save"}}</span></button>
+    </div>
+  </section>
+</form>
+{{end}}
+
+<section class="card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "roles.members.heading"}}</h2>
+    </div>
+    <span class="count-chip">{{.TF "roles.member_count" (len .RoleMembers)}}</span>
+  </div>
+  <div class="perm-members">{{range .RoleMembers}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .}}</span><span class="identity-name">{{.}}</span></span>{{else}}<span class="muted">{{.T "roles.members.empty"}}</span>{{end}}</div>
+</section>
+
+{{if .RoleDeletable}}
+<section class="card danger-card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "roles.delete.heading"}}</h2>
+    </div>
+  </div>
+  <form method="post" action="/niwari/admin/roles/{{.Role.ID}}/delete" class="inline" data-confirm="{{.T "roles.delete.confirm"}}">
+    {{.CSRF}}
+    <button type="submit" class="button danger"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{.T "roles.delete.action"}}</span></button>
+  </form>
+</section>
+{{end}}
+{{else}}
+<div class="page-head">
+  <div>
+    <a class="link back-link" href="/niwari/admin">{{.T "roles.back_admin"}}</a>
+    <h1>{{.T "roles.heading"}}{{.Hint "roles.sub"}}</h1>
+  </div>
+  <div class="page-actions">
+    <span class="pill">{{.TF "roles.count" (len .Roles)}}</span>
+  </div>
+</div>
+
+<section class="card">
+  <div class="section-head">
+    <div>
+      <h2>{{.T "roles.list.heading"}}</h2>
+    </div>
+  </div>
+  <div class="table-wrap"><table class="data-table roles-table">
+    <thead><tr><th>{{.T "roles.col.name"}}</th><th>{{.T "roles.col.kind"}}</th><th>{{.T "roles.col.permissions"}}</th><th>{{.T "roles.col.members"}}</th><th></th></tr></thead>
+    <tbody>{{range .Roles}}<tr>
+      <td><span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .Name}}</span><span class="identity-name">{{.Name}}</span></span>{{if .Description}}<span class="audit-detail">{{.Description}}</span>{{end}}</td>
+      <td>{{if .Builtin}}<span class="badge">{{$.T "roles.kind.builtin"}}</span>{{else}}<span class="badge active">{{$.T "roles.kind.custom"}}</span>{{end}}</td>
+      <td><span class="mono-sm">{{$.TF "roles.permission_count" .PermissionCount}}</span></td>
+      <td><span class="mono-sm">{{$.TF "roles.member_count" .MemberCount}}</span></td>
+      <td class="actions"><a class="act primary" href="/niwari/admin/roles/{{.ID}}" title="{{$.T "roles.open"}}" aria-label="{{$.TF "roles.open_named" .Name}}"><span class="btn-label">{{$.T "roles.open"}}</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron"/></svg></a></td>
+    </tr>{{else}}<tr><td colspan="5"><div class="empty">{{$.T "roles.empty"}}</div></td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+
+<form method="post" action="/niwari/admin/roles" class="role-form">
+  {{.CSRF}}
+  <section class="card">
+    <div class="section-head">
+      <div>
+        <h2>{{.T "roles.create.heading"}}</h2>
+      </div>
+    </div>
+    <div class="role-meta">
+      <label class="field"><span>{{.T "roles.col.name"}}</span><input name="name" placeholder="ops" pattern="[a-z][a-z0-9_\-]{1,31}" required></label>
+      <label class="field"><span>{{.T "roles.col.description"}}</span><input name="description" maxlength="200"></label>
+    </div>
+    {{template "permission_checkboxes" .RoleEditor}}
+    <div class="form-actions">
+      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "roles.create.submit"}}</span></button>
+    </div>
+  </section>
+</form>
+{{end}}
+{{end}}

@@ -149,6 +149,21 @@ func (d ServiceDef) AllowsRole(role string) bool {
 	return slices.Contains(d.Roles, role)
 }
 
+// AllowsAnyRole reports whether any of the user's role names may open the
+// service. A user's role names are the default role's name plus every assigned
+// role, so services.toml can gate on custom roles without extra configuration.
+func (d ServiceDef) AllowsAnyRole(roles []string) bool {
+	if len(d.Roles) == 0 {
+		return true
+	}
+	for _, role := range roles {
+		if slices.Contains(d.Roles, role) {
+			return true
+		}
+	}
+	return false
+}
+
 // BasicCredential returns the fixed credential the gateway injects into
 // every request for a proxy service with auth = "basic". ok is false when
 // the service uses no injected credential (container services resolve

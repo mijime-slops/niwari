@@ -148,6 +148,17 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "no service is mounted here")
 		return
 	}
+	if !s.allowsService(session, def) {
+		s.log.Warn("service permission denied", "user", session.User.Username, "user_id", session.UserID, "service", def.Name, "actor_roles", actorRoles(session), "method", r.Method, "path", r.URL.Path)
+		if isNavigation(r) {
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.service_forbidden", def.Title)
+			s.render(w, r, http.StatusForbidden, "error.html", data)
+			return
+		}
+		writeJSONError(w, http.StatusForbidden, s.tr(r, "error.service_forbidden", def.Title))
+		return
+	}
 	// Proxy services own no container; everything below is the per-instance
 	// container flow.
 	if def.Kind == config.ServiceKindProxy {
@@ -276,16 +287,6 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 // through untouched, and so do the upstream's Set-Cookie headers.
 func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def config.ServiceDef, trimmed string, matchedMount bool) {
 	session := sessionFrom(r)
-	if !def.AllowsRole(session.User.Role) {
-		if isNavigation(r) {
-			data := s.viewDataFor(r, session)
-			data.Error = s.tr(r, "error.service_forbidden", def.Title)
-			s.render(w, r, http.StatusForbidden, "error.html", data)
-			return
-		}
-		writeJSONError(w, http.StatusForbidden, s.tr(r, "error.service_forbidden", def.Title))
-		return
-	}
 	if !def.Enabled {
 		s.log.Warn("disabled proxy service requested", "user", session.UserID, "service", def.Name)
 		data := s.viewDataFor(r, session)
