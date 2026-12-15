@@ -174,15 +174,12 @@ type viewData struct {
 	RoleDeletable bool
 
 	// Per-user permission editor on the account detail page.
-	UserDefaultRoles    []string
-	UserRoleChoices     []store.Role
-	UserRoleIDs         []string
-	UserOverrides       map[string]string
-	UserOverrideItems   []permissionOverrideItem
-	UserOverrideChoices []permissionOptionGroup
-	UserEffectiveItems  []permissionStatusItem
-	UserEffectiveCount  int
-	RoleNew             bool
+	UserDefaultRoles   []string
+	UserRoleChoices    []store.Role
+	UserRoleIDs        []string
+	UserEffectiveItems []permissionStatusItem
+	UserEffectiveCount int
+	RoleNew            bool
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {

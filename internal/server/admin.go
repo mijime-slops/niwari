@@ -136,7 +136,7 @@ func (s *Server) fillAdminUser(r *http.Request, data *viewData, user *store.User
 }
 
 // fillUserPermissionEditor prepares the per-user default role, role assignment
-// and exception-only override editor.
+// and tappable effective-permission chips.
 func (s *Server) fillUserPermissionEditor(r *http.Request, data *viewData, user *store.User) {
 	ctx := r.Context()
 	model, err := s.loadAccessModel(ctx)
@@ -165,13 +165,9 @@ func (s *Server) fillUserPermissionEditor(r *http.Request, data *viewData, user 
 		overrides[permission] = effect
 	}
 
-	exceptions, choices, effective := permissionOverrideEditorFor(languageFrom(r), access, overrides)
 	data.UserRoleChoices = custom
 	data.UserRoleIDs = assignedIDs
-	data.UserOverrides = overrides
-	data.UserOverrideItems = exceptions
-	data.UserOverrideChoices = choices
-	data.UserEffectiveItems = effective
+	data.UserEffectiveItems = permissionStatusItemsFor(languageFrom(r), access, overrides)
 	data.UserEffectiveCount = len(access.Permissions)
 }
 

@@ -1590,8 +1590,7 @@ tbody tr:hover {
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.perm-toggle input[type="checkbox"],
-.override-toggle input[type="checkbox"] {
+.perm-toggle input[type="checkbox"] {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1637,13 +1636,11 @@ tbody tr:hover {
 }
 
 .perm-toggle:active,
-.perm-role:active,
-.override-toggle:active {
+.perm-role:active {
   transform: scale(0.98);
 }
 
-.perm-toggle:focus-within,
-.override-toggle:focus-within {
+.perm-toggle:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -1729,231 +1726,207 @@ tbody tr:hover {
   overflow-wrap: anywhere;
 }
 
-.override-list {
+.perm-chip-editor {
+  min-width: 0;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.perm-chip-editor-head {
   display: grid;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+
+.perm-chip-editor-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.perm-chip-editor-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.perm-chip-list {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
 
-.override-list .empty {
-  padding: 14px 10px;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius-sm);
-}
-
-.override-row {
-  display: flex;
+.perm-chip {
+  display: inline-flex;
   align-items: stretch;
   min-width: 0;
   max-width: 100%;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
-  background: var(--surface);
-  transition: background-color 120ms ease, border-color 120ms ease;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.35;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.override-row[hidden],
-.override-list .empty[hidden] {
-  display: none;
-}
-
-.override-row.is-allow,
-.override-row:has(input[type="checkbox"]:checked) {
+.perm-chip.is-allow {
   border-color: var(--accent-line);
   background: var(--accent-soft);
+  color: var(--accent);
 }
 
-.override-row.is-deny,
-.override-row:has(input[type="checkbox"]:not(:checked)) {
+.perm-chip.is-allow.is-override {
+  border-color: var(--accent);
+}
+
+.perm-chip.is-deny {
+  border-color: var(--line);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.perm-chip.is-deny.is-override {
   border-color: var(--danger-line);
   background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
-.override-toggle {
-  position: relative;
-  flex: 1;
-  display: flex;
+.perm-chip-toggle {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 40px;
+  gap: 6px;
   min-width: 0;
-  padding: 8px 12px;
-  border-radius: 999px 0 0 999px;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.35;
+  min-height: 34px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  line-height: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
-.override-name {
-  flex: 1;
+.perm-chip.is-override .perm-chip-toggle {
+  border-radius: 999px 0 0 999px;
+}
+
+.perm-chip-toggle:hover {
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+}
+
+.perm-chip-toggle:hover .perm-chip-label {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.perm-chip-toggle:active,
+.perm-chip-clear:active {
+  opacity: 0.72;
+}
+
+.perm-chip-label {
   min-width: 0;
-  color: var(--text);
-  font-size: 13px;
   font-weight: 500;
   overflow-wrap: anywhere;
 }
 
-.override-state {
+.perm-chip-effect {
   flex: none;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
 
-.override-state-allow,
-.override-state-deny {
-  display: none;
-}
-
-.override-toggle.is-allow .override-state-allow {
-  display: inline;
-}
-
-.override-toggle.is-deny .override-state-deny {
-  display: inline;
-}
-
-.override-toggle:has(input[type="checkbox"]:checked) .override-state-allow {
-  display: inline;
-}
-
-.override-toggle:has(input[type="checkbox"]:checked) .override-state-deny {
-  display: none;
-}
-
-.override-toggle:has(input[type="checkbox"]:not(:checked)) .override-state-allow {
-  display: none;
-}
-
-.override-toggle:has(input[type="checkbox"]:not(:checked)) .override-state-deny {
-  display: inline;
-}
-
-.override-row.is-allow .override-state,
-.override-row:has(input[type="checkbox"]:checked) .override-state {
+.perm-chip.is-allow .perm-chip-effect {
   color: var(--accent);
 }
 
-.override-row.is-deny .override-state,
-.override-row:has(input[type="checkbox"]:not(:checked)) .override-state {
+.perm-chip.is-deny .perm-chip-effect {
   color: var(--danger-text);
 }
 
-.override-remove {
+.perm-chip-source {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.perm-chip.is-override .perm-chip-source {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.perm-chip.is-deny.is-override .perm-chip-source {
+  background: var(--danger);
+}
+
+.perm-chip-clear {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 40px;
-  min-height: 40px;
+  width: 32px;
+  min-height: 34px;
   padding: 0;
   border: 0;
-  border-left: 1px solid transparent;
+  border-left: 1px solid var(--line);
   border-radius: 0 999px 999px 0;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
 }
 
-.override-remove:hover {
+.perm-chip-clear[hidden] {
+  display: none;
+}
+
+.perm-chip.is-allow .perm-chip-clear {
+  border-left-color: var(--accent-line);
+  color: var(--accent);
+}
+
+.perm-chip.is-deny.is-override .perm-chip-clear {
+  border-left-color: var(--danger-line);
+  color: var(--danger-text);
+}
+
+.perm-chip-clear:hover {
+  border-color: var(--line);
   background: var(--surface-hover);
   color: var(--danger);
 }
 
-.override-remove:focus-visible {
+.perm-chip.is-allow .perm-chip-clear:hover {
+  border-left-color: var(--accent-line);
+}
+
+.perm-chip.is-deny.is-override .perm-chip-clear:hover {
+  border-left-color: var(--danger-line);
+}
+
+.perm-chip-clear:focus-visible {
   outline-offset: -3px;
 }
 
-.override-remove .icon {
-  width: 14px;
-  height: 14px;
-}
-
-.override-add {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 110px) auto;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.override-add select {
-  width: 100%;
-  min-width: 0;
-}
-
-.override-add .button {
-  white-space: nowrap;
-}
-
-.effective-box {
-  min-width: 0;
-  margin-top: 12px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-}
-
-.effective-box > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 38px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-  list-style: none;
-  cursor: pointer;
-}
-
-.effective-box > summary::-webkit-details-marker {
-  display: none;
-}
-
-.effective-box > summary::before {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-right: 2px;
-  border-right: 1.6px solid var(--muted);
-  border-bottom: 1.6px solid var(--muted);
-  transform: rotate(-45deg);
-  transition: transform 120ms ease;
-}
-
-.effective-box[open] > summary::before {
-  transform: rotate(45deg);
-}
-
-.effective-box > summary > span:first-child {
-  flex: 1;
-  min-width: 0;
-}
-
-.perm-chip-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 4px;
-}
-
-.perm-chip {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: 3px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-subtle);
-  color: var(--faint);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.perm-chip.effective {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent);
+.perm-chip-clear .icon {
+  width: 12px;
+  height: 12px;
 }
 
 /* ---------- Summary lists ---------- */
@@ -2251,18 +2224,6 @@ tbody tr:hover {
     grid-column: 2;
     grid-row: 1;
   }
-
-  .override-add {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 120px);
-  }
-
-  .override-add .override-permission {
-    grid-column: 1 / -1;
-  }
-
-  .override-add .button {
-    width: 100%;
-  }
 }
 
 @media (max-width: 640px) {
@@ -2315,18 +2276,17 @@ tbody tr:hover {
 
   .perm-toggle,
   .perm-role,
-  .override-toggle,
-  .override-remove {
+  .perm-chip-toggle,
+  .perm-chip-clear {
     min-height: 44px;
   }
 
   .perm-toggle input[type="checkbox"],
-  .override-toggle input[type="checkbox"],
   .perm-role input[type="checkbox"] {
     min-height: 0;
   }
 
-  .override-remove {
+  .perm-chip-clear {
     width: 44px;
   }
 

@@ -30,6 +30,7 @@ var (
 // userAccess is one user's resolved authorization state.
 type userAccess struct {
 	Permissions perms.Set
+	Inherited   perms.Set // role-derived permissions before user overrides
 	RoleNames   []string
 }
 
@@ -164,7 +165,11 @@ func (m *accessModel) accessFor(user store.User) userAccess {
 	}
 	sort.Strings(allows)
 	sort.Strings(denies)
-	return userAccess{Permissions: perms.Resolve(roles, allows, denies), RoleNames: roleNames}
+	return userAccess{
+		Permissions: perms.Resolve(roles, allows, denies),
+		Inherited:   perms.Resolve(roles, nil, nil),
+		RoleNames:   roleNames,
+	}
 }
 
 // setDefaultRole proposes a default role change without writing it.
@@ -461,54 +466,36 @@ func permissionEditorFor(lang string, selected []string) *permissionEditor {
 	return editor
 }
 
-// permissionOverrideItem is one explicit per-user exception in the override
-// list. Inherited permissions are intentionally not listed.
-type permissionOverrideItem struct {
-	ID     string
-	Label  string
-	Effect string
-}
-
-// permissionOption is one permission offered by the "add override" picker.
-type permissionOption struct {
-	ID    string
-	Label string
-}
-
-type permissionOptionGroup struct {
-	Label string
-	Items []permissionOption
-}
-
-// permissionStatusItem is one entry in the collapsed effective-permissions
-// summary on the user detail page.
+// permissionStatusItem is one tappable effective-permission chip on the user
+// detail page. Effective is the resolved outcome, Inherited is the role-only
+// outcome used when an override is cleared, and Override is the explicit
+// per-user effect ("", "allow" or "deny").
 type permissionStatusItem struct {
 	ID        string
 	Label     string
 	Effective bool
+	Inherited bool
+	Override  string
 }
 
-// permissionOverrideEditorFor builds the exception-only override list, the
-// grouped permission choices for adding an exception, and the full effective
-// status list shown in the collapsed summary.
-func permissionOverrideEditorFor(lang string, access userAccess, overrides map[string]string) ([]permissionOverrideItem, []permissionOptionGroup, []permissionStatusItem) {
-	exceptions := make([]permissionOverrideItem, 0, len(overrides))
-	choices := make([]permissionOptionGroup, 0, len(perms.Groups))
+// permissionStatusItemsFor builds the full effective-permission chip list.
+// Every permission is represented so any of them can be toggled without a
+// separate picker.
+func permissionStatusItemsFor(lang string, access userAccess, overrides map[string]string) []permissionStatusItem {
 	status := make([]permissionStatusItem, 0, len(perms.Catalog()))
-	for _, group := range perms.Groups {
-		entry := permissionOptionGroup{Label: translate(lang, "perm.group."+group)}
-		for _, id := range perms.IDsByGroup(group) {
-			label := translate(lang, "perm."+id)
-			status = append(status, permissionStatusItem{ID: id, Label: label, Effective: access.Permissions[id]})
-			if effect := overrides[id]; effect != "" {
-				exceptions = append(exceptions, permissionOverrideItem{ID: id, Label: label, Effect: effect})
-				continue
-			}
-			entry.Items = append(entry.Items, permissionOption{ID: id, Label: label})
+	for _, def := range perms.Catalog() {
+		id := def.ID
+		effect := overrides[id]
+		if effect != "allow" && effect != "deny" {
+			effect = ""
 		}
-		if len(entry.Items) > 0 {
-			choices = append(choices, entry)
-		}
+		status = append(status, permissionStatusItem{
+			ID:        id,
+			Label:     translate(lang, "perm."+id),
+			Effective: access.Permissions[id],
+			Inherited: access.Inherited[id],
+			Override:  effect,
+		})
 	}
-	return exceptions, choices, status
+	return status
 }

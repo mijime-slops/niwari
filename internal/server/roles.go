@@ -299,10 +299,8 @@ func readRolePermissions(r *http.Request) ([]string, error) {
 	return perms.Sort(values), nil
 }
 
-// readUserOverrides reads the exception-only override editor. "inherit" or an
-// absent field means no override; allow and deny are stored. The add picker
-// merges one new exception into the same submission so the page works without
-// client-side scripting.
+// readUserOverrides reads the tappable permission chips. "inherit" or an
+// absent field means no override; allow and deny are stored.
 func readUserOverrides(r *http.Request) (map[string]string, error) {
 	overrides := make(map[string]string)
 	for _, def := range perms.Catalog() {
@@ -313,17 +311,6 @@ func readUserOverrides(r *http.Request) (map[string]string, error) {
 		default:
 			return nil, errors.New("invalid override")
 		}
-	}
-	addPermission := strings.TrimSpace(r.FormValue("add_permission"))
-	if addPermission != "" {
-		if addPermission == perms.All || !perms.Valid(addPermission) {
-			return nil, errors.New("invalid override")
-		}
-		addEffect := strings.TrimSpace(r.FormValue("add_effect"))
-		if addEffect != "allow" && addEffect != "deny" {
-			return nil, errors.New("invalid override")
-		}
-		overrides[addPermission] = addEffect
 	}
 	return overrides, nil
 }

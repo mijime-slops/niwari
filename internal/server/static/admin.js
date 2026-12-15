@@ -165,38 +165,66 @@ document.querySelectorAll("[data-perm-editor]").forEach((editor) => {
   });
 });
 
-// Per-user override chips toggle between allow and deny on tap; the trailing
-// remove button clears the exception back to role inheritance before saving.
-document.querySelectorAll("[data-override-row]").forEach((row) => {
-  const toggle = row.querySelector("[data-override-toggle]");
-  const allow = row.querySelector("[data-override-allow]");
-  const deny = row.querySelector("[data-override-deny]");
-  const remove = row.querySelector("[data-override-remove]");
-  if (!(toggle instanceof HTMLElement) || !(allow instanceof HTMLInputElement) || !(deny instanceof HTMLInputElement)) return;
+// Per-user permission chips: tapping a chip flips its effective permission by
+// setting the opposite override; the clear button returns it to role inherit.
+document.querySelectorAll("[data-perm-chip-list]").forEach((list) => {
+  const chips = Array.from(list.querySelectorAll("[data-perm-chip]"));
+  const labels = {
+    allow: list.dataset.labelAllow || "Allow",
+    deny: list.dataset.labelDeny || "Deny",
+    override: list.dataset.labelOverride || "Override",
+    inherit: list.dataset.labelInherit || "Inherit",
+  };
+  const counter = document.querySelector("[data-effective-count]");
 
-  const sync = () => {
-    const allowed = allow.checked;
-    row.classList.toggle("is-allow", allowed);
-    row.classList.toggle("is-deny", !allowed);
-    toggle.classList.toggle("is-allow", allowed);
-    toggle.classList.toggle("is-deny", !allowed);
-    toggle.setAttribute("aria-pressed", allowed ? "true" : "false");
+  const syncCount = () => {
+    if (!(counter instanceof HTMLElement)) return;
+    const count = chips.filter((chip) => chip.dataset.effective === "true").length;
+    const template = counter.dataset.countTemplate || "%d";
+    counter.textContent = template.replace("%d", String(count));
   };
 
-  allow.addEventListener("change", sync);
+  const setChip = (chip, override) => {
+    let effective = chip.dataset.inherited === "true";
+    if (override === "allow") effective = true;
+    else if (override === "deny") effective = false;
 
-  if (remove instanceof HTMLButtonElement) {
-    remove.addEventListener("click", () => {
-      allow.checked = false;
-      allow.disabled = true;
-      deny.value = "inherit";
-      row.hidden = true;
-      const list = row.closest("[data-override-list]");
-      if (list) {
-        const hasRows = Array.from(list.querySelectorAll("[data-override-row]")).some((item) => !item.hidden);
-        const empty = list.querySelector("[data-override-empty]");
-        if (empty) empty.hidden = hasRows;
-      }
-    });
-  }
+    chip.dataset.override = override;
+    chip.dataset.effective = effective ? "true" : "false";
+    chip.classList.toggle("is-allow", effective);
+    chip.classList.toggle("is-deny", !effective);
+    chip.classList.toggle("is-override", override !== "inherit");
+    chip.classList.toggle("is-inherited", override === "inherit");
+    const toggle = chip.querySelector("[data-perm-chip-toggle]");
+    if (toggle instanceof HTMLElement) toggle.setAttribute("aria-pressed", effective ? "true" : "false");
+    const effect = chip.querySelector("[data-perm-chip-effect]");
+    if (effect) effect.textContent = effective ? labels.allow : labels.deny;
+    const source = chip.querySelector("[data-perm-chip-source]");
+    if (source) source.textContent = override === "inherit" ? labels.inherit : labels.override;
+    const input = chip.querySelector("[data-perm-override-input]");
+    if (input instanceof HTMLInputElement) input.value = override;
+    const clear = chip.querySelector("[data-perm-chip-clear]");
+    if (clear instanceof HTMLElement) clear.hidden = override === "inherit";
+  };
+
+  chips.forEach((chip) => {
+    const toggle = chip.querySelector("[data-perm-chip-toggle]");
+    const clear = chip.querySelector("[data-perm-chip-clear]");
+    if (toggle instanceof HTMLButtonElement) {
+      toggle.addEventListener("click", () => {
+        if (chip.dataset.effective === "true") {
+          setChip(chip, "deny");
+        } else {
+          setChip(chip, "allow");
+        }
+        syncCount();
+      });
+    }
+    if (clear instanceof HTMLButtonElement) {
+      clear.addEventListener("click", () => {
+        setChip(chip, "inherit");
+        syncCount();
+      });
+    }
+  });
 });

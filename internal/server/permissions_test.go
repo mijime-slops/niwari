@@ -248,20 +248,25 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(detail, `action="/niwari/admin/users/`+memberID+`/roles"`) {
 		t.Fatalf("permission form missing: %d", resp.StatusCode)
 	}
-	if !strings.Contains(detail, `name="add_permission"`) ||
-		!strings.Contains(detail, `value="`+perms.ShellExec+`"`) {
-		t.Fatal("override picker is missing permission choices")
+	if got := strings.Count(detail, `data-perm-chip data-permission="`); got != len(perms.Catalog()) {
+		t.Fatalf("user permission chips = %d, want %d", got, len(perms.Catalog()))
 	}
-	if strings.Contains(detail, `name="override.`+perms.ShellExec+`"`) {
-		t.Fatal("inherited permission should not have an inline override field")
+	if !strings.Contains(detail, `name="override.`+perms.ShellExec+`" value="inherit"`) {
+		t.Fatal("inherited permission should still submit its inherit state")
+	}
+	if strings.Contains(detail, `name="add_permission"`) || strings.Contains(detail, `name="add_effect"`) {
+		t.Fatal("separate override add picker should be removed")
+	}
+	if strings.Contains(detail, `data-override-row`) {
+		t.Fatal("separate exception list should be removed")
 	}
 	if !strings.Contains(detail, `perm-chip-list`) {
-		t.Fatal("user permissions should keep an effective-permission summary")
+		t.Fatal("user permissions should keep the tappable effective-permission chips")
 	}
 	csrf = csrfFrom(t, detail)
 	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
 		"default_role": {auth.RoleMember}, "role": {role.ID}, "csrf": {csrf},
-		"add_permission": {perms.ShellExec}, "add_effect": {"deny"},
+		"override." + perms.ShellExec: {"deny"},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("assign role = %d %s", resp.StatusCode, body)
@@ -270,15 +275,10 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if len(overrides) != 1 || overrides[0].Permission != perms.ShellExec || overrides[0].Effect != "deny" {
 		t.Fatalf("override was not saved: %+v", overrides)
 	}
-	if !strings.Contains(body, `class="override-row is-deny" data-override-row`) ||
-		!strings.Contains(body, `class="override-toggle is-deny" aria-pressed="false"`) ||
-		!strings.Contains(body, `data-override-allow name="override.`+perms.ShellExec+`" value="allow">`) ||
-		!strings.Contains(body, `data-override-deny`) ||
-		!strings.Contains(body, `data-override-remove aria-label="シェル実行を継承に戻す"`) {
-		t.Fatalf("saved exception is not listed as a tappable chip: %s", body)
-	}
-	if strings.Contains(body, `<option value="`+perms.ShellExec+`">`) {
-		t.Fatal("already overridden permission is still offered by the add picker")
+	if !strings.Contains(body, `class="perm-chip is-deny is-override" data-perm-chip data-permission="`+perms.ShellExec+`"`) ||
+		!strings.Contains(body, `name="override.`+perms.ShellExec+`" value="deny"`) ||
+		!strings.Contains(body, `aria-label="シェル実行を継承に戻す" title="継承">`) {
+		t.Fatalf("saved override is not shown as a tappable deny chip: %s", body)
 	}
 
 	// The audit row names the actor and the target and records the change.
@@ -369,24 +369,26 @@ func TestPermissionEditorsUseCompactExceptionAndAccordionLayout(t *testing.T) {
 	})
 	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
 	csrf := csrfFrom(t, detail)
-	if !strings.Contains(detail, `name="override.`+perms.LogsView+`"`) ||
-		!strings.Contains(detail, `name="override.`+perms.UserRead+`"`) {
-		t.Fatalf("existing exceptions are not listed: %s", detail)
+	if got := strings.Count(detail, `data-perm-chip data-permission="`); got != len(perms.Catalog()) {
+		t.Fatalf("user permission chips = %d, want %d", got, len(perms.Catalog()))
 	}
-	if strings.Contains(detail, `name="override.`+perms.ShellExec+`"`) {
-		t.Fatal("inherited permission was rendered as an override row")
+	if !strings.Contains(detail, `class="perm-chip is-allow is-override" data-perm-chip data-permission="`+perms.LogsView+`"`) ||
+		!strings.Contains(detail, `class="perm-chip is-deny is-override" data-perm-chip data-permission="`+perms.UserRead+`"`) {
+		t.Fatalf("existing overrides are not shown on their chips: %s", detail)
+	}
+	if !strings.Contains(detail, `class="perm-chip is-allow is-inherited" data-perm-chip data-permission="`+perms.ShellExec+`"`) {
+		t.Fatalf("inherited permission is not shown as an inherited chip: %s", detail)
 	}
 	if !strings.Contains(detail, `perm-chip-list`) || !strings.Contains(detail, `>シェル実行</span>`) {
-		t.Fatalf("effective permission summary is missing: %s", detail)
+		t.Fatalf("effective permission chips are missing: %s", detail)
 	}
 
 	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
-		"default_role":               {auth.RoleMember},
-		"csrf":                       {csrf},
-		"override." + perms.LogsView: {"inherit"},
-		"override." + perms.UserRead: {"deny"},
-		"add_permission":             {perms.ShellExec},
-		"add_effect":                 {"allow"},
+		"default_role":                {auth.RoleMember},
+		"csrf":                        {csrf},
+		"override." + perms.LogsView:  {"inherit"},
+		"override." + perms.UserRead:  {"deny"},
+		"override." + perms.ShellExec: {"allow"},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("update exceptions = %d %s", resp.StatusCode, body)
@@ -433,31 +435,30 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 		perms.UserRead: "deny",
 	})
 	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
-	if !strings.Contains(detail, `class="override-row is-allow" data-override-row`) ||
-		!strings.Contains(detail, `class="override-toggle is-allow" aria-pressed="true"`) ||
-		!strings.Contains(detail, `data-override-allow name="override.`+perms.LogsView+`" value="allow" checked>`) {
-		t.Fatalf("allow exception chip does not expose its on state: %s", detail)
+	if !strings.Contains(detail, `class="perm-chip is-allow is-override" data-perm-chip data-permission="`+perms.LogsView+`"`) ||
+		!strings.Contains(detail, `class="perm-chip-toggle" data-perm-chip-toggle aria-pressed="true"`) ||
+		!strings.Contains(detail, `name="override.`+perms.LogsView+`" value="allow"`) {
+		t.Fatalf("allow override chip does not expose its on state: %s", detail)
 	}
-	if !strings.Contains(detail, `class="override-row is-deny" data-override-row`) ||
-		!strings.Contains(detail, `class="override-toggle is-deny" aria-pressed="false"`) ||
-		!strings.Contains(detail, `data-override-allow name="override.`+perms.UserRead+`" value="allow">`) {
-		t.Fatalf("deny exception chip does not expose its off state: %s", detail)
+	if !strings.Contains(detail, `class="perm-chip is-deny is-override" data-perm-chip data-permission="`+perms.UserRead+`"`) ||
+		!strings.Contains(detail, `class="perm-chip-toggle" data-perm-chip-toggle aria-pressed="false"`) ||
+		!strings.Contains(detail, `name="override.`+perms.UserRead+`" value="deny"`) {
+		t.Fatalf("deny override chip does not expose its off state: %s", detail)
 	}
-	if !strings.Contains(detail, `data-override-remove aria-label="ログ閲覧を継承に戻す"`) ||
-		!strings.Contains(detail, `data-override-remove aria-label="ユーザー閲覧を継承に戻す"`) {
-		t.Fatalf("exception chips do not include an inherit action: %s", detail)
+	if !strings.Contains(detail, `data-perm-chip-clear aria-label="ログ閲覧を継承に戻す"`) ||
+		!strings.Contains(detail, `data-perm-chip-clear aria-label="ユーザー閲覧を継承に戻す"`) {
+		t.Fatalf("override chips do not include an inherit action: %s", detail)
 	}
-	if strings.Contains(detail, `name="override.`+perms.ShellExec+`"`) {
-		t.Fatal("inherited permission was rendered as an exception chip")
+	if !strings.Contains(detail, `class="perm-chip is-allow is-inherited" data-perm-chip data-permission="`+perms.ShellExec+`"`) ||
+		!strings.Contains(detail, `name="override.`+perms.ShellExec+`" value="inherit"`) {
+		t.Fatalf("inherited permission is not rendered on its chip: %s", detail)
 	}
 
-	// A checked allow toggle submits both allow and the hidden deny fallback;
-	// the server must resolve that browser submission as allow.
 	csrf := csrfFrom(t, detail)
 	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
 		"default_role":               {auth.RoleMember},
 		"csrf":                       {csrf},
-		"override." + perms.LogsView: {"allow", "deny"},
+		"override." + perms.LogsView: {"allow"},
 		"override." + perms.UserRead: {"deny"},
 	})
 	if resp.StatusCode != http.StatusOK {
@@ -480,12 +481,12 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 		`item.classList.toggle("is-on", input.checked)`,
 		`item.setAttribute("aria-pressed", input.checked ? "true" : "false")`,
 		`counter.textContent = checked + "/" + inputs.length;`,
-		`row.classList.toggle("is-allow", allowed)`,
-		`toggle.setAttribute("aria-pressed", allowed ? "true" : "false")`,
-		`allow.checked = false;`,
-		`allow.disabled = true;`,
-		`deny.value = "inherit";`,
-		`row.hidden = true;`,
+		`chip.classList.toggle("is-allow", effective);`,
+		`chip.classList.toggle("is-override", override !== "inherit");`,
+		`toggle.setAttribute("aria-pressed", effective ? "true" : "false");`,
+		`input.value = override;`,
+		`clear.hidden = override === "inherit";`,
+		`counter.textContent = template.replace("%d", String(count));`,
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("admin.js is missing chip behavior %q", want)
@@ -501,14 +502,14 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 		`.perm-toggle:has(input:checked)`,
 		`.perm-toggle:focus-within`,
 		`.perm-toggle[hidden]`,
-		`.override-toggle:focus-within`,
-		`.override-row.is-allow`,
-		`.override-row.is-deny`,
-		`.override-row[hidden]`,
-		`.override-state-allow`,
+		`.perm-chip.is-allow`,
+		`.perm-chip.is-allow.is-override`,
+		`.perm-chip.is-deny.is-override`,
+		`.perm-chip-toggle`,
+		`.perm-chip-clear[hidden]`,
+		`.perm-chip-clear:focus-visible`,
 		`overflow-wrap: anywhere;`,
-		`.perm-toggle,` + "\n  .perm-role,\n  .override-toggle,\n  .override-remove {",
-		`.perm-toggle input[type="checkbox"],` + "\n  .override-toggle input[type=\"checkbox\"],",
+		`.perm-toggle,` + "\n  .perm-role,\n  .perm-chip-toggle,\n  .perm-chip-clear {",
 	} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("style.css is missing tappable chip rule %q", want)
@@ -560,15 +561,19 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 	}
 
 	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
-	if got := strings.Count(detail, `<span class="perm-chip`); got != len(catalog) {
-		t.Fatalf("effective permission summary renders %d chips, want %d", got, len(catalog))
+	if got := strings.Count(detail, `data-perm-chip data-permission="`); got != len(catalog) {
+		t.Fatalf("effective permission chips render %d chips, want %d", got, len(catalog))
+	}
+	if strings.Contains(detail, `name="add_permission"`) || strings.Contains(detail, `data-override-row`) {
+		t.Fatal("old override picker/list should not be rendered")
 	}
 	for _, def := range catalog {
-		if !strings.Contains(detail, `<option value="`+def.ID+`">`) {
-			t.Fatalf("override picker is missing %q", def.ID)
+		if !strings.Contains(detail, `name="override.`+def.ID+`" value="inherit"`) {
+			t.Fatalf("inherited permission %q is missing its inherit field", def.ID)
 		}
-		if strings.Contains(detail, `name="override.`+def.ID+`"`) {
-			t.Fatalf("inherited permission %q was rendered as an override row", def.ID)
+		if !strings.Contains(detail, `class="perm-chip is-allow is-inherited" data-perm-chip data-permission="`+def.ID+`"`) &&
+			!strings.Contains(detail, `class="perm-chip is-deny is-inherited" data-perm-chip data-permission="`+def.ID+`"`) {
+			t.Fatalf("inherited permission %q is not rendered as an inherited chip", def.ID)
 		}
 	}
 	csrf = csrfFrom(t, detail)
@@ -597,18 +602,15 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 	if len(stored) != len(catalog) {
 		t.Fatalf("stored overrides = %d, want %d", len(stored), len(catalog))
 	}
-	if got := strings.Count(body, `data-override-row>`); got != len(catalog) {
-		t.Fatalf("override rows = %d, want %d", got, len(catalog))
+	if got := strings.Count(body, `data-perm-chip data-permission="`); got != len(catalog) {
+		t.Fatalf("override chips = %d, want %d", got, len(catalog))
 	}
 	for _, def := range catalog {
 		if stored[def.ID] != expected[def.ID] {
 			t.Fatalf("override %q = %q, want %q", def.ID, stored[def.ID], expected[def.ID])
 		}
-		if !strings.Contains(body, `name="override.`+def.ID+`"`) {
-			t.Fatalf("saved override %q is not listed", def.ID)
-		}
-		if strings.Contains(body, `<option value="`+def.ID+`">`) {
-			t.Fatalf("overridden permission %q is still offered by the picker", def.ID)
+		if !strings.Contains(body, `name="override.`+def.ID+`" value="`+expected[def.ID]+`"`) {
+			t.Fatalf("saved override %q is not on its chip field", def.ID)
 		}
 	}
 	allowCount := 0
@@ -617,26 +619,17 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 			allowCount++
 		}
 	}
-	if got := strings.Count(body, `class="perm-chip effective"`); got != allowCount {
-		t.Fatalf("effective chips = %d, want %d", got, allowCount)
+	if got := strings.Count(body, `is-allow is-override`); got != allowCount {
+		t.Fatalf("allow override chips = %d, want %d", got, allowCount)
 	}
-	if got := strings.Count(body, `class="override-row is-allow"`); got != allowCount {
-		t.Fatalf("allow rows = %d, want %d", got, allowCount)
+	if got := strings.Count(body, `is-deny is-override`); got != len(catalog)-allowCount {
+		t.Fatalf("deny override chips = %d, want %d", got, len(catalog)-allowCount)
 	}
-	if got := strings.Count(body, `class="override-row is-deny"`); got != len(catalog)-allowCount {
-		t.Fatalf("deny rows = %d, want %d", got, len(catalog)-allowCount)
+	if got := strings.Count(body, `aria-pressed="true"`); got < allowCount {
+		t.Fatalf("allow chips lose aria-pressed=true: got %d, want at least %d", got, allowCount)
 	}
-	if got := strings.Count(body, `value="allow" checked>`); got != allowCount {
-		t.Fatalf("checked allow toggles = %d, want %d", got, allowCount)
-	}
-	if got := strings.Count(body, `type="checkbox" data-override-allow`); got != len(catalog) {
-		t.Fatalf("allow toggles = %d, want %d", got, len(catalog))
-	}
-	if got := strings.Count(body, `value="deny" data-override-deny>`); got != len(catalog) {
-		t.Fatalf("deny fallback fields = %d, want %d", got, len(catalog))
-	}
-	if got := strings.Count(body, `data-override-remove`); got != len(catalog) {
-		t.Fatalf("inherit remove buttons = %d, want %d", got, len(catalog))
+	if got := strings.Count(body, `data-perm-chip-clear`); got != len(catalog) {
+		t.Fatalf("inherit clear buttons = %d, want %d", got, len(catalog))
 	}
 
 	// Clearing every exception returns the account to pure role inheritance.
@@ -652,11 +645,23 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 	if len(overrides) != 0 {
 		t.Fatalf("overrides survived clearing: %+v", overrides)
 	}
-	if strings.Contains(body, `data-override-row`) {
-		t.Fatal("cleared overrides are still rendered")
+	if got := strings.Count(body, `is-inherited`); got != len(catalog) {
+		t.Fatalf("inherited chips after clearing = %d, want %d", got, len(catalog))
 	}
-	if !strings.Contains(body, `data-override-empty>個別の上書きはありません`) {
-		t.Fatal("empty override state is missing after clearing exceptions")
+	for _, def := range catalog {
+		if !strings.Contains(body, `name="override.`+def.ID+`" value="inherit"`) {
+			t.Fatalf("cleared permission %q did not return to inherit", def.ID)
+		}
+	}
+	if strings.Contains(body, `data-perm-chip-clear aria-label="デプロイ申請を継承に戻す" title="継承">`) {
+		// The clear button must be hidden when the chip has no override.
+		t.Fatal("inherited chip still exposes an active clear button")
+	}
+	if !strings.Contains(body, `data-perm-chip-clear aria-label="デプロイ申請を継承に戻す" title="継承" hidden>`) {
+		t.Fatal("inherited chip clear button is not hidden")
+	}
+	if strings.Contains(body, `data-override-row`) {
+		t.Fatal("cleared overrides are still rendered as old rows")
 	}
 }
 
