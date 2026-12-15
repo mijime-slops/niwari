@@ -46,6 +46,7 @@
       <div class="topbar-actions">
         {{if .User}}<nav class="nav" aria-label="{{.T "base.nav.label"}}">
           <a class="nav-link" href="/niwari/home" title="{{.T "base.nav.home"}}" aria-label="{{.T "base.nav.home"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-home"/></svg><span class="nav-label">{{.T "base.nav.home"}}</span></a>
+          {{if .DeployEnabled}}<a class="nav-link" href="/niwari/deploy" title="{{.T "base.nav.deploy"}}" aria-label="{{.T "base.nav.deploy"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg><span class="nav-label">{{.T "base.nav.deploy"}}</span></a>{{end}}
           {{if eq .User.Role "admin"}}<a class="nav-link" href="/niwari/admin" title="{{.T "base.nav.admin"}}" aria-label="{{.T "base.nav.admin"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-admin"/></svg><span class="nav-label">{{.T "base.nav.admin"}}</span></a>{{end}}
           <span class="user-chip" title="{{.User.Username}}"><span class="avatar sm" aria-hidden="true">{{initial .User.Username}}</span><span class="user-name">{{.User.Username}}</span></span>
           <form method="post" action="/niwari/logout" class="inline">{{.CSRF}}<button class="link nav-logout" type="submit" title="{{.T "base.nav.logout"}}" aria-label="{{.T "base.nav.logout"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-logout"/></svg><span class="nav-label">{{.T "base.nav.logout"}}</span></button></form>

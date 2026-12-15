@@ -110,6 +110,24 @@ type AuditLog struct {
 	CreatedAt  int64
 }
 
+// DeployRequest is an agent/member deployment application waiting for an
+// administrator's approval. RequesterName and DecidedByName are joined for
+// display and are not stored columns.
+type DeployRequest struct {
+	ID            string `json:"id"`
+	RequesterID   string `json:"requester_id"`
+	RequesterName string `json:"requester_name,omitempty"`
+	Service       string `json:"service"`
+	Branch        string `json:"branch"`
+	Reason        string `json:"reason,omitempty"`
+	Status        string `json:"status"`
+	JobID         string `json:"job_id,omitempty"`
+	DecidedBy     string `json:"decided_by,omitempty"`
+	DecidedByName string `json:"decided_by_name,omitempty"`
+	DecidedAt     int64  `json:"decided_at,omitempty"`
+	CreatedAt     int64  `json:"created_at"`
+}
+
 // WebAuthnCredential is one registered passkey. CredentialID and PublicKey are
 // stored as raw bytes; Transports is the authenticator's transport list.
 type WebAuthnCredential struct {
@@ -347,6 +365,19 @@ CREATE TABLE IF NOT EXISTS user_llm_keys (
   rotated_at INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS deploy_requests (
+  id TEXT PRIMARY KEY,
+  requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  service TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('pending','approving','approved','rejected')),
+  job_id TEXT NOT NULL DEFAULT '',
+  decided_by TEXT NOT NULL DEFAULT '',
+  decided_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS webauthn_credentials (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -375,6 +406,8 @@ CREATE INDEX IF NOT EXISTS idx_instances_state ON instances(state);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_setup_user ON setup_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deploy_requests_created ON deploy_requests(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deploy_requests_requester ON deploy_requests(requester_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_webauthn_credentials_user ON webauthn_credentials(user_id);
 CREATE INDEX IF NOT EXISTS idx_webauthn_ceremonies_expires ON webauthn_ceremonies(expires_at);
 `
@@ -1205,6 +1238,141 @@ FROM webauthn_ceremonies WHERE token_hash=?`, tokenHash).
 func (db *DB) DeleteWebAuthnCeremony(ctx context.Context, tokenHash string) error {
 	_, err := db.conn.ExecContext(ctx, `DELETE FROM webauthn_ceremonies WHERE token_hash=?`, tokenHash)
 	return err
+}
+
+func (db *DB) CreateDeployRequest(ctx context.Context, req DeployRequest) (DeployRequest, error) {
+	if req.ID == "" || req.RequesterID == "" || req.Service == "" || req.Branch == "" {
+		return req, fmt.Errorf("invalid deploy request")
+	}
+	req.Status = "pending"
+	if req.CreatedAt == 0 {
+		req.CreatedAt = now()
+	}
+	_, err := db.conn.ExecContext(ctx, `
+INSERT INTO deploy_requests(id,requester_id,service,branch,reason,status,created_at)
+VALUES(?,?,?,?,?,'pending',?)`,
+		req.ID, req.RequesterID, req.Service, req.Branch, req.Reason, req.CreatedAt)
+	if err != nil {
+		return req, fmt.Errorf("create deploy request: %w", err)
+	}
+	return db.GetDeployRequest(ctx, req.ID)
+}
+
+func (db *DB) GetDeployRequest(ctx context.Context, id string) (DeployRequest, error) {
+	return db.scanDeployRequest(db.conn.QueryRowContext(ctx, `
+SELECT r.id,r.requester_id,COALESCE(u.username,''),r.service,r.branch,r.reason,r.status,r.job_id,
+       r.decided_by,COALESCE(d.username,''),r.decided_at,r.created_at
+FROM deploy_requests r
+LEFT JOIN users u ON u.id=r.requester_id
+LEFT JOIN users d ON d.id=r.decided_by
+WHERE r.id=?`, id))
+}
+
+func (db *DB) ListDeployRequests(ctx context.Context, requesterID string, limit int) ([]DeployRequest, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	query := `
+SELECT r.id,r.requester_id,COALESCE(u.username,''),r.service,r.branch,r.reason,r.status,r.job_id,
+       r.decided_by,COALESCE(d.username,''),r.decided_at,r.created_at
+FROM deploy_requests r
+LEFT JOIN users u ON u.id=r.requester_id
+LEFT JOIN users d ON d.id=r.decided_by`
+	var args []any
+	if requesterID != "" {
+		query += " WHERE r.requester_id=?"
+		args = append(args, requesterID)
+	}
+	query += " ORDER BY r.created_at DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := db.conn.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var requests []DeployRequest
+	for rows.Next() {
+		req, err := db.scanDeployRequest(rows)
+		if err != nil {
+			return nil, err
+		}
+		requests = append(requests, req)
+	}
+	return requests, rows.Err()
+}
+
+func (db *DB) scanDeployRequest(row rowScanner) (DeployRequest, error) {
+	var req DeployRequest
+	err := row.Scan(&req.ID, &req.RequesterID, &req.RequesterName, &req.Service, &req.Branch,
+		&req.Reason, &req.Status, &req.JobID, &req.DecidedBy, &req.DecidedByName, &req.DecidedAt, &req.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return req, ErrNotFound
+	}
+	if err != nil {
+		return req, err
+	}
+	return req, nil
+}
+
+// ClaimDeployRequest atomically moves a pending request to approving before
+// the gateway calls the deploy agent, so two administrators cannot both
+// approve the same request.
+func (db *DB) ClaimDeployRequest(ctx context.Context, id, decidedBy string) (DeployRequest, error) {
+	res, err := db.conn.ExecContext(ctx, `
+UPDATE deploy_requests SET status='approving', decided_by=?, decided_at=?
+WHERE id=? AND status='pending'`, decidedBy, now(), id)
+	if err != nil {
+		return DeployRequest{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return DeployRequest{}, err
+	}
+	if affected == 0 {
+		if _, err := db.GetDeployRequest(ctx, id); err != nil {
+			return DeployRequest{}, err
+		}
+		return DeployRequest{}, ErrConflict
+	}
+	return db.GetDeployRequest(ctx, id)
+}
+
+func (db *DB) CompleteDeployRequest(ctx context.Context, id, jobID string) error {
+	if jobID == "" {
+		return fmt.Errorf("job id is empty")
+	}
+	res, err := db.conn.ExecContext(ctx, `
+UPDATE deploy_requests SET status='approved', job_id=? WHERE id=? AND status='approving'`, jobID, id)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+func (db *DB) ReleaseDeployRequest(ctx context.Context, id string) error {
+	_, err := db.conn.ExecContext(ctx, `
+UPDATE deploy_requests SET status='pending', decided_by='', decided_at=0 WHERE id=? AND status='approving'`, id)
+	return err
+}
+
+func (db *DB) RejectDeployRequest(ctx context.Context, id, decidedBy string) (DeployRequest, error) {
+	res, err := db.conn.ExecContext(ctx, `
+UPDATE deploy_requests SET status='rejected', decided_by=?, decided_at=?
+WHERE id=? AND status='pending'`, decidedBy, now(), id)
+	if err != nil {
+		return DeployRequest{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return DeployRequest{}, err
+	}
+	if affected == 0 {
+		if _, err := db.GetDeployRequest(ctx, id); err != nil {
+			return DeployRequest{}, err
+		}
+		return DeployRequest{}, ErrConflict
+	}
+	return db.GetDeployRequest(ctx, id)
 }
 
 // AddAudit records an administrative or security-relevant action.

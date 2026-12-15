@@ -22,6 +22,7 @@ import (
 
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/config"
+	"github.com/mijime-slops/niwari/internal/deploy"
 	"github.com/mijime-slops/niwari/internal/ids"
 	"github.com/mijime-slops/niwari/internal/manager"
 	"github.com/mijime-slops/niwari/internal/store"
@@ -75,6 +76,7 @@ type Server struct {
 	webauthn *webauthn.WebAuthn
 
 	trustedProxies []netip.Prefix
+	deployClient   *deploy.Client
 }
 
 type rateEntry struct {
@@ -127,6 +129,18 @@ type viewData struct {
 	UserInstances []store.InstanceView
 	UserUsage     *accountUsage
 	UserAudit     []auditEntry
+
+	// Deployment integration. DeployEnabled mirrors whether the deployer
+	// client is configured; DeployJob is only set on the admin job page.
+	DeployEnabled     bool
+	DeployIsAdmin     bool
+	DeployServices    []deploy.ServiceInfo
+	DeployJobs        []deploy.Job
+	DeployRequests    []store.DeployRequest
+	DeployRequestJobs map[string]string
+	DeployJob         *deploy.Job
+	DeployLogs        string
+	DeployError       string
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -163,7 +177,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		},
 	}
 	templates := make(map[string]*template.Template)
-	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "error.html", "transfer.html"} {
+	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "error.html", "transfer.html", "deploy.html"} {
 		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -184,6 +198,13 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		return nil, err
 	}
 	s.trustedProxies = trustedProxies
+	if cfg.DeployEnabled() {
+		token, err := deploy.ReadTokenFile(cfg.DeployTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("configure deploy client: %w", err)
+		}
+		s.deployClient = deploy.New(cfg.DeploySocket, cfg.DeployCaller, token, cfg.DeployTimeout)
+	}
 	if cfg.WebAuthnEnabled() {
 		wa, err := webauthn.New(&webauthn.Config{
 			RPID:                  cfg.WebAuthnRPID,
@@ -250,6 +271,19 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/delete", s.requireAdmin(s.handleInstanceDelete))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/access", s.requireAdmin(s.handleInstanceAccess))
 	mux.HandleFunc("POST /niwari/admin/access/exit", s.requireAdmin(s.handleInstanceAccessExit))
+	// Deploy integration routes are always registered so a disabled
+	// integration answers 404 instead of falling through to a root proxy.
+	mux.HandleFunc("GET /niwari/deploy", s.deployRoute(s.requireUser(s.handleDeployPage)))
+	mux.HandleFunc("POST /niwari/deploy", s.deployRoute(s.requireAdmin(s.handleDeployStart)))
+	mux.HandleFunc("POST /niwari/deploy/requests", s.deployRoute(s.requireUser(s.requireCSRF(s.handleDeployRequestCreate))))
+	mux.HandleFunc("POST /niwari/deploy/requests/{id}/approve", s.deployRoute(s.requireAdmin(s.handleDeployRequestApprove)))
+	mux.HandleFunc("POST /niwari/deploy/requests/{id}/reject", s.deployRoute(s.requireAdmin(s.handleDeployRequestReject)))
+	mux.HandleFunc("POST /niwari/deploy/rollback", s.deployRoute(s.requireAdmin(s.handleDeployRollback)))
+	mux.HandleFunc("GET /niwari/deploy/jobs/{id}", s.deployRoute(s.requireAdmin(s.handleDeployJobPage)))
+	mux.HandleFunc("GET /niwari/deploy/api/requests", s.deployRoute(s.requireUser(s.handleDeployAPIRequests)))
+	mux.HandleFunc("GET /niwari/deploy/api/requests/{id}", s.deployRoute(s.requireUser(s.handleDeployAPIRequest)))
+	mux.HandleFunc("GET /niwari/deploy/api/jobs/{id}", s.deployRoute(s.requireDeployAdminJSON(s.handleDeployAPIJob)))
+	mux.HandleFunc("GET /niwari/deploy/api/jobs/{id}/logs", s.deployRoute(s.requireDeployAdminJSON(s.handleDeployAPIJobLogs)))
 	// Legacy gateway paths keep working through redirects so existing
 	// bookmarks and already-handed-out setup links survive the move.
 	legacy := http.HandlerFunc(redirectLegacy)
@@ -319,7 +353,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func isGatewayPage(path string) bool {
-	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || path == transferPagePath || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
+	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || path == transferPagePath || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/deploy") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +440,7 @@ func (s *Server) viewDataFor(r *http.Request, session *store.Session) viewData {
 		CSRF:           csrfField(session.CSRFToken),
 		CSRFToken:      session.CSRFToken,
 		PasskeyEnabled: s.webauthn != nil,
+		DeployEnabled:  s.deployClient != nil,
 		Lang:           languageFrom(r),
 	}
 	if session.ViewAsUser != nil {
