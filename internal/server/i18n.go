@@ -2,7 +2,6 @@ package server
 
 import (
 	"fmt"
-	"html/template"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,7 +22,8 @@ var translations = map[string]map[string]string{
 		// Shared layout
 		"base.language":    "言語",
 		"base.nav.label":   "メインナビゲーション",
-		"base.nav.home":    "サービス選択",
+		"base.nav.home":    "サービス",
+		"base.nav.files":   "ファイル",
 		"base.nav.deploy":  "デプロイ",
 		"base.nav.admin":   "管理画面",
 		"base.nav.logout":  "ログアウト",
@@ -31,6 +31,10 @@ var translations = map[string]map[string]string{
 		"base.viewas.exit": "終了",
 		"base.lang.ja":     "日本語",
 		"base.lang.en":     "English",
+		"admin.nav.label":  "管理ナビゲーション",
+		"admin.nav.users":  "ユーザー",
+		"admin.nav.roles":  "ロール",
+		"admin.nav.audit":  "監査ログ",
 
 		// Login
 		"login.title":               "ログイン - Niwari",
@@ -41,6 +45,7 @@ var translations = map[string]map[string]string{
 		"login.note_before":         "アカウントは管理者が作成します。初期設定URLをお持ちの場合は ",
 		"login.note_link":           "こちら",
 		"login.note_after":          " からパスワードを設定してください。",
+		"login.setup_link":          "パスワードを設定",
 		"login.or":                  "または",
 		"login.passkey":             "パスキーでログイン",
 		"login.passkey.working":     "パスキーを確認しています…",
@@ -424,6 +429,8 @@ var translations = map[string]map[string]string{
 		"deploy.col.actions":                         "操作",
 		"deploy.start":                               "デプロイ開始",
 		"deploy.rollback":                            "前世代へロールバック",
+		"deploy.rollback.heading":                    "ロールバック",
+		"deploy.rollback.confirm":                    "前世代へロールバックします。よろしいですか？",
 		"deploy.approve":                             "承認",
 		"deploy.reject":                              "却下",
 		"deploy.admin.heading":                       "管理者: 直接デプロイ",
@@ -444,7 +451,7 @@ var translations = map[string]map[string]string{
 		"deploy.job.commit_after":                    "変更後コミット",
 		"deploy.job.rollback_commit":                 "ロールバック先コミット",
 		"deploy.job.error":                           "エラー",
-		"deploy.job.logs":                            "ログ（秘密情報は伏字）",
+		"deploy.job.logs":                            "ログ",
 		"deploy.job.back":                            "デプロイ画面へ戻る",
 		"deploy.flash.deploy_started":                "デプロイを開始しました",
 		"deploy.flash.request_created":               "デプロイを申請しました",
@@ -481,6 +488,7 @@ var translations = map[string]map[string]string{
 		"base.language":    "Language",
 		"base.nav.label":   "Main navigation",
 		"base.nav.home":    "Services",
+		"base.nav.files":   "Files",
 		"base.nav.deploy":  "Deploy",
 		"base.nav.admin":   "Admin",
 		"base.nav.logout":  "Log out",
@@ -488,6 +496,10 @@ var translations = map[string]map[string]string{
 		"base.viewas.exit": "Exit",
 		"base.lang.ja":     "日本語",
 		"base.lang.en":     "English",
+		"admin.nav.label":  "Admin navigation",
+		"admin.nav.users":  "Users",
+		"admin.nav.roles":  "Roles",
+		"admin.nav.audit":  "Audit log",
 
 		// Login
 		"login.title":               "Log in - Niwari",
@@ -498,6 +510,7 @@ var translations = map[string]map[string]string{
 		"login.note_before":         "Accounts are created by an administrator. If you have a setup URL, ",
 		"login.note_link":           "set your password here",
 		"login.note_after":          ".",
+		"login.setup_link":          "Set up password",
 		"login.or":                  "or",
 		"login.passkey":             "Log in with a passkey",
 		"login.passkey.working":     "Waiting for your passkey…",
@@ -881,6 +894,8 @@ var translations = map[string]map[string]string{
 		"deploy.col.actions":                         "Actions",
 		"deploy.start":                               "Start deploy",
 		"deploy.rollback":                            "Roll back to previous generation",
+		"deploy.rollback.heading":                    "Rollback",
+		"deploy.rollback.confirm":                    "Roll back to the previous generation?",
 		"deploy.approve":                             "Approve",
 		"deploy.reject":                              "Reject",
 		"deploy.admin.heading":                       "Administrator: direct deploy",
@@ -901,7 +916,7 @@ var translations = map[string]map[string]string{
 		"deploy.job.commit_after":                    "Commit after",
 		"deploy.job.rollback_commit":                 "Rollback target commit",
 		"deploy.job.error":                           "Error",
-		"deploy.job.logs":                            "Logs (secrets redacted)",
+		"deploy.job.logs":                            "Logs",
 		"deploy.job.back":                            "Back to deploy page",
 		"deploy.flash.deploy_started":                "Deployment started.",
 		"deploy.flash.request_created":               "Deployment requested.",
@@ -1094,13 +1109,4 @@ func (d viewData) T(key string) string {
 // TF is T with fmt.Sprintf arguments: {{.TF "admin.users.count" (len .Users)}}.
 func (d viewData) TF(key string, args ...any) string {
 	return translate(d.Lang, key, args...)
-}
-
-// Hint renders the small info mark that carries a long explanation as a
-// tooltip instead of an inline paragraph: {{.Hint "admin.usage.note"}}. The
-// icon is focusable so keyboard users get the native title tooltip too, and
-// the label keeps the text available to screen readers.
-func (d viewData) Hint(key string) template.HTML {
-	text := template.HTMLEscapeString(translate(d.Lang, key))
-	return template.HTML(`<span class="hint" tabindex="0" role="img" title="` + text + `" aria-label="` + text + `"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-info"/></svg></span>`)
 }

@@ -56,10 +56,7 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-/* ---------- Dark theme ----------
-   Follows the OS setting. Only neutral surfaces move; the accent is lifted
-   so it does not sink into the background, and the functional colours get
-   brighter while staying tinted rather than neon. */
+/* ---------- Dark theme ---------- */
 
 @media (prefers-color-scheme: dark) {
   :root {
@@ -78,7 +75,6 @@
     --muted: #9498a3;
     --faint: #838894;
 
-    /* slightly brighter than the light accent, so links stay legible */
     --accent: #8ba6ff;
     --accent-hover: #b0c2ff;
     --accent-soft: #1a2138;
@@ -97,10 +93,8 @@
     --scrollbar: #565b69;
     --row-hover: #1e2027;
     --line-hover: #4b505d;
-    /* a ring reads as a glow on dark, so keep it thin and low contrast */
     --focus-ring: rgba(139, 166, 255, 0.28);
 
-    /* invert the primary button instead of keeping it dark on dark */
     --btn-bg: #e8e9ed;
     --btn-bg-hover: #ffffff;
     --btn-fg: #14151a;
@@ -147,8 +141,6 @@ a:hover {
 
 /* ---------- Icons ---------- */
 
-/* The <symbol> sheet lives once at the top of <body>; everything else is a
-   <use> reference so icons inherit the surrounding text colour and weight. */
 .icon-sprite {
   position: absolute;
   width: 0;
@@ -181,12 +173,12 @@ a:hover {
 
 .topbar-inner {
   max-width: 1120px;
+  min-height: 56px;
   margin: 0 auto;
-  height: 56px;
-  padding: 0 24px;
-  display: flex;
+  padding: 8px 24px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 16px;
 }
 
@@ -225,10 +217,9 @@ a:hover {
   line-height: 1;
 }
 
-.topbar-actions {
+.topbar-nav {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  justify-content: center;
   min-width: 0;
 }
 
@@ -241,8 +232,10 @@ a:hover {
 .nav-link {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
-  padding: 5px 9px;
+  min-height: 34px;
+  padding: 5px 10px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: 13px;
@@ -261,11 +254,22 @@ a:hover {
   text-decoration: none;
 }
 
+.nav-link.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.topbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .user-chip {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  margin: 0 4px;
   color: var(--text-secondary);
   font-size: 13px;
   max-width: 180px;
@@ -277,9 +281,11 @@ a:hover {
   white-space: nowrap;
 }
 
-/* .link is declared later; keep the specificity here so the logout control
-   reads like the other top-bar items. */
 .link.nav-logout {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
   padding: 5px 9px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -311,7 +317,11 @@ a:hover {
 }
 
 .lang-switch a {
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 3px 8px;
   border-radius: 999px;
   color: var(--muted);
   font-size: 12px;
@@ -337,12 +347,12 @@ a:hover {
 .container {
   max-width: 1120px;
   margin: 0 auto;
-  padding: 40px 24px 80px;
+  padding: 36px 24px 80px;
 }
 
 .card {
   margin: 0 0 16px;
-  padding: 24px;
+  padding: 22px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
@@ -356,19 +366,52 @@ a:hover {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: 12px;
 }
 
 .grid .card {
   margin: 0;
   padding: 20px;
-  border-color: var(--line);
   transition: border-color 120ms ease;
 }
 
 .grid .card:hover {
   border-color: var(--line-strong);
+}
+
+.service-section {
+  margin-bottom: 16px;
+}
+
+.service-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.service-card h2 {
+  margin: 0 0 6px;
+}
+
+.service-card p {
+  margin: 0 0 14px;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+}
+
+.service-card .card-actions {
+  margin: auto 0 0;
+}
+
+.action-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.action-grid .card {
+  margin: 0;
 }
 
 /* ---------- Typography ---------- */
@@ -387,6 +430,10 @@ h2 {
   font-weight: 600;
   line-height: 1.4;
   letter-spacing: -0.01em;
+}
+
+h3 {
+  font-size: 14px;
 }
 
 .muted {
@@ -417,15 +464,22 @@ h2 {
   color: var(--text-secondary);
 }
 
-/* ---------- Page header ---------- */
+.subhead {
+  margin: 18px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* ---------- Page header and sub navigation ---------- */
 
 .page-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 24px;
-  margin: 0 0 24px;
-  padding-bottom: 20px;
+  margin: 0 0 20px;
+  padding-bottom: 18px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -438,9 +492,8 @@ h2 {
 .page-actions {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding-top: 2px;
 }
 
 .pill {
@@ -450,21 +503,53 @@ h2 {
   white-space: nowrap;
 }
 
+.subnav {
+  display: flex;
+  gap: 4px;
+  margin: -8px 0 20px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.subnav::-webkit-scrollbar {
+  display: none;
+}
+
+.subnav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.subnav a:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+  text-decoration: none;
+}
+
+.subnav a.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 /* ---------- Section headers ---------- */
 
 .section-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   margin: 0 0 14px;
 }
 
 .section-head h2 {
-  margin: 0;
-}
-
-.section-head h1 {
   margin: 0;
 }
 
@@ -493,18 +578,26 @@ label {
 .field {
   display: grid;
   gap: 6px;
+  min-width: 0;
 }
 
-.field > span {
+.field > span,
+.field-label {
   color: var(--text-secondary);
   font-size: 12.5px;
   font-weight: 500;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 6px;
 }
 
 input,
 select,
 textarea {
   min-width: 0;
+  min-height: 38px;
   padding: 8px 11px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -553,6 +646,7 @@ button,
   align-items: center;
   justify-content: center;
   gap: 6px;
+  min-height: 38px;
   padding: 8px 14px;
   border: 1px solid var(--btn-bg);
   border-radius: var(--radius-sm);
@@ -561,6 +655,7 @@ button,
   font: inherit;
   font-size: 13.5px;
   font-weight: 500;
+  line-height: 1.3;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
@@ -573,13 +668,15 @@ button:hover,
   text-decoration: none;
 }
 
-.button.ghost {
+.button.ghost,
+button.ghost {
   border-color: var(--line-strong);
   background: var(--surface);
   color: var(--text);
 }
 
-.button.ghost:hover {
+.button.ghost:hover,
+button.ghost:hover {
   background: var(--surface-hover);
   border-color: var(--line-hover);
   color: var(--text);
@@ -595,9 +692,11 @@ button:hover,
 .inline {
   display: inline-flex;
   margin: 0;
+  gap: 0;
 }
 
 .link {
+  min-height: 0;
   padding: 0;
   border: 0;
   background: none;
@@ -618,26 +717,26 @@ button:hover,
 }
 
 .create-form {
-  display: grid;
-  grid-template-columns: minmax(200px, 1fr) 160px auto;
-  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
   gap: 12px;
 }
 
+.create-form .field {
+  flex: 1 1 180px;
+}
+
 .create-form button {
-  height: 36px;
+  flex: 0 0 auto;
   padding: 0 16px;
   white-space: nowrap;
 }
 
-.row {
+.form-actions {
   display: flex;
-  align-items: end;
-  gap: 10px;
-}
-
-.row input {
-  min-width: 220px;
+  justify-content: flex-end;
+  margin-top: 16px;
 }
 
 /* ---------- Setup URL ---------- */
@@ -661,6 +760,7 @@ button:hover,
 
 .table-wrap {
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
@@ -737,6 +837,12 @@ tbody tr:hover {
   margin-left: 2px;
 }
 
+.actions .inline.action-danger {
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
 .identity {
   display: flex;
   align-items: center;
@@ -763,6 +869,12 @@ tbody tr:hover {
   width: 22px;
   height: 22px;
   font-size: 10px;
+}
+
+.avatar.lg {
+  width: 34px;
+  height: 34px;
+  font-size: 14px;
 }
 
 .identity-name {
@@ -807,16 +919,21 @@ tbody tr:hover {
 }
 
 .badge.running::before,
-.badge.active::before {
+.badge.active::before,
+.badge.approved::before,
+.badge.queued::before,
+.badge.succeeded::before {
   background: var(--ok);
 }
 
 .badge.failed::before,
-.badge.disabled::before {
+.badge.disabled::before,
+.badge.rejected::before {
   background: var(--danger);
 }
 
-.badge.stopped::before {
+.badge.stopped::before,
+.badge.pending::before {
   background: var(--warn);
 }
 
@@ -834,6 +951,10 @@ tbody tr:hover {
 }
 
 .act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
   padding: 4px 8px;
   border: 1px solid transparent;
   border-radius: 5px;
@@ -845,8 +966,6 @@ tbody tr:hover {
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 
-/* Row actions pair a small icon with the label. On phones the label drops
-   away and the same control becomes a square icon button. */
 .act .icon {
   width: 14px;
   height: 14px;
@@ -878,8 +997,8 @@ tbody tr:hover {
   color: var(--danger);
 }
 
-/* Account deletion confirmation. The native dialog keeps focus trapping and
-   Escape handling from the browser; the card only supplies layout. */
+/* ---------- Dialogs ---------- */
+
 .confirm-dialog {
   width: min(440px, calc(100vw - 32px));
   padding: 0;
@@ -1048,11 +1167,33 @@ tbody tr:hover {
   color: var(--accent-hover);
 }
 
-/* ---------- Passkeys ---------- */
+/* ---------- Login and setup ---------- */
 
-/* The login card separates the two sign-in methods with a labelled rule;
-   the passkey button spans the card like the password form above it and
-   keeps its label at every width. */
+.auth-card h1 {
+  margin-bottom: 18px;
+}
+
+.auth-card .button {
+  width: 100%;
+}
+
+.auth-alt {
+  margin: 12px 0 0;
+  text-align: center;
+  font-size: 13px;
+}
+
+.setup-user {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
 .divider {
   display: flex;
   align-items: center;
@@ -1070,11 +1211,8 @@ tbody tr:hover {
   border-top: 1px solid var(--line);
 }
 
-.passkey-login .button {
-  width: 100%;
-}
+/* ---------- Passkeys ---------- */
 
-/* Row mark mirrors .avatar so a passkey reads like an identity, not text. */
 .passkey-mark {
   flex: none;
   display: inline-grid;
@@ -1096,8 +1234,6 @@ tbody tr:hover {
   min-width: 520px;
 }
 
-/* Delete keeps its password re-entry in the row: right-aligned, wrapping
-   instead of stretching the table. */
 .passkey-delete {
   display: flex;
   flex-wrap: wrap;
@@ -1110,10 +1246,31 @@ tbody tr:hover {
   width: 138px;
 }
 
-/* ---------- Account usage ---------- */
+.passkey-form {
+  margin-top: 16px;
+}
 
-/* The list page folds each account's instances into one compact cell; the
-   detail page expands the same data into labelled rows. */
+/* ---------- Budget and usage ---------- */
+
+.budget-card h2 {
+  margin-bottom: 10px;
+}
+
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  font-size: 14px;
+}
+
+.stat {
+  white-space: nowrap;
+}
+
+.budget-reset {
+  margin: 8px 0 0;
+}
+
 .usage-instances,
 .mini-instances {
   display: flex;
@@ -1140,37 +1297,7 @@ tbody tr:hover {
   font-size: 12px;
 }
 
-/* ---------- Hints ---------- */
-
-/* Long explanations ride on a small info mark next to their heading instead
-   of an inline paragraph, so pages carry data, not prose. The native title
-   tooltip appears on hover and on keyboard focus (tabindex), and the label
-   keeps the text available to screen readers. */
-.hint {
-  display: inline-flex;
-  vertical-align: middle;
-  margin-left: 6px;
-  color: var(--faint);
-  cursor: help;
-}
-
-.hint .icon {
-  width: 13px;
-  height: 13px;
-}
-
-.hint:hover,
-.hint:focus-visible {
-  color: var(--muted);
-}
-
-/* ---------- User detail page ---------- */
-
-.back-link {
-  display: inline-block;
-  margin-bottom: 8px;
-  font-size: 13px;
-}
+/* ---------- Detail pages ---------- */
 
 .detail-title {
   display: flex;
@@ -1179,12 +1306,6 @@ tbody tr:hover {
   gap: 10px;
   margin: 0;
   font-size: 22px;
-}
-
-.avatar.lg {
-  width: 34px;
-  height: 34px;
-  font-size: 14px;
 }
 
 .kv {
@@ -1223,174 +1344,14 @@ tbody tr:hover {
   border-top: 1px solid var(--line);
 }
 
-.usage-detail h3 {
-  margin: 0 0 8px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
+.usage-detail .subhead {
+  margin-top: 0;
 }
 
 .user-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-}
-
-/* ---------- Responsive ---------- */
-
-@media (max-width: 980px) {
-  .kv-row {
-    grid-template-columns: 130px 1fr;
-  }
-}
-
-@media (max-width: 720px) {
-  .topbar-inner {
-    height: 52px;
-    padding: 0 16px;
-  }
-
-  .container {
-    padding: 28px 16px 56px;
-  }
-
-  .card {
-    padding: 18px;
-  }
-
-  .narrow {
-    margin: 32px auto;
-    padding: 22px;
-  }
-
-  .nav {
-    gap: 0;
-  }
-
-  .nav-link,
-  .link.nav-logout {
-    padding: 8px;
-  }
-
-  .nav-link .icon,
-  .link.nav-logout .icon {
-    width: 17px;
-    height: 17px;
-  }
-
-  .user-name {
-    display: none;
-  }
-
-  .lang-switch a {
-    padding: 2px 7px;
-    font-size: 0;
-  }
-
-  .lang-switch a::after {
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-  }
-
-  .lang-switch a[lang="ja"]::after {
-    content: "JA";
-  }
-
-  .lang-switch a[lang="en"]::after {
-    content: "EN";
-  }
-
-  .page-head {
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .page-actions {
-    width: 100%;
-  }
-
-  .section-head {
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .create-form {
-    grid-template-columns: 1fr;
-  }
-
-  .create-form button {
-    width: 100%;
-  }
-
-  .secret-row {
-    flex-direction: column;
-  }
-
-  .row {
-    display: grid;
-  }
-
-  .kv-row {
-    grid-template-columns: 110px 1fr;
-  }
-}
-
-@media (max-width: 640px) {
-  /* Phone widths: navigation and the dense action rows lose their labels;
-     full-width form buttons keep theirs. The top bar shrinks to its marks
-     and the row actions become square icon buttons. Icon-only controls keep
-     their names through aria-label/title. */
-  .topbar-inner {
-    height: 48px;
-    padding: 0 12px;
-    gap: 10px;
-  }
-
-  .container {
-    padding: 20px 14px 48px;
-  }
-
-  .card {
-    padding: 16px;
-  }
-
-  .brand-name,
-  .nav-label,
-  .page-actions .button .btn-label,
-  .act .btn-label {
-    display: none;
-  }
-
-  .page-head {
-    margin-bottom: 18px;
-    padding-bottom: 16px;
-  }
-
-  .page-head h1 {
-    font-size: 21px;
-  }
-
-  .act {
-    min-width: 34px;
-    min-height: 34px;
-    padding: 6px;
-    justify-content: center;
-  }
-
-  .act .icon {
-    width: 16px;
-    height: 16px;
-  }
-
-  .passkey-delete input {
-    width: 120px;
-  }
-
-  th,
-  td {
-    padding: 9px 10px;
-  }
 }
 
 /* ---------- Transfer page ---------- */
@@ -1502,15 +1463,9 @@ tbody tr:hover {
   gap: 14px;
 }
 
-.form-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 16px;
-}
-
 .perm-groups {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 14px;
   margin-top: 4px;
 }
@@ -1523,26 +1478,10 @@ tbody tr:hover {
 }
 
 .perm-group h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   margin: 0 0 10px;
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
-}
-
-.perm-group-key {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .perm-list {
@@ -1554,6 +1493,7 @@ tbody tr:hover {
   display: flex;
   align-items: center;
   gap: 9px;
+  min-height: 36px;
   padding: 6px 7px;
   border-radius: var(--radius-sm);
   color: var(--text);
@@ -1568,8 +1508,8 @@ tbody tr:hover {
 .perm-role input[type="checkbox"],
 .perm-choice input[type="radio"] {
   accent-color: var(--accent);
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   margin: 0;
 }
 
@@ -1585,12 +1525,6 @@ tbody tr:hover {
   font-weight: 500;
 }
 
-.perm-id {
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
 .perm-members {
   display: flex;
   flex-wrap: wrap;
@@ -1604,14 +1538,6 @@ tbody tr:hover {
   align-items: start;
 }
 
-.field-label {
-  display: block;
-  margin-bottom: 6px;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
 .perm-role-list {
   display: flex;
   flex-wrap: wrap;
@@ -1622,6 +1548,7 @@ tbody tr:hover {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: 38px;
   padding: 7px 11px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
@@ -1649,10 +1576,6 @@ tbody tr:hover {
   text-align: left;
 }
 
-.perm-matrix .perm-group-row th .perm-group-key {
-  margin-right: 8px;
-}
-
 .perm-choice {
   display: flex;
   gap: 14px;
@@ -1662,6 +1585,7 @@ tbody tr:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-height: 32px;
   color: var(--text-secondary);
   font-size: 12.5px;
 }
@@ -1671,7 +1595,172 @@ tbody tr:hover {
   background: var(--danger-soft);
 }
 
+/* ---------- Logs ---------- */
+
+.log-view {
+  margin: 0;
+  padding: 14px;
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.section-foot {
+  margin: 14px 0 0;
+}
+
+/* ---------- Responsive ---------- */
+
+@media (max-width: 980px) {
+  .kv-row {
+    grid-template-columns: 130px 1fr;
+  }
+}
+
 @media (max-width: 720px) {
+  .topbar-inner {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: 8px 12px;
+    row-gap: 6px;
+    gap: 8px 10px;
+  }
+
+  .brand {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .topbar-nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .topbar-nav:empty {
+    display: none;
+  }
+
+  .topbar-meta {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .nav {
+    width: 100%;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 4px;
+  }
+
+  .nav-link {
+    flex-direction: column;
+    gap: 3px;
+    min-height: 46px;
+    padding: 6px 4px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  .nav-link .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .link.nav-logout .nav-label {
+    display: none;
+  }
+
+  .link.nav-logout {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px;
+    justify-content: center;
+  }
+
+  .link.nav-logout .icon {
+    width: 17px;
+    height: 17px;
+  }
+
+  .user-name {
+    display: none;
+  }
+
+  .lang-switch a {
+    min-height: 36px;
+    padding: 6px 9px;
+    font-size: 0;
+  }
+
+  .lang-switch a::after {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .lang-switch a[lang="ja"]::after {
+    content: "JA";
+  }
+
+  .lang-switch a[lang="en"]::after {
+    content: "EN";
+  }
+
+  .container {
+    padding: 26px 16px 56px;
+  }
+
+  .card {
+    padding: 18px;
+  }
+
+  .narrow {
+    margin: 32px auto;
+    padding: 22px;
+  }
+
+  .page-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    margin-bottom: 18px;
+    padding-bottom: 16px;
+  }
+
+  .page-actions {
+    width: 100%;
+  }
+
+  .create-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .create-form .field {
+    flex: 1 1 auto;
+  }
+
+  .create-form button {
+    width: 100%;
+  }
+
+  .secret-row {
+    flex-direction: column;
+  }
+
+  .kv-row {
+    grid-template-columns: 110px 1fr;
+  }
+
   .role-meta,
   .perm-assign {
     grid-template-columns: 1fr;
@@ -1680,5 +1769,73 @@ tbody tr:hover {
   .perm-choice {
     flex-wrap: wrap;
     gap: 6px 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .container {
+    padding: 20px 14px 48px;
+  }
+
+  .card {
+    padding: 16px;
+  }
+
+  .page-head h1 {
+    font-size: 21px;
+  }
+
+  .detail-title {
+    font-size: 19px;
+  }
+
+  input,
+  select,
+  textarea {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  button,
+  .button {
+    min-height: 44px;
+  }
+
+  .act {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 8px;
+  }
+
+  .act .icon {
+    width: 17px;
+    height: 17px;
+  }
+
+  .act .btn-label {
+    display: none;
+  }
+
+  .subnav a {
+    min-height: 44px;
+  }
+
+  .perm-item,
+  .perm-choice label,
+  .perm-role {
+    min-height: 44px;
+  }
+
+  .form-actions button {
+    width: 100%;
+  }
+
+  .passkey-delete input {
+    width: 120px;
+  }
+
+  th,
+  td {
+    padding: 9px 10px;
   }
 }

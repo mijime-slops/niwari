@@ -1,29 +1,39 @@
 {{define "title"}}{{.T "home.title"}}{{end}}
 {{define "content"}}
-{{if .Budget}}<section class="card">
-  <h1>{{.T "home.budget.heading"}}</h1>
-  <p class="muted">{{.T "home.budget.used"}} <strong>${{printf "%.2f" .Budget.UsedUSD}}</strong> / {{.T "home.budget.limit"}} ${{printf "%.2f" .Budget.LimitUSD}}　{{.T "home.budget.remaining"}} <strong>${{printf "%.2f" .Budget.RemainingUSD}}</strong>{{if .Budget.ResetAt}}{{.TF "home.budget.reset" .Budget.ResetAt}}{{end}}</p>
+<div class="page-head">
+  <div>
+    <h1>{{.T "home.heading"}}</h1>
+  </div>
+</div>
+
+{{if .Budget}}<section class="card budget-card">
+  <h2>{{.T "home.budget.heading"}}</h2>
+  <div class="stats">
+    <span class="stat">{{.T "home.budget.used"}} <strong>${{printf "%.2f" .Budget.UsedUSD}}</strong></span>
+    <span class="stat">{{.T "home.budget.limit"}} ${{printf "%.2f" .Budget.LimitUSD}}</span>
+    <span class="stat">{{.T "home.budget.remaining"}} <strong>${{printf "%.2f" .Budget.RemainingUSD}}</strong></span>
+  </div>
+  {{if .Budget.ResetAt}}<p class="budget-reset ts">{{.TF "home.budget.reset" .Budget.ResetAt}}</p>{{end}}
 </section>{{end}}
-<section class="card">
-  <h1>{{.T "home.heading"}}{{.Hint "home.intro"}}</h1>
+
+<section class="service-section">
   <div class="grid">
-    {{range .Services}}<article class="card">
+    {{range .Services}}<article class="card service-card">
       <h2>{{.Title}}{{if .IsDefault}} <span class="badge active">{{$.T "home.default"}}</span>{{end}}</h2>
       {{if .Description}}<p>{{.Description}}</p>{{end}}
-      <p><a class="button" href="{{.Path}}">{{$.TF "home.open" .Title}}</a></p>
-    </article>{{else}}<p class="muted">{{.T "home.empty"}}</p>{{end}}
-    {{if .CanTransfer}}<article class="card">
+      <p class="card-actions"><a class="button ghost" href="{{.Path}}">{{$.TF "home.open" .Title}}</a></p>
+    </article>{{else}}<div class="empty">{{.T "home.empty"}}</div>{{end}}
+    {{if .CanTransfer}}<article class="card service-card">
       <h2>{{.T "home.transfer.heading"}}</h2>
-      <p><a class="button ghost" href="/niwari/files">{{.T "home.transfer.open"}}</a></p>
+      <p class="card-actions"><a class="button ghost" href="/niwari/files">{{.T "home.transfer.open"}}</a></p>
     </article>{{end}}
   </div>
 </section>
+
 {{if .PasskeyEnabled}}
 <section class="card" id="passkey-home" data-working="{{.T "home.passkey.working"}}" data-unsupported="{{.T "home.passkey.unsupported"}}" data-failed="{{.T "error.passkey_generic"}}">
   <div class="section-head">
-    <div>
-      <h1>{{.T "home.passkey.heading"}}{{.Hint "home.passkey.intro"}}</h1>
-    </div>
+    <div><h2>{{.T "home.passkey.heading"}}</h2></div>
   </div>
   {{if .Passkeys}}
   <div class="table-wrap">
@@ -39,14 +49,13 @@
       </tbody>
     </table>
   </div>
-  {{else}}<p class="muted">{{.T "home.passkey.empty"}}</p>{{end}}
-  <form id="passkey-register-form" class="create-form" method="post" action="/niwari/passkey/register/begin">
+  {{else}}<div class="empty">{{.T "home.passkey.empty"}}</div>{{end}}
+  <form id="passkey-register-form" class="create-form passkey-form" method="post" action="/niwari/passkey/register/begin">
     {{.CSRF}}
     <label class="field"><span>{{.T "home.passkey.name"}}</span><input name="name" maxlength="64" autocomplete="off" placeholder="{{.T "home.passkey.name_placeholder"}}"></label>
     <label class="field"><span>{{.T "home.passkey.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
     <button type="submit" id="passkey-register-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "home.passkey.add"}}</span></button>
   </form>
-  <p class="muted">{{.T "home.passkey.password_note"}}</p>
   <p class="muted" id="passkey-home-status" role="status" hidden></p>
 </section>
 <script src="/niwari/static/passkey.js" defer></script>

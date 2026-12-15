@@ -3,6 +3,9 @@
 <div id="transfer-app" class="transfer-page"
   data-api="/niwari/transfer"
   data-max-size="{{.TransferMaxSize}}"
+  data-can-upload="{{.CanTransferUpload}}"
+  data-can-download="{{.CanTransferDownload}}"
+  data-can-delete="{{.CanTransferDelete}}"
   data-loading="{{.T "transfer.loading"}}"
   data-empty="{{.T "transfer.empty"}}"
   data-failed="{{.T "transfer.failed"}}"
@@ -26,20 +29,20 @@
   </div>
   <div class="error transfer-notice" id="transfer-error" role="alert" hidden></div>
   <div class="flash transfer-notice" id="transfer-status" role="status" hidden></div>
-  <section class="card transfer-upload-card">
+  {{if .CanTransferUpload}}<section class="card transfer-upload-card">
     <label class="dropzone" id="transfer-drop">
       <input type="file" id="transfer-file" multiple>
       <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg>
       <span class="dropzone-label">{{.T "transfer.upload"}}</span>
     </label>
-  </section>
+  </section>{{end}}
   <section class="card">
     <div class="table-wrap"><table class="data-table transfer-table">
-      <thead><tr><th>{{.T "transfer.col.name"}}</th><th>{{.T "transfer.col.size"}}</th><th>{{.T "transfer.col.modified"}}</th><th></th></tr></thead>
-      <tbody id="transfer-files"><tr><td colspan="4"><div class="empty">{{.T "transfer.loading"}}</div></td></tr></tbody>
+      <thead><tr><th>{{.T "transfer.col.name"}}</th><th>{{.T "transfer.col.size"}}</th><th>{{.T "transfer.col.modified"}}</th>{{if or .CanTransferDownload .CanTransferDelete}}<th></th>{{end}}</tr></thead>
+      <tbody id="transfer-files"><tr><td colspan="{{if or .CanTransferDownload .CanTransferDelete}}4{{else}}3{{end}}"><div class="empty">{{.T "transfer.loading"}}</div></td></tr></tbody>
     </table></div>
   </section>
-  <dialog id="transfer-delete-dialog" class="confirm-dialog">
+  {{if .CanTransferDelete}}<dialog id="transfer-delete-dialog" class="confirm-dialog">
     <div class="confirm-card">
       <h2>{{.T "transfer.delete.heading"}}</h2>
       <p id="transfer-delete-message"></p>
@@ -48,7 +51,7 @@
         <button type="button" class="button danger" id="transfer-delete-submit">{{.T "transfer.delete.submit"}}</button>
       </div>
     </div>
-  </dialog>
+  </dialog>{{end}}
 </div>
 <script src="/niwari/static/transfer.js" defer></script>
 {{end}}

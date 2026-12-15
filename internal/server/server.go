@@ -122,6 +122,7 @@ type viewData struct {
 	ViewAsService   string
 	Lang            string
 	LangNext        string
+	CurrentPath     string
 	TransferMaxSize int64
 
 	// Admin user detail page. AdminUser is the account the page is about;
@@ -145,21 +146,24 @@ type viewData struct {
 
 	// Authorization. These mirror the session's resolved permission set so
 	// templates only decide what to draw; every endpoint checks again.
-	CanUserRead       bool
-	CanUserManage     bool
-	CanRoleManage     bool
-	CanLogsView       bool
-	CanTransfer       bool
-	CanDeployRequest  bool
-	CanDeployApprove  bool
-	CanDeployExecute  bool
-	CanDeployRollback bool
-	CanInstanceStart  bool
-	CanInstanceStop   bool
-	CanInstanceDelete bool
-	CanInstanceAccess bool
-	NavAdmin          bool
-	NavDeploy         bool
+	CanUserRead         bool
+	CanUserManage       bool
+	CanRoleManage       bool
+	CanLogsView         bool
+	CanTransfer         bool
+	CanTransferUpload   bool
+	CanTransferDownload bool
+	CanTransferDelete   bool
+	CanDeployRequest    bool
+	CanDeployApprove    bool
+	CanDeployExecute    bool
+	CanDeployRollback   bool
+	CanInstanceStart    bool
+	CanInstanceStop     bool
+	CanInstanceDelete   bool
+	CanInstanceAccess   bool
+	NavAdmin            bool
+	NavDeploy           bool
 
 	// Role administration. Roles is the list page; Role and RoleEditor are
 	// the create/edit form.
@@ -218,10 +222,11 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 			}
 			return false
 		},
+		"hasPrefix": strings.HasPrefix,
 	}
 	templates := make(map[string]*template.Template)
 	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "admin_roles.html", "error.html", "transfer.html", "deploy.html"} {
-		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/perm.html", "templates/"+name)
+		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/admin_nav.html", "templates/perm.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}
@@ -415,6 +420,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data viewData) {
 	data.Lang = languageFrom(r)
 	data.LangNext = languageNextPath(r)
+	data.CurrentPath = r.URL.Path
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Language", data.Lang)
@@ -500,6 +506,9 @@ func (s *Server) viewDataFor(r *http.Request, session *store.Session) viewData {
 	data.CanRoleManage = sessionCan(session, perms.RoleManage)
 	data.CanLogsView = sessionCan(session, perms.LogsView)
 	data.CanTransfer = sessionCan(session, perms.TransferList)
+	data.CanTransferUpload = sessionCan(session, perms.TransferUpload)
+	data.CanTransferDownload = sessionCan(session, perms.TransferDownload)
+	data.CanTransferDelete = sessionCan(session, perms.TransferDelete)
 	data.CanDeployRequest = sessionCan(session, perms.DeployRequest)
 	data.CanDeployApprove = sessionCan(session, perms.DeployApprove)
 	data.CanDeployExecute = sessionCan(session, perms.DeployExecute)

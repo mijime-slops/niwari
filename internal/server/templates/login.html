@@ -1,13 +1,13 @@
 {{define "title"}}{{.T "login.title"}}{{end}}
 {{define "content"}}
-<section class="card narrow">
+<section class="card narrow auth-card">
   <h1>{{.T "login.heading"}}</h1>
   <form method="post" action="/niwari/login">
-    <label>{{.T "login.username"}}<input name="username" autocomplete="username" required autofocus></label>
-    <label>{{.T "login.password"}}<input name="password" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>{{.T "login.username"}}</span><input name="username" autocomplete="username" required autofocus></label>
+    <label class="field"><span>{{.T "login.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
     <button type="submit">{{.T "login.submit"}}</button>
   </form>
-  <p class="muted">{{.T "login.note_before"}}<a href="/niwari/setup">{{.T "login.note_link"}}</a>{{.T "login.note_after"}}</p>
+  <p class="auth-alt"><a href="/niwari/setup">{{.T "login.setup_link"}}</a></p>
   {{if .PasskeyEnabled}}
   <div class="passkey-login" id="passkey-login" data-working="{{.T "login.passkey.working"}}" data-unsupported="{{.T "login.passkey.unsupported"}}" data-failed="{{.T "error.passkey_login"}}">
     <div class="divider" role="separator">{{.T "login.or"}}</div>

@@ -1,9 +1,9 @@
 {{define "permission_checkboxes"}}
 <div class="perm-groups">
   {{range .Groups}}<section class="perm-group">
-    <h3><span class="perm-group-key">{{.Key}}</span>{{.Label}}</h3>
+    <h3>{{.Label}}</h3>
     <div class="perm-list">
-      {{range .Items}}<label class="perm-item"><input type="checkbox" name="perm" value="{{.ID}}"{{if .Checked}} checked{{end}}{{if $.Disabled}} disabled{{end}}><span class="perm-text"><span class="perm-label">{{.Label}}</span><code class="perm-id">{{.ID}}</code></span></label>
+      {{range .Items}}<label class="perm-item"><input type="checkbox" name="perm" value="{{.ID}}"{{if .Checked}} checked{{end}}{{if $.Disabled}} disabled{{end}}><span class="perm-text"><span class="perm-label">{{.Label}}</span></span></label>
       {{end}}
     </div>
   </section>{{end}}

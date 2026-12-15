@@ -199,7 +199,7 @@ func TestAdminListShowsCompactBudgetAndDetailShowsFullBudget(t *testing.T) {
 		t.Fatalf("admin status = %d", resp.StatusCode)
 	}
 	// The list row carries only the spend figure; the detail page has the
-	// full budget breakdown and the note explaining what Otari reports.
+	// full budget breakdown.
 	for _, want := range []string{"$0.14 / $5.00"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("admin list row is missing %q", want)
@@ -211,7 +211,7 @@ func TestAdminListShowsCompactBudgetAndDetailShowsFullBudget(t *testing.T) {
 		t.Fatalf("detail status = %d", resp.StatusCode)
 	}
 	for _, want := range []string{
-		"使用料 <strong>$0.14</strong>", "$5.00", "$4.86", "2026-12-01", "トークン消費数", "準備完了",
+		"使用料 <strong>$0.14</strong>", "$5.00", "$4.86", "2026-12-01", "準備完了",
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("detail page is missing %q", want)

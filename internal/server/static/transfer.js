@@ -10,6 +10,10 @@
 
   const api = root.dataset.api || "/niwari/transfer";
   const maxSize = Number(root.dataset.maxSize || 0);
+  const canUpload = root.dataset.canUpload !== "false";
+  const canDownload = root.dataset.canDownload !== "false";
+  const canDelete = root.dataset.canDelete !== "false";
+  const hasActions = canDownload || canDelete;
   const t = {
     loading: root.dataset.loading || "",
     empty: root.dataset.empty || "",
@@ -37,7 +41,8 @@
   const deleteCancel = document.getElementById("transfer-delete-cancel");
   const deleteSubmit = document.getElementById("transfer-delete-submit");
 
-  if (!dropzone || !fileInput || !refreshButton || !tbody || !errorBox || !statusBox) return;
+  if (!refreshButton || !tbody || !errorBox || !statusBox) return;
+  if (canUpload && (!dropzone || !fileInput)) return;
 
   const csrf = () => {
     const meta = document.querySelector('meta[name="csrf-token"]');
@@ -135,7 +140,7 @@
   const emptyRow = () => {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 4;
+    cell.colSpan = hasActions ? 4 : 3;
     const empty = document.createElement("div");
     empty.className = "empty";
     empty.textContent = t.empty;
@@ -173,39 +178,46 @@
     modified.textContent = formatTime(file.modified_at);
     modifiedCell.appendChild(modified);
 
-    const actionsCell = document.createElement("td");
-    actionsCell.className = "actions transfer-actions";
-
-    const download = document.createElement("a");
-    download.className = "act primary";
-    download.href = api + "/" + encodeURIComponent(file.name);
-    download.download = file.name;
-    download.title = t.download;
-    download.setAttribute("aria-label", format(t.downloadNamed, file.name));
-    download.appendChild(icon("i-download"));
-    const downloadLabel = document.createElement("span");
-    downloadLabel.className = "btn-label";
-    downloadLabel.textContent = t.download;
-    download.appendChild(downloadLabel);
-    actionsCell.appendChild(download);
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "act danger";
-    remove.title = t.deleteLabel;
-    remove.setAttribute("aria-label", format(t.deleteNamed, file.name));
-    remove.appendChild(icon("i-trash"));
-    const removeLabel = document.createElement("span");
-    removeLabel.className = "btn-label";
-    removeLabel.textContent = t.deleteLabel;
-    remove.appendChild(removeLabel);
-    remove.addEventListener("click", () => deleteFile(file.name));
-    actionsCell.appendChild(remove);
-
     row.appendChild(nameCell);
     row.appendChild(sizeCell);
     row.appendChild(modifiedCell);
-    row.appendChild(actionsCell);
+
+    if (hasActions) {
+      const actionsCell = document.createElement("td");
+      actionsCell.className = "actions transfer-actions";
+
+      if (canDownload) {
+        const download = document.createElement("a");
+        download.className = "act primary";
+        download.href = api + "/" + encodeURIComponent(file.name);
+        download.download = file.name;
+        download.title = t.download;
+        download.setAttribute("aria-label", format(t.downloadNamed, file.name));
+        download.appendChild(icon("i-download"));
+        const downloadLabel = document.createElement("span");
+        downloadLabel.className = "btn-label";
+        downloadLabel.textContent = t.download;
+        download.appendChild(downloadLabel);
+        actionsCell.appendChild(download);
+      }
+
+      if (canDelete) {
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "act danger";
+        remove.title = t.deleteLabel;
+        remove.setAttribute("aria-label", format(t.deleteNamed, file.name));
+        remove.appendChild(icon("i-trash"));
+        const removeLabel = document.createElement("span");
+        removeLabel.className = "btn-label";
+        removeLabel.textContent = t.deleteLabel;
+        remove.appendChild(removeLabel);
+        remove.addEventListener("click", () => deleteFile(file.name));
+        actionsCell.appendChild(remove);
+      }
+
+      row.appendChild(actionsCell);
+    }
     return row;
   };
 
@@ -241,6 +253,7 @@
   let uploading = false;
 
   const uploadFiles = async (fileList) => {
+    if (!canUpload) return;
     const files = Array.from(fileList || []);
     if (files.length === 0 || uploading) return;
     uploading = true;
@@ -317,30 +330,32 @@
     });
   }
 
-  dropzone.addEventListener("dragenter", (event) => {
-    if (uploading) return;
-    event.preventDefault();
-    dropzone.classList.add("dragging");
-  });
-  dropzone.addEventListener("dragover", (event) => {
-    if (uploading) return;
-    event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-    dropzone.classList.add("dragging");
-  });
-  dropzone.addEventListener("dragleave", (event) => {
-    if (!dropzone.contains(event.relatedTarget)) dropzone.classList.remove("dragging");
-  });
-  dropzone.addEventListener("drop", (event) => {
-    event.preventDefault();
-    dropzone.classList.remove("dragging");
-    if (event.dataTransfer) uploadFiles(event.dataTransfer.files);
-  });
+  if (canUpload && dropzone && fileInput) {
+    dropzone.addEventListener("dragenter", (event) => {
+      if (uploading) return;
+      event.preventDefault();
+      dropzone.classList.add("dragging");
+    });
+    dropzone.addEventListener("dragover", (event) => {
+      if (uploading) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      dropzone.classList.add("dragging");
+    });
+    dropzone.addEventListener("dragleave", (event) => {
+      if (!dropzone.contains(event.relatedTarget)) dropzone.classList.remove("dragging");
+    });
+    dropzone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      dropzone.classList.remove("dragging");
+      if (event.dataTransfer) uploadFiles(event.dataTransfer.files);
+    });
 
-  fileInput.addEventListener("change", () => {
-    if (fileInput.files && fileInput.files.length > 0) uploadFiles(fileInput.files);
-    fileInput.value = "";
-  });
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files && fileInput.files.length > 0) uploadFiles(fileInput.files);
+      fileInput.value = "";
+    });
+  }
 
   refreshButton.addEventListener("click", () => {
     clearNotice();

@@ -3,7 +3,7 @@
 {{$root := .}}
 <div class="page-head">
   <div>
-    <h1>{{.T "deploy.heading"}}{{.Hint "deploy.sub"}}</h1>
+    <h1>{{.T "deploy.heading"}}</h1>
   </div>
   <div class="page-actions">
     <a class="button ghost" href="/niwari/deploy" title="{{.T "deploy.reload"}}" aria-label="{{.T "deploy.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "deploy.reload"}}</span></a>
@@ -17,7 +17,7 @@
   <div class="section-head">
     <div>
       <h2>{{$root.T "deploy.job.heading"}}</h2>
-      <p class="muted">{{.ID}}</p>
+      <p class="muted mono-sm">{{.ID}}</p>
     </div>
     <span class="badge {{.Status}}">{{.Status}}</span>
   </div>
@@ -36,69 +36,71 @@
       {{if .Error}}<tr><th>{{$root.T "deploy.job.error"}}</th><td>{{.Error}}</td></tr>{{end}}
     </tbody>
   </table></div>
-  <h3>{{$root.T "deploy.job.logs"}}</h3>
-  <pre>{{$root.DeployLogs}}</pre>
-  <p><a href="/niwari/deploy">{{$root.T "deploy.job.back"}}</a></p>
+  <h3 class="subhead">{{$root.T "deploy.job.logs"}}</h3>
+  <pre class="log-view">{{$root.DeployLogs}}</pre>
+  <p class="section-foot"><a class="button ghost" href="/niwari/deploy">{{$root.T "deploy.job.back"}}</a></p>
 </section>
 {{end}}
 
-{{if or .CanDeployExecute .CanDeployRollback}}
-<section class="card">
-  <div class="section-head">
-    <div>
-      <h2>{{.T "deploy.admin.heading"}}{{.Hint "deploy.admin.sub"}}</h2>
+{{if or .CanDeployExecute .CanDeployRequest .CanDeployRollback}}
+<div class="action-grid">
+  {{if .CanDeployExecute}}<section class="card">
+    <div class="section-head">
+      <div><h2>{{.T "deploy.admin.heading"}}</h2></div>
     </div>
-  </div>
-  {{if .CanDeployExecute}}<form method="post" action="/niwari/deploy" class="create-form">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "deploy.col.service"}}</span>
-      <select name="service" required>
-        {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
-      </select>
-    </label>
-    <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" placeholder="feature/..." required></label>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-play"/></svg><span class="btn-label">{{.T "deploy.start"}}</span></button>
-  </form>{{end}}
-  {{if .CanDeployRollback}}<form method="post" action="/niwari/deploy/rollback" class="create-form">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "deploy.col.service"}}</span>
-      <select name="service" required>
-        {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
-      </select>
-    </label>
-    <button type="submit" class="ghost"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-audit"/></svg><span class="btn-label">{{.T "deploy.rollback"}}</span></button>
-  </form>{{end}}
-</section>
+    <form method="post" action="/niwari/deploy" class="create-form">
+      {{.CSRF}}
+      <label class="field"><span>{{.T "deploy.col.service"}}</span>
+        <select name="service" required>
+          {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
+        </select>
+      </label>
+      <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" placeholder="feature/..." required></label>
+      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-play"/></svg><span class="btn-label">{{.T "deploy.start"}}</span></button>
+    </form>
+  </section>{{end}}
+
+  {{if .CanDeployRequest}}<section class="card">
+    <div class="section-head">
+      <div><h2>{{.T "deploy.request.heading"}}</h2></div>
+    </div>
+    <form method="post" action="/niwari/deploy/requests" class="create-form">
+      {{.CSRF}}
+      <label class="field"><span>{{.T "deploy.col.service"}}</span>
+        {{if .DeployServices}}
+        <select name="service" required>
+          {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
+        </select>
+        {{else}}
+        <input name="service" placeholder="niwari" required>
+        {{end}}
+      </label>
+      <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" placeholder="feature/..." required></label>
+      <label class="field"><span>{{.T "deploy.request.reason"}}</span><input name="reason" maxlength="500"></label>
+      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg><span class="btn-label">{{.T "deploy.request.submit"}}</span></button>
+    </form>
+  </section>{{end}}
+
+  {{if .CanDeployRollback}}<section class="card">
+    <div class="section-head">
+      <div><h2>{{.T "deploy.rollback.heading"}}</h2></div>
+    </div>
+    <form method="post" action="/niwari/deploy/rollback" class="create-form" data-confirm="{{.T "deploy.rollback.confirm"}}">
+      {{.CSRF}}
+      <label class="field"><span>{{.T "deploy.col.service"}}</span>
+        <select name="service" required>
+          {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
+        </select>
+      </label>
+      <button type="submit" class="ghost"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-audit"/></svg><span class="btn-label">{{.T "deploy.rollback"}}</span></button>
+    </form>
+  </section>{{end}}
+</div>
 {{end}}
 
-{{if .CanDeployRequest}}<section class="card">
-  <div class="section-head">
-    <div>
-      <h2>{{.T "deploy.request.heading"}}{{.Hint "deploy.request.sub"}}</h2>
-    </div>
-  </div>
-  <form method="post" action="/niwari/deploy/requests" class="create-form">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "deploy.col.service"}}</span>
-      {{if .DeployServices}}
-      <select name="service" required>
-        {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
-      </select>
-      {{else}}
-      <input name="service" placeholder="niwari" required>
-      {{end}}
-    </label>
-    <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" placeholder="feature/..." required></label>
-    <label class="field"><span>{{.T "deploy.request.reason"}}</span><input name="reason" maxlength="500"></label>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg><span class="btn-label">{{.T "deploy.request.submit"}}</span></button>
-  </form>
-</section>{{end}}
-
 <section class="card">
   <div class="section-head">
-    <div>
-      <h2>{{.T "deploy.requests.heading"}}{{.Hint "deploy.requests.sub"}}</h2>
-    </div>
+    <div><h2>{{.T "deploy.requests.heading"}}</h2></div>
     <span class="count-chip">{{.TF "deploy.requests.count" (len .DeployRequests)}}</span>
   </div>
   <div class="table-wrap"><table class="data-table">
@@ -107,8 +109,8 @@
       <td>{{if .RequesterName}}{{.RequesterName}}{{else}}{{.RequesterID}}{{end}}</td>
       <td class="mono-sm">{{.Service}}</td>
       <td class="mono-sm">{{.Branch}}</td>
-      <td><span class="badge">{{.Status}}</span>{{if .Reason}}<span class="audit-detail">{{.Reason}}</span>{{end}}</td>
-      <td>{{if .JobID}}{{if $root.DeployIsAdmin}}<a class="mono-sm" href="/niwari/deploy/jobs/{{.JobID}}">{{.JobID}}</a>{{else}}<span class="mono-sm">{{.JobID}}</span>{{end}}{{with index $root.DeployRequestJobs .ID}} <span class="badge">{{.}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td><span class="badge {{.Status}}">{{.Status}}</span>{{if .Reason}}<span class="audit-detail">{{.Reason}}</span>{{end}}</td>
+      <td>{{if .JobID}}{{if $root.DeployIsAdmin}}<a class="mono-sm" href="/niwari/deploy/jobs/{{.JobID}}">{{.JobID}}</a>{{else}}<span class="mono-sm">{{.JobID}}</span>{{end}}{{with index $root.DeployRequestJobs .ID}} <span class="badge {{.}}">{{.}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
       <td><span class="ts">{{time .CreatedAt}}</span></td>
       {{if $root.CanDeployApprove}}<td class="actions">
         {{if eq .Status "pending"}}
@@ -123,9 +125,7 @@
 {{if .DeployIsAdmin}}
 <section class="card">
   <div class="section-head">
-    <div>
-      <h2>{{.T "deploy.jobs.heading"}}{{.Hint "deploy.jobs.sub"}}</h2>
-    </div>
+    <div><h2>{{.T "deploy.jobs.heading"}}</h2></div>
   </div>
   <div class="table-wrap"><table class="data-table">
     <thead><tr><th>{{.T "deploy.col.job"}}</th><th>{{.T "deploy.col.operation"}}</th><th>{{.T "deploy.col.service"}}</th><th>{{.T "deploy.col.branch"}}</th><th>{{.T "deploy.col.actor"}}</th><th>{{.T "deploy.col.status"}}</th><th>{{.T "deploy.col.created"}}</th></tr></thead>

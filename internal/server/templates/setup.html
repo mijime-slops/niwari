@@ -1,12 +1,12 @@
 {{define "title"}}{{.T "setup.title"}}{{end}}
 {{define "content"}}
-<section class="card narrow">
+<section class="card narrow auth-card">
   <h1>{{.T "setup.heading"}}</h1>
-  <p>{{.TF "setup.intro" .Username}}</p>
+  {{if .Username}}<p class="setup-user"><span class="avatar sm" aria-hidden="true">{{initial .Username}}</span><span class="identity-name">{{.Username}}</span></p>{{end}}
   <form method="post" action="/niwari/setup">
     <input type="hidden" name="token" value="{{.Token}}">
-    <label>{{.T "setup.new_password"}}<input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
-    <label>{{.T "setup.confirm"}}<input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
+    <label class="field"><span>{{.T "setup.new_password"}}</span><input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
+    <label class="field"><span>{{.T "setup.confirm"}}</span><input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
     <button type="submit">{{.T "setup.submit"}}</button>
   </form>
 </section>

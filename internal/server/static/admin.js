@@ -56,7 +56,8 @@
 })();
 
 // Copy buttons (for example the one-time setup URL) fall back to a hidden
-// textarea so they also work outside secure contexts.document.addEventListener("click", (event) => {
+// textarea so they also work outside secure contexts.
+document.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target.closest("[data-copy]") : null;
   if (!target) return;
   const value = target.getAttribute("data-copy") || "";
