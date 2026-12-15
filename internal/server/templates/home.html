@@ -12,6 +12,10 @@
       {{if .Description}}<p>{{.Description}}</p>{{end}}
       <p><a class="button" href="{{.Path}}">{{$.TF "home.open" .Title}}</a></p>
     </article>{{else}}<p class="muted">{{.T "home.empty"}}</p>{{end}}
+    <article class="card">
+      <h2>{{.T "home.transfer.heading"}}</h2>
+      <p><a class="button ghost" href="/niwari/files">{{.T "home.transfer.open"}}</a></p>
+    </article>
   </div>
 </section>
 {{if .PasskeyEnabled}}
