@@ -21,6 +21,8 @@ Pins (in ~/.config/niwari/image-update.env, or the process environment):
 
 Every run writes a line-oriented log plus JSONL summary under
 ~/.local/state/niwari-image-update/ and exits non-zero if any update failed.
+After the service updates it also prunes stale updater tags, unused OpenCode
+base image tags, and dangling images (set IMAGE_UPDATE_PRUNE=0 to disable).
 """
 
 import argparse
@@ -53,6 +55,14 @@ DSH_STABLE = "localhost/dsh-web:local"
 DEFAULT_DSH_REPO = "https://github.com/shiguredo/deepseek-harness.git"
 DEFAULT_DSH_COMMIT = "75539d934ed5330a946b964264b77f323f5f5695"
 OPENCODE_REPO_API = "https://api.github.com/repos/anomalyco/opencode/releases/latest"
+OPENCODE_BASE_PREFIX = "ghcr.io/anomalyco/opencode:"
+MANAGED_TAG_PREFIXES = (
+    "localhost/otari-release:",
+    "localhost/opencode-dev:release-",
+    "localhost/opencode-dev:candidate-",
+    "localhost/dsh-web:release-",
+    "localhost/dsh-web:candidate-",
+)
 
 # A representative dsh provider patch for the preflight container. It mirrors
 # the shape rendered by services.toml without touching the live config or its
@@ -658,6 +668,114 @@ def state_keep_tags(entry):
     return tags
 
 
+def list_image_tags(run, cfg):
+    proc = podman(
+        run, cfg, ["images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=60
+    )
+    tags = []
+    for line in (proc.stdout or "").splitlines():
+        tag = line.strip()
+        if not tag or "<none>" in tag:
+            continue
+        tags.append(tag)
+    return sorted(set(tags))
+
+
+def count_dangling_images(run, cfg):
+    proc = podman(
+        run,
+        cfg,
+        ["images", "--filter", "dangling=true", "--format", "{{.ID}}"],
+        timeout=60,
+    )
+    return len([line for line in (proc.stdout or "").splitlines() if line.strip()])
+
+
+def cleanup_images(run, cfg, state):
+    """Remove stale updater tags, unused OpenCode bases and dangling images.
+
+    Current and previous release tags are preserved for rollback. Stable
+    :local tags and all containers/volumes are never touched here.
+    """
+    keep_tags = set()
+    keep_bases = set()
+    for entry in state.get("services", {}).values():
+        for key in ("current", "previous"):
+            item = entry.get(key)
+            if not item:
+                continue
+            if item.get("tag"):
+                keep_tags.add(item["tag"])
+            source = str(item.get("source") or "")
+            if source.startswith(OPENCODE_BASE_PREFIX):
+                keep_bases.add(source)
+
+    tags = list_image_tags(run, cfg)
+    stale = []
+    for tag in tags:
+        if tag in keep_tags:
+            continue
+        if any(tag.startswith(prefix) for prefix in MANAGED_TAG_PREFIXES):
+            stale.append(tag)
+        elif (
+            keep_bases
+            and tag.startswith(OPENCODE_BASE_PREFIX)
+            and tag not in keep_bases
+        ):
+            stale.append(tag)
+    dangling_before = count_dangling_images(run, cfg)
+
+    if run.dry_run:
+        if stale:
+            run.info("would prune old tags: " + ", ".join(stale))
+        run.info(
+            f"would prune dangling images ({dangling_before} currently dangling)"
+        )
+        return {
+            "status": "planned",
+            "pruned_tags": len(stale),
+            "dangling_before": dangling_before,
+        }
+
+    removed = []
+    for tag in stale:
+        if remove_tag(run, cfg, tag):
+            removed.append(tag)
+            run.info(f"pruned old image tag {tag}")
+        else:
+            run.warn(f"could not remove old image tag {tag} (still in use?)")
+
+    if removed:
+        removed_set = set(removed)
+        for entry in state.get("services", {}).values():
+            retained = entry.get("retained_tags")
+            if retained:
+                entry["retained_tags"] = [
+                    tag for tag in retained if tag not in removed_set
+                ]
+
+    proc = podman(
+        run, cfg, ["image", "prune", "-f"], timeout=300, check=False
+    )
+    if proc.returncode != 0:
+        detail = ((proc.stderr or "") + (proc.stdout or "")).strip()
+        raise UpdateError(
+            f"podman image prune failed: {detail[-1200:]}"
+        ) from None
+    dangling_after = count_dangling_images(run, cfg)
+    save_state(run, state)
+    run.info(
+        f"cleanup: removed {len(removed)} old tags; "
+        f"dangling images {dangling_before} -> {dangling_after}"
+    )
+    return {
+        "status": "cleaned",
+        "pruned_tags": len(removed),
+        "dangling_before": dangling_before,
+        "dangling_after": dangling_after,
+    }
+
+
 def update_otari(run, cfg, state):
     service = "otari"
     pin = cfg.get("OTARI_PIN").strip()
@@ -1080,6 +1198,26 @@ def main():
                 failed = True
                 run.error(f"unexpected error: {exc}", service)
                 run.record(service, "failed", f"unexpected error: {exc}")
+        if cfg.get("IMAGE_UPDATE_PRUNE", "1").strip().lower() not in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            try:
+                result = cleanup_images(run, cfg, state)
+                run.record(
+                    "cleanup",
+                    result.get("status", "unknown"),
+                    "ok",
+                    **{k: v for k, v in result.items() if k != "status"},
+                )
+            except UpdateError as exc:
+                failed = True
+                run.error(str(exc), "cleanup")
+                run.record("cleanup", "failed", str(exc))
+        else:
+            run.info("cleanup skipped (IMAGE_UPDATE_PRUNE is disabled)")
         run.finish()
         return 1 if failed else 0
     except UpdateError as exc:

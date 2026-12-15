@@ -162,6 +162,13 @@ What a run does:
   image ID with the tag on its next cold start and is recreated from the new
   image while keeping its `/data` volume. Existing active sessions stay on
   the old image until the normal idle stop.
+- **Cleanup**: after the update loop, stale updater release/candidate tags
+  beyond the recorded current and previous images are removed, unused
+  `ghcr.io/anomalyco/opencode:*` base tags are dropped (keeping the current
+  and previous base references), and `podman image prune -f` removes
+  dangling images. Tags still referenced by a container are left for a later
+  run. Volumes are never touched. Set `IMAGE_UPDATE_PRUNE=0` to skip this
+  step.
 
 Every run logs to journald and to
 `~/.local/state/niwari-image-update/` (`updates.log`, `runs.jsonl`,
