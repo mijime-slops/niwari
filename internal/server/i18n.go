@@ -166,7 +166,6 @@ var translations = map[string]map[string]string{
 		"perm.secret.delete":     "秘密情報の削除",
 		"perm.service.open":      "サービス利用",
 		"perm.inherit":           "継承",
-		"perm.override":          "上書き",
 		"perm.allow":             "許可",
 		"perm.deny":              "拒否",
 		"perm.granted":           "有効",
@@ -281,7 +280,6 @@ var translations = map[string]map[string]string{
 		"admin.user.permissions.extra_roles":       "追加ロール",
 		"admin.user.permissions.no_roles":          "追加ロールはまだありません",
 		"admin.user.permissions.effective_heading": "有効なパーミッション",
-		"admin.user.permissions.chip_hint":         "チップをタップすると上書きを切り替えます。×で継承に戻します。",
 		"admin.user.permissions.remove_override":   "%sを継承に戻す",
 		"admin.user.permissions.save":              "パーミッションを保存",
 
@@ -616,7 +614,6 @@ var translations = map[string]map[string]string{
 		"perm.secret.delete":     "Delete secrets",
 		"perm.service.open":      "Use services",
 		"perm.inherit":           "Inherit",
-		"perm.override":          "Override",
 		"perm.allow":             "Allow",
 		"perm.deny":              "Deny",
 		"perm.granted":           "Allowed",
@@ -731,7 +728,6 @@ var translations = map[string]map[string]string{
 		"admin.user.permissions.extra_roles":       "Additional roles",
 		"admin.user.permissions.no_roles":          "No additional roles exist yet.",
 		"admin.user.permissions.effective_heading": "Effective permissions",
-		"admin.user.permissions.chip_hint":         "Tap a chip to switch the override; × returns it to inherit.",
 		"admin.user.permissions.remove_override":   "Return %s to inherit",
 		"admin.user.permissions.save":              "Save permissions",
 

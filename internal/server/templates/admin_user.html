@@ -76,14 +76,11 @@
     <div class="perm-chip-editor">
       <div class="perm-chip-editor-head">
         <h3 class="perm-chip-editor-title">{{.T "admin.user.permissions.effective_heading"}}</h3>
-        <p class="perm-chip-editor-hint">{{.T "admin.user.permissions.chip_hint"}}</p>
       </div>
-      <div class="perm-chip-list" data-perm-chip-list data-label-allow="{{.T "perm.allow"}}" data-label-deny="{{.T "perm.deny"}}" data-label-override="{{.T "perm.override"}}" data-label-inherit="{{.T "perm.inherit"}}">
+      <div class="perm-chip-list" data-perm-chip-list>
         {{range .UserEffectiveItems}}<div class="perm-chip {{if .Effective}}is-allow{{else}}is-deny{{end}} {{if .Override}}is-override{{else}}is-inherited{{end}}" data-perm-chip data-permission="{{.ID}}" data-inherited="{{if .Inherited}}true{{else}}false{{end}}" data-effective="{{if .Effective}}true{{else}}false{{end}}" data-override="{{if .Override}}{{.Override}}{{else}}inherit{{end}}">
           <button type="button" class="perm-chip-toggle" data-perm-chip-toggle aria-pressed="{{if .Effective}}true{{else}}false{{end}}">
             <span class="perm-chip-label">{{.Label}}</span>
-            <span class="perm-chip-effect" data-perm-chip-effect>{{if .Effective}}{{$.T "perm.allow"}}{{else}}{{$.T "perm.deny"}}{{end}}</span>
-            <span class="perm-chip-source" data-perm-chip-source>{{if .Override}}{{$.T "perm.override"}}{{else}}{{$.T "perm.inherit"}}{{end}}</span>
           </button>
           <input type="hidden" name="override.{{.ID}}" value="{{if .Override}}{{.Override}}{{else}}inherit{{end}}" data-perm-override-input>
           <button type="button" class="perm-chip-clear" data-perm-chip-clear aria-label="{{$.TF "admin.user.permissions.remove_override" .Label}}" title="{{$.T "perm.inherit"}}"{{if not .Override}} hidden{{end}}><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-x"/></svg></button>

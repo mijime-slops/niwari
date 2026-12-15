@@ -1734,8 +1734,6 @@ tbody tr:hover {
 }
 
 .perm-chip-editor-head {
-  display: grid;
-  gap: 2px;
   margin-bottom: 10px;
 }
 
@@ -1744,14 +1742,6 @@ tbody tr:hover {
   color: var(--text);
   font-size: 13px;
   font-weight: 600;
-}
-
-.perm-chip-editor-hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
 }
 
 .perm-chip-list {
@@ -1783,24 +1773,25 @@ tbody tr:hover {
 
 .perm-chip.is-allow.is-override {
   border-color: var(--accent);
+  background: var(--accent);
+  color: var(--surface);
 }
 
 .perm-chip.is-deny {
   border-color: var(--line);
   background: var(--surface-subtle);
-  color: var(--text-secondary);
+  color: var(--faint);
 }
 
 .perm-chip.is-deny.is-override {
-  border-color: var(--danger-line);
-  background: var(--danger-soft);
+  border-color: var(--danger);
+  background: var(--surface-subtle);
   color: var(--danger-text);
 }
 
 .perm-chip-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   min-width: 0;
   min-height: 34px;
   padding: 5px 10px;
@@ -1830,6 +1821,12 @@ tbody tr:hover {
   text-underline-offset: 2px;
 }
 
+.perm-chip.is-deny.is-override .perm-chip-label,
+.perm-chip.is-deny.is-override .perm-chip-toggle:hover .perm-chip-label {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
 .perm-chip-toggle:active,
 .perm-chip-clear:active {
   opacity: 0.72;
@@ -1839,42 +1836,6 @@ tbody tr:hover {
   min-width: 0;
   font-weight: 500;
   overflow-wrap: anywhere;
-}
-
-.perm-chip-effect {
-  flex: none;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.perm-chip.is-allow .perm-chip-effect {
-  color: var(--accent);
-}
-
-.perm-chip.is-deny .perm-chip-effect {
-  color: var(--danger-text);
-}
-
-.perm-chip-source {
-  flex: none;
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.perm-chip.is-override .perm-chip-source {
-  border-color: transparent;
-  background: var(--accent);
-  color: var(--surface);
-}
-
-.perm-chip.is-deny.is-override .perm-chip-source {
-  background: var(--danger);
 }
 
 .perm-chip-clear {
@@ -1901,9 +1862,14 @@ tbody tr:hover {
   color: var(--accent);
 }
 
+.perm-chip.is-allow.is-override .perm-chip-clear {
+  border-left-color: transparent;
+  color: inherit;
+}
+
 .perm-chip.is-deny.is-override .perm-chip-clear {
   border-left-color: var(--danger-line);
-  color: var(--danger-text);
+  color: var(--danger);
 }
 
 .perm-chip-clear:hover {
@@ -1916,8 +1882,15 @@ tbody tr:hover {
   border-left-color: var(--accent-line);
 }
 
+.perm-chip.is-allow.is-override .perm-chip-clear:hover {
+  background: var(--accent-hover);
+  color: var(--surface);
+}
+
 .perm-chip.is-deny.is-override .perm-chip-clear:hover {
   border-left-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
 .perm-chip-clear:focus-visible {

@@ -382,6 +382,13 @@ func TestPermissionEditorsUseCompactExceptionAndAccordionLayout(t *testing.T) {
 	if !strings.Contains(detail, `perm-chip-list`) || !strings.Contains(detail, `>シェル実行</span>`) {
 		t.Fatalf("effective permission chips are missing: %s", detail)
 	}
+	if strings.Contains(detail, `perm-chip-editor-hint`) ||
+		strings.Contains(detail, `perm-chip-effect`) ||
+		strings.Contains(detail, `perm-chip-source`) ||
+		strings.Contains(detail, `data-label-`) ||
+		strings.Contains(detail, `チップをタップすると上書きを切り替えます`) {
+		t.Fatal("permission chip states must be conveyed visually rather than by labels or hints")
+	}
 
 	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
 		"default_role":                {auth.RoleMember},
@@ -492,6 +499,11 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 			t.Errorf("admin.js is missing chip behavior %q", want)
 		}
 	}
+	for _, unwanted := range []string{`data-perm-chip-effect`, `data-perm-chip-source`, `data.labelOverride`} {
+		if strings.Contains(string(js), unwanted) {
+			t.Errorf("admin.js still updates removed chip label %q", unwanted)
+		}
+	}
 
 	css, err := assets.ReadFile("static/style.css")
 	if err != nil {
@@ -503,8 +515,12 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 		`.perm-toggle:focus-within`,
 		`.perm-toggle[hidden]`,
 		`.perm-chip.is-allow`,
-		`.perm-chip.is-allow.is-override`,
+		`background: var(--accent);`,
+		`.perm-chip.is-deny`,
+		`color: var(--faint);`,
 		`.perm-chip.is-deny.is-override`,
+		`border-color: var(--danger);`,
+		`text-decoration: line-through;`,
 		`.perm-chip-toggle`,
 		`.perm-chip-clear[hidden]`,
 		`.perm-chip-clear:focus-visible`,
@@ -513,6 +529,11 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 	} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("style.css is missing tappable chip rule %q", want)
+		}
+	}
+	for _, unwanted := range []string{`.perm-chip-editor-hint`, `.perm-chip-effect`, `.perm-chip-source`} {
+		if strings.Contains(string(css), unwanted) {
+			t.Errorf("style.css still contains removed chip label %q", unwanted)
 		}
 	}
 }

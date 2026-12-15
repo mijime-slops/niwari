@@ -169,12 +169,6 @@ document.querySelectorAll("[data-perm-editor]").forEach((editor) => {
 // setting the opposite override; the clear button returns it to role inherit.
 document.querySelectorAll("[data-perm-chip-list]").forEach((list) => {
   const chips = Array.from(list.querySelectorAll("[data-perm-chip]"));
-  const labels = {
-    allow: list.dataset.labelAllow || "Allow",
-    deny: list.dataset.labelDeny || "Deny",
-    override: list.dataset.labelOverride || "Override",
-    inherit: list.dataset.labelInherit || "Inherit",
-  };
   const counter = document.querySelector("[data-effective-count]");
 
   const syncCount = () => {
@@ -197,10 +191,6 @@ document.querySelectorAll("[data-perm-chip-list]").forEach((list) => {
     chip.classList.toggle("is-inherited", override === "inherit");
     const toggle = chip.querySelector("[data-perm-chip-toggle]");
     if (toggle instanceof HTMLElement) toggle.setAttribute("aria-pressed", effective ? "true" : "false");
-    const effect = chip.querySelector("[data-perm-chip-effect]");
-    if (effect) effect.textContent = effective ? labels.allow : labels.deny;
-    const source = chip.querySelector("[data-perm-chip-source]");
-    if (source) source.textContent = override === "inherit" ? labels.inherit : labels.override;
     const input = chip.querySelector("[data-perm-override-input]");
     if (input instanceof HTMLInputElement) input.value = override;
     const clear = chip.querySelector("[data-perm-chip-clear]");
