@@ -1,4 +1,4 @@
-# Service manifest: copy to ~/.config/unitdeploy/services/otari.toml
+# Service manifest: copy to ~/.config/unitgate/services/otari.toml
 # Otari runs as a Podman Quadlet unit whose source lives in the niwari repo.
 
 name = "otari"

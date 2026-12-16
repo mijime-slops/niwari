@@ -11,7 +11,7 @@ import (
 func TestExampleManifestsLoad(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"niwari", "otari"} {
-		raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "unitdeploy", "services", name+".toml.example"))
+		raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "unitgate", "services", name+".toml.example"))
 		if err != nil {
 			t.Fatal(err)
 		}

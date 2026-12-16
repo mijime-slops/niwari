@@ -10,7 +10,7 @@ you install.
 ## Prerequisites
 
 - Linux with rootless Podman configured for the same Unix user that runs
-  Niwari, the timers, and `unitdeploy`. Confirm that `podman info` reports
+  Niwari, the timers, and `unitgate`. Confirm that `podman info` reports
   rootless mode (user namespaces and subordinate UID/GID ranges must be set up
   for that user according to your distribution).
 - A systemd user manager with lingering enabled, so user services and timers
@@ -26,8 +26,8 @@ you install.
   Niwari is published only through Tailscale Serve and restricted with
   Tailscale ACLs.
 - Python 3 (for `deploy/otari-model-sync.py` and `deploy/image-update.py`),
-  Git, `make`, OpenSSL (for generating `unitdeploy` tokens), and a Go
-  toolchain for builds. `unitdeploy.service` runs builds with
+  Git, `make`, OpenSSL (for generating `unitgate` tokens), and a Go
+  toolchain for builds. `unitgate.service` runs builds with
   `%h/.local/share/mise/shims` on `PATH`; if Go is installed elsewhere,
   extend `Environment=PATH=...` in that unit.
 - The binaries built with `make build`, the local service images you use
@@ -50,10 +50,10 @@ used:
 4. **Image update timer** (`image-update.timer`): after the initial Otari,
    OpenCode, and dsh images and services work. Optional but recommended for
    weekly refresh and rollback.
-5. **unitdeploy** (`unitdeploy.service`, optional): install and configure the
+5. **unitgate** (`unitgate.service`, optional): install and configure the
    host agent before adding `NIWARI_DEPLOY_*` to `gateway.env` and restarting
    Niwari. See the detailed setup in
-   [`unitdeploy/README.md`](unitdeploy/README.md).
+   [`unitgate/README.md`](unitgate/README.md).
 
 ## Otari
 
@@ -353,35 +353,37 @@ Niwari stops an idle container and its gateway with it.
 The image is pinned to the upstream `v0.23.6` manifest digest. To follow
 upstream, bump the tag and digest in the Containerfile and rebuild.
 
-## unitdeploy (limited systemd user unit operations / deployment core)
+## unitgate (limited systemd user unit operations / deployment core)
 
-Optional deployment integration for the generic core `cmd/unitdeploy` +
+Optional deployment integration for the generic core `cmd/unitgate` +
 `internal/deployer` and the Niwari integration adapter in the same repository.
 
-- systemd user unit example: [`unitdeploy/unitdeploy.service`](unitdeploy/unitdeploy/unitdeploy.service)
-- configuration example: [`unitdeploy/unitdeploy.toml.example`](unitdeploy/unitdeploy/unitdeploy.toml.example)
-- per-service manifest examples: [`unitdeploy/services/niwari.toml.example`](unitdeploy/services/niwari.toml.example) / [`unitdeploy/services/otari.toml.example`](unitdeploy/services/otari.toml.example)
-- `gateway.env` → rendered env drop-in example: [`unitdeploy/niwari-env.dropin.conf`](unitdeploy/niwari-env.dropin.conf)
-- details (architecture, permission model, threat model, installation, limitations): [`unitdeploy/README.md`](unitdeploy/README.md)
+- systemd user unit example: [`unitgate/unitgate.service`](unitgate/unitgate.service)
+- configuration example: [`unitgate/unitgate.toml.example`](unitgate/unitgate.toml.example)
+- per-service manifest examples: [`unitgate/services/niwari.toml.example`](unitgate/services/niwari.toml.example) / [`unitgate/services/otari.toml.example`](unitgate/services/otari.toml.example)
+- `gateway.env` → rendered env drop-in example: [`unitgate/niwari-env.dropin.conf`](unitgate/niwari-env.dropin.conf)
+- details (architecture, permission model, threat model, installation, limitations): [`unitgate/README.md`](unitgate/README.md)
 
 Installation order in brief (full details, including secret migration, are in
-[`unitdeploy/README.md`](unitdeploy/README.md)):
+[`unitgate/README.md`](unitgate/README.md)):
 
 1. Build with `make build` from the repository root (produces `bin/niwari` and
-   `bin/unitdeploy`), and make sure `go` is available to the service through
+   `bin/unitgate`), and make sure `go` is available to the service through
    `PATH` (by default via `~/.local/share/mise/shims`).
-2. Create `~/.config/unitdeploy/` and `~/.local/share/unitdeploy/` (mode
+2. Create `~/.config/unitgate/` and `~/.local/share/unitgate/` (mode
    0700/0600 as appropriate), generate the operator/Niwari caller tokens, and
-   copy `unitdeploy.toml.example` and the service manifests into
-   `~/.config/unitdeploy/`.
+   copy `unitgate.toml.example` and the service manifests into
+   `~/.config/unitgate/`. The config path defaults to
+   `~/.config/unitgate/unitgate.toml` and can be overridden with
+   `UNITGATE_CONFIG` or `--config`.
 3. Install and start the unit:
 
    ```bash
    mkdir -p ~/.config/systemd/user
-   ln -sf ~/src/niwari/deploy/unitdeploy/unitdeploy.service ~/.config/systemd/user/unitdeploy.service
+   ln -sf ~/src/niwari/deploy/unitgate/unitgate.service ~/.config/systemd/user/unitgate.service
    systemctl --user daemon-reload
-   systemctl --user enable --now unitdeploy.service
-   systemctl --user status unitdeploy.service
+   systemctl --user enable --now unitgate.service
+   systemctl --user status unitgate.service
    ```
 
 4. Add the `NIWARI_DEPLOY_SOCKET`, `NIWARI_DEPLOY_TOKEN_FILE`,
@@ -393,10 +395,10 @@ Installation order in brief (full details, including secret migration, are in
    ```
 
 5. Confirm `/niwari/deploy` is available after login and check
-   `journalctl --user -u unitdeploy.service` if it is not.
+   `journalctl --user -u unitgate.service` if it is not.
 
 The default socket in the examples is
-`/run/user/1000/unitdeploy/unitdeploy.sock` and the example
+`/run/user/1000/unitgate/unitgate.sock` and the example
 `NIWARI_DEPLOY_TOKEN_FILE` uses `/home/you`; replace `1000` with `id -u` and
 `/home/you` with your gateway user's home if they differ.
 

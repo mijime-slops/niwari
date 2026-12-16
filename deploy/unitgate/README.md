@@ -1,6 +1,6 @@
-# unitdeploy (generic limited systemd user unit operation / deployment core)
+# unitgate (generic limited systemd user unit operation / deployment core)
 
-`unitdeploy` is a generic host-side agent for operating only the systemd user
+`unitgate` is a generic host-side agent for operating only the systemd user
 units allowed by a manifest. It is a single Go binary and **listens only on a
 Unix socket**. It has no arbitrary command execution API; it exposes only a
 fixed menu (deploy, rollback, `restart` / `start` / `stop` / `status` for
@@ -12,26 +12,26 @@ authentication, UI, and the approval flow (`internal/deploy`,
 `internal/server/deploy.go`, and `deploy_requests` in `internal/store`). Other
 clients can use the same Unix socket API.
 
-- Generic core: `cmd/unitdeploy` + `internal/deployer` (plus `internal/deployer/client`)
+- Generic core: `cmd/unitgate` + `internal/deployer` (plus `internal/deployer/client`)
 - Niwari integration adapter: `internal/deploy` (Unix socket client), `internal/server/deploy.go` + `templates/deploy.html`, and `deploy_requests` in `internal/store`
-- Configuration and unit examples: `deploy/unitdeploy/`
+- Configuration and unit examples: `deploy/unitgate/`
 
 ## Architecture and package boundaries
 
 ```text
 Clients (multiple expected; Niwari is one of them)
-  ├─ Host CLI: unitdeploy ...
+  ├─ Host CLI: unitgate ...
   ├─ Niwari adapter: /niwari/deploy (login/admin/CSRF/approval/UI/audit)
   └─ Other clients (any caller token + capabilities)
         │
         │ Unix socket (0600) / HTTP+JSON
-        │ X-Unitdeploy-Caller / X-Unitdeploy-Token
+        │ X-Unitgate-Caller / X-Unitgate-Token
         ▼
 ┌──────────────────────────────────────────────────────────────┐
-│ unitdeploy core (systemd --user, host)                       │
-│  Does not know Niwari packages, environment variables, or URLs│
+│ unitgate core (systemd --user, host)                         │
+│ Does not know Niwari packages, environment variables, or URLs│
 │                                                              │
-│  SO_PEERCRED + caller token authentication / capabilities     │
+│  SO_PEERCRED + caller token authentication / capabilities    │
 │  Manifest (services/<name>.toml)                             │
 │    - repo / target_branch / build / unit / units / operations│
 │    - health_url / rollback / env_file / [[secret]]           │
@@ -54,7 +54,7 @@ Clients (multiple expected; Niwari is one of them)
 ```text
 niwari/
   cmd/niwari/                      # Niwari gateway
-  cmd/unitdeploy/main.go           # generic unitdeploy serve / CLI
+  cmd/unitgate/main.go             # generic unitgate serve / CLI
   internal/deployer/               # generic core (independent of Niwari)
     config.go                      # callers, tokens, paths
     manifest.go                    # per-service manifest validation
@@ -65,13 +65,13 @@ niwari/
     server.go                      # Unix socket HTTP API, authentication
     types.go                       # job and type definitions
   internal/deployer/client/        # client for the generic core
-  internal/deploy/                 # Niwari adapter → unitdeploy socket client
+  internal/deploy/                 # Niwari adapter → unitgate socket client
   internal/server/deploy.go        # Niwari screens/API, authorization, approval, audit
   internal/server/templates/deploy.html
   internal/store/store.go          # deploy_requests table
-  deploy/unitdeploy/
-    unitdeploy.service             # systemd --user unit example
-    unitdeploy.toml.example        # unitdeploy configuration example
+  deploy/unitgate/
+    unitgate.service               # systemd --user unit example
+    unitgate.toml.example          # unitgate configuration example
     services/niwari.toml.example   # service manifest example (Niwari)
     services/otari.toml.example    # service manifest example (Otari Quadlet)
     niwari-env.dropin.conf         # Niwari gateway.env switch drop-in example
@@ -80,7 +80,7 @@ niwari/
 
 ### Host state files
 
-By default these live under `~/.local/share/unitdeploy/` (0700).
+By default these live under `~/.local/share/unitgate/` (0700).
 
 | Path | Mode | Contents |
 |---|---|---|
@@ -92,13 +92,13 @@ By default these live under `~/.local/share/unitdeploy/` (0700).
 | `audit.jsonl` | 0600 | Audit log (deploy/rollback/unit/secret operations and denials) |
 | `rendered/<service>.env` | 0600 | EnvironmentFile injected into the unit at deploy time (configured by the manifest) |
 
-The Unix socket defaults to `$XDG_RUNTIME_DIR/unitdeploy/unitdeploy.sock`
+The Unix socket defaults to `$XDG_RUNTIME_DIR/unitgate/unitgate.sock`
 (directory 0700, socket 0600). There is no TCP listener.
 
 ## API (fixed menu)
 
 All API calls are JSON over HTTP on the Unix socket. The headers
-`X-Unitdeploy-Caller` and `X-Unitdeploy-Token` authenticate the caller, and
+`X-Unitgate-Caller` and `X-Unitgate-Token` authenticate the caller, and
 `SO_PEERCRED` verifies that the connection is from the same UID. There is no
 API for arbitrary commands, disallowed units, or disallowed actions.
 
@@ -135,17 +135,17 @@ API for arbitrary commands, disallowed units, or disallowed actions.
 - CLI examples:
 
   ```bash
-  ./bin/unitdeploy unit --config ~/.config/unitdeploy/unitdeploy.toml \
+  ./bin/unitgate unit --config ~/.config/unitgate/unitgate.toml \
     --service niwari --action status --actor operator
-  ./bin/unitdeploy unit --config ~/.config/unitdeploy/unitdeploy.toml \
+  ./bin/unitgate unit --config ~/.config/unitgate/unitgate.toml \
     --service niwari --action restart
-  ./bin/unitdeploy status --config ~/.config/unitdeploy/unitdeploy.toml <job_id>
-  ./bin/unitdeploy logs   --config ~/.config/unitdeploy/unitdeploy.toml <job_id>
+  ./bin/unitgate status --config ~/.config/unitgate/unitgate.toml <job_id>
+  ./bin/unitgate logs   --config ~/.config/unitgate/unitgate.toml <job_id>
   ```
 
 ### Manifest (per service, stored on the host)
 
-`~/.config/unitdeploy/services/<name>.toml`. The filename and `name` must
+`~/.config/unitgate/services/<name>.toml`. The filename and `name` must
 match. It cannot be changed through the API.
 
 | Field | Required | Description |
@@ -170,8 +170,8 @@ match. It cannot be changed through the API.
 | `[env]` | | Non-secret static environment variables (single-line values only) |
 | `[[secret]]` | | `env = "ENV_NAME"` and `name = "name in the secret store"` |
 
-See `deploy/unitdeploy/services/niwari.toml.example` and
-`deploy/unitdeploy/services/otari.toml.example` for examples. If you omit
+See `deploy/unitgate/services/niwari.toml.example` and
+`deploy/unitgate/services/otari.toml.example` for examples. If you omit
 `env_file` and `[[secret]]`, deployments can use the existing
 `niwari.service` `EnvironmentFile=gateway.env` as-is (staged adoption before
 moving secrets into the store).
@@ -214,7 +214,7 @@ generation.
 
 ### Generic core (Unix socket callers)
 
-Callers are defined in `unitdeploy.toml` under `[[caller]]` with a name, a
+Callers are defined in `unitgate.toml` under `[[caller]]` with a name, a
 token file (0600), and capabilities. Any client can be added.
 
 | Capability | Meaning |
@@ -264,9 +264,9 @@ Secrets are controlled by two layers: **global capabilities** and
 | Generic unit operations | Not exposed in Niwari UI (core API/CLI follow the permission model above) | Same |
 
 - Approval atomically transitions `pending → approving → approved` in the
-  database to prevent double approval. If the unitdeploy call fails, the
+  database to prevent double approval. If the unitgate call fails, the
   request returns to `pending`.
-- Niwari sends calls to unitdeploy only from handlers authorized by an
+- Niwari sends calls to unitgate only from handlers authorized by an
   administrator session. Member/agent requests are stored in the
   `deploy_requests` table, and the administrator's approval action invokes the
   same `deploy` call.
@@ -291,7 +291,7 @@ Existing storage locations (a deployment survey; **values are not shown or chang
 Migration approach (**staged migration that does not break existing files or
 units**):
 
-1. **Keep the current setup for now**: unitdeploy does not automatically read
+1. **Keep the current setup for now**: unitgate does not automatically read
    or modify `gateway.env`, `services.toml`, or systemd units. For the first
    step, follow the installation procedure with `env_file` and `[[secret]]`
    removed from `niwari.toml`; this enables only the deployment integration
@@ -301,10 +301,10 @@ units**):
    changing the original file.
    ```bash
    # First check variable names only (values are not displayed)
-   ./bin/unitdeploy secret import-env --config ~/.config/unitdeploy/unitdeploy.toml \
+   ./bin/unitgate secret import-env --config ~/.config/unitgate/unitgate.toml \
      --file ~/.config/niwari/gateway.env --prefix niwari/ --dry-run
    # Import into the new store (0600, encrypted; gateway.env is untouched)
-   ./bin/unitdeploy secret import-env --config ~/.config/unitdeploy/unitdeploy.toml \
+   ./bin/unitgate secret import-env --config ~/.config/unitgate/unitgate.toml \
      --file ~/.config/niwari/gateway.env --prefix niwari/
    ```
    `import-env` handles only simple single-line `KEY=VALUE` entries (with
@@ -312,14 +312,14 @@ units**):
    expansion are not supported; set those individually with `secret set` if
    needed.
 3. **Prepare the manifest**: as in
-   `deploy/unitdeploy/services/niwari.toml.example`, set
-   `env_file = "~/.local/share/unitdeploy/rendered/niwari.env"`, put non-secret
+   `deploy/unitgate/services/niwari.toml.example`, set
+   `env_file = "~/.local/share/unitgate/rendered/niwari.env"`, put non-secret
    values in `[env]`, and reference the variables from `gateway.env` through
    `[[secret]]`. Put `NIWARI_DEPLOY_SOCKET` / `NIWARI_DEPLOY_TOKEN_FILE` in
    `[env]` as non-secret values.
 4. **Switch over (drop-in)**: keep the existing `niwari.service` and replace
    its `EnvironmentFile` with a drop-in (for example, copy
-   `deploy/unitdeploy/niwari-env.dropin.conf` to
+   `deploy/unitgate/niwari-env.dropin.conf` to
    `~/.config/systemd/user/niwari.service.d/10-deployer-env.conf`).
    ```bash
    systemctl --user daemon-reload
@@ -331,11 +331,11 @@ units**):
    remove moved secrets from `gateway.env` (see the note below).
 5. **Note (existing integration)**: `deploy/otari-model-sync.py` currently
    reads `gateway.env` directly and rewrites `NIWARI_LLM_MODELS`. After a full
-   migration, either change the sync target to the unitdeploy secret store
+   migration, either change the sync target to the unitgate secret store
    (`secret set ... niwari/NIWARI_LLM_MODELS` plus redeploy) or update the
    sync script. Do not delete `gateway.env` before the migration is complete.
    Container `env` in `services.toml` is a separate layer managed by Niwari;
-   unitdeploy does not touch it.
+   unitgate does not touch it.
 
 ## Threat model (what is protected if an agent goes rogue)
 
@@ -353,16 +353,16 @@ core does not depend on any specific client's authentication scheme.
 | start/stop/restart/status of a disallowed unit | Not possible. Units not in `units`/`unit` return 400; actions not in the manifest's `operations` also return 400 |
 | A client without the capability performs unit operations | Not possible. Requires the `unit.control` capability (not granted to the Niwari adapter caller by default) |
 | Agent deploys/rolls back directly | Not possible (member gets 403). The agent can only submit a request, which requires human admin approval |
-| Agent reads secret values through APIs/UI/logs | Not possible. No Niwari role has a secret-read API, and the unitdeploy `niwari` caller has no secret capabilities. Job logs and audit logs redact values |
+| Agent reads secret values through APIs/UI/logs | Not possible. No Niwari role has a secret-read API, and the unitgate `niwari` caller has no secret capabilities. Job logs and audit logs redact values |
 | Agent views other users' requests, jobs, or logs | Not possible (own requests and job status only; others return 404/403) |
-| Agent forces a merge other than into `main` or rewrites history | unitdeploy runs `--ff-only` merges only on a clean working tree on `target_branch`. Non-fast-forward, dirty trees, or other branches fail. Branch names are validated by regex plus git checks to reject option injection and similar attacks |
+| Agent forces a merge other than into `main` or rewrites history | unitgate runs `--ff-only` merges only on a clean working tree on `target_branch`. Non-fast-forward, dirty trees, or other branches fail. Branch names are validated by regex plus git checks to reject option injection and similar attacks |
 | Agent creates a restart loop | Concurrent deploys/unit operations are mutually exclusive per service/repository. However, a member can create many requests (see limitations below) |
-| Agent reads `gateway.env` | Containers are assumed not to mount the host home directory (Niwari's existing boundary). unitdeploy's socket/token/state are also under the home directory and invisible to containers |
+| Agent reads `gateway.env` | Containers are assumed not to mount the host home directory (Niwari's existing boundary). unitgate's socket/token/state are also under the home directory and invisible to containers |
 | Agent reads plaintext secrets from disk | `secrets.dat` is encrypted. Plaintext secrets remain inside `master.key` and host-user permissions (see below) |
 
 ### Not protected / remaining risks
 
-- **Compromise of the host Unix user**: unitdeploy, Niwari, and builds run as
+- **Compromise of the host Unix user**: unitgate, Niwari, and builds run as
   the same Unix user. Arbitrary code execution as that user on the host can
   read `master.key`, `secrets.dat`, token files, and `gateway.env`. The
   generic core is trusted code outside the container boundary.
@@ -372,7 +372,7 @@ core does not depend on any specific client's authentication scheme.
   calls `go build` directly. Build sandboxing is not implemented.
 - **Approved code contents**: A fast-forwardable branch approved by an
   administrator is built and deployed as-is. There is no code review or
-  commit-signature verification in unitdeploy. An agent can commit an edited
+  commit-signature verification in unitgate. An agent can commit an edited
   worktree directly to a branch; the administrator's approval is the final
   human gate.
 - **Compromise of the Niwari process or an admin session**: Hijacking an
@@ -383,7 +383,7 @@ core does not depend on any specific client's authentication scheme.
 - **Use of secrets by the target service**: Injected secrets are of course
   readable by the target service process. Secrets passed to Niwari user
   containers (such as per-user LLM keys) are Niwari's responsibility;
-  unitdeploy only handles the host unit's EnvironmentFile.
+  unitgate only handles the host unit's EnvironmentFile.
 - **Secret value remnants**: `rendered/<service>.env` (0600) keeps old/current
   values until the next deploy. Updating a secret does not automatically
   re-render or restart the service. After `secret delete`, the value remains
@@ -408,14 +408,14 @@ lingering enabled. The unit example assumes the repository is at
 
 ```bash
 cd ~/src/niwari
-make build   # builds bin/niwari and bin/unitdeploy
-./bin/unitdeploy --help
+make build   # builds bin/niwari and bin/unitgate
+./bin/unitgate --help
 ```
 
 Or build individually:
 
 ```bash
-go build -o bin/unitdeploy ./cmd/unitdeploy
+go build -o bin/unitgate ./cmd/unitgate
 go build -o bin/niwari ./cmd/niwari
 ```
 
@@ -423,15 +423,15 @@ go build -o bin/niwari ./cmd/niwari
 
 ```bash
 umask 077
-mkdir -p ~/.config/unitdeploy/services ~/.local/share/unitdeploy
-openssl rand -base64 32 > ~/.config/unitdeploy/operator.token
-openssl rand -base64 32 > ~/.config/unitdeploy/niwari.token
-chmod 600 ~/.config/unitdeploy/*.token
+mkdir -p ~/.config/unitgate/services ~/.local/share/unitgate
+openssl rand -base64 32 > ~/.config/unitgate/operator.token
+openssl rand -base64 32 > ~/.config/unitgate/niwari.token
+chmod 600 ~/.config/unitgate/*.token
 
-cp deploy/unitdeploy/unitdeploy.toml.example ~/.config/unitdeploy/unitdeploy.toml
-# Adjust the socket path in unitdeploy.toml if your UID is not 1000
+cp deploy/unitgate/unitgate.toml.example ~/.config/unitgate/unitgate.toml
+# Adjust the socket path in unitgate.toml if your UID is not 1000
 # or if you use a different socket location.
-chmod 600 ~/.config/unitdeploy/unitdeploy.toml
+chmod 600 ~/.config/unitgate/unitgate.toml
 ```
 
 `niwari.token` must be readable by the Niwari process, so it must be mode
@@ -439,11 +439,16 @@ chmod 600 ~/.config/unitdeploy/unitdeploy.toml
 adding another client, add its own `[[caller]]` entry and token file and grant
 only the minimum required capabilities.
 
+All `unitgate` commands (`serve` and the host CLI) accept `--config`. When it
+is omitted, they use `$UNITGATE_CONFIG` if set, otherwise
+`~/.config/unitgate/unitgate.toml`. The systemd unit passes the default path
+explicitly with `--config`.
+
 ### 3. Per-service manifests
 
 ```bash
-cp deploy/unitdeploy/services/niwari.toml.example ~/.config/unitdeploy/services/niwari.toml
-cp deploy/unitdeploy/services/otari.toml.example  ~/.config/unitdeploy/services/otari.toml
+cp deploy/unitgate/services/niwari.toml.example ~/.config/unitgate/services/niwari.toml
+cp deploy/unitgate/services/otari.toml.example  ~/.config/unitgate/services/otari.toml
 ```
 
 - Adjust `repo`, `unit`, `health_url`, `build`, `units`, and `operations` to
@@ -468,25 +473,25 @@ cp deploy/unitdeploy/services/otari.toml.example  ~/.config/unitdeploy/services/
 
 ```bash
 mkdir -p ~/.config/systemd/user
-ln -sf ~/src/niwari/deploy/unitdeploy/unitdeploy.service \
-       ~/.config/systemd/user/unitdeploy.service
+ln -sf ~/src/niwari/deploy/unitgate/unitgate.service \
+       ~/.config/systemd/user/unitgate.service
 systemctl --user daemon-reload
-systemctl --user enable --now unitdeploy.service
-systemctl --user status unitdeploy.service
-ls -l "$XDG_RUNTIME_DIR/unitdeploy/unitdeploy.sock"   # 0600
+systemctl --user enable --now unitgate.service
+systemctl --user status unitgate.service
+ls -l "$XDG_RUNTIME_DIR/unitgate/unitgate.sock"   # 0600
 ```
 
-`unitdeploy.service` runs builds on the host and sets
+`unitgate.service` runs builds on the host and sets
 `Environment=PATH=%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin`.
 If `go` is installed outside those directories, update that line so the
 service can run the manifest's build command.
 
-On startup it validates `unitdeploy.toml`, manifests, and token-file
-permissions. Check `journalctl --user -u unitdeploy.service` on errors. Check
+On startup it validates `unitgate.toml`, manifests, and token-file
+permissions. Check `journalctl --user -u unitgate.service` on errors. Check
 the loaded service names from the host CLI:
 
 ```bash
-./bin/unitdeploy services --config ~/.config/unitdeploy/unitdeploy.toml
+./bin/unitgate services --config ~/.config/unitgate/unitgate.toml
 ```
 
 ### 5. Register secrets (when migrating)
@@ -496,19 +501,19 @@ history.
 
 ```bash
 # Set one value (from stdin; a trailing newline is stripped)
-printf '%s' "$VALUE" | ./bin/unitdeploy secret set \
-  --config ~/.config/unitdeploy/unitdeploy.toml niwari/NIWARI_OTARI_MASTER_KEY
+printf '%s' "$VALUE" | ./bin/unitgate secret set \
+  --config ~/.config/unitgate/unitgate.toml niwari/NIWARI_OTARI_MASTER_KEY
 
 # Import gateway.env in bulk (run --dry-run first to check names only)
-./bin/unitdeploy secret import-env \
-  --config ~/.config/unitdeploy/unitdeploy.toml \
+./bin/unitgate secret import-env \
+  --config ~/.config/unitgate/unitgate.toml \
   --file ~/.config/niwari/gateway.env --prefix niwari/ --dry-run
-./bin/unitdeploy secret import-env \
-  --config ~/.config/unitdeploy/unitdeploy.toml \
+./bin/unitgate secret import-env \
+  --config ~/.config/unitgate/unitgate.toml \
   --file ~/.config/niwari/gateway.env --prefix niwari/
 
 # Check metadata (values are not displayed)
-./bin/unitdeploy secret list --config ~/.config/unitdeploy/unitdeploy.toml
+./bin/unitgate secret list --config ~/.config/unitgate/unitgate.toml
 ```
 
 To grant permissions to other principals: `secret set --grant alice=read,bob=update ... <name>`
@@ -520,13 +525,13 @@ Include `operator` in the grants yourself if needed, for example
 
 1. Make sure the running `bin/niwari` includes the deployment integration,
    then restart Niwari normally. (The deployment integration is part of this
-   repository; if you use unitdeploy to deploy Niwari itself, follow the
+   repository; if you use unitgate to deploy Niwari itself, follow the
    staged procedure above.)
 2. Add the following to `~/.config/niwari/gateway.env` (these values are not
    secrets):
    ```dotenv
-   NIWARI_DEPLOY_SOCKET=/run/user/1000/unitdeploy/unitdeploy.sock
-   NIWARI_DEPLOY_TOKEN_FILE=/home/you/.config/unitdeploy/niwari.token
+   NIWARI_DEPLOY_SOCKET=/run/user/1000/unitgate/unitgate.sock
+   NIWARI_DEPLOY_TOKEN_FILE=/home/you/.config/unitgate/niwari.token
    NIWARI_DEPLOY_CALLER=niwari
    NIWARI_DEPLOY_TIMEOUT=15s
    ```
@@ -572,13 +577,13 @@ curl -fsS -b admin.jar -H "X-CSRF-Token: $ACSRF" -H 'Content-Type: application/j
 Direct host CLI operations:
 
 ```bash
-./bin/unitdeploy deploy --config ~/.config/unitdeploy/unitdeploy.toml \
+./bin/unitgate deploy --config ~/.config/unitgate/unitgate.toml \
   --service niwari --branch feature/my-change --actor operator
-./bin/unitdeploy unit --config ~/.config/unitdeploy/unitdeploy.toml \
+./bin/unitgate unit --config ~/.config/unitgate/unitgate.toml \
   --service niwari --action status --actor operator
-./bin/unitdeploy status --config ~/.config/unitdeploy/unitdeploy.toml <job_id>
-./bin/unitdeploy logs   --config ~/.config/unitdeploy/unitdeploy.toml <job_id>
-./bin/unitdeploy audit  --config ~/.config/unitdeploy/unitdeploy.toml --limit 50
+./bin/unitgate status --config ~/.config/unitgate/unitgate.toml <job_id>
+./bin/unitgate logs   --config ~/.config/unitgate/unitgate.toml <job_id>
+./bin/unitgate audit  --config ~/.config/unitgate/unitgate.toml --limit 50
 ```
 
 ## Tests
@@ -587,14 +592,14 @@ All tests run on the host and do not touch real services, real system units,
 or real secrets (they use temporary git repositories, a fake `systemctl`,
 `httptest`, and a fake Unix socket server).
 
-- Generic core (`internal/deployer` / `internal/deployer/client` / `cmd/unitdeploy`):
+- Generic core (`internal/deployer` / `internal/deployer/client` / `cmd/unitgate`):
   - manifest validation (including unit/units/operations allow-lists), branch validation, env parse/render/0600
   - successful ff merge, non-ff rejection with unchanged HEAD, restore after build failure, automatic rollback on restart failure, automatic rollback on health-check failure
   - concurrent deploy exclusion (service/repository locks), jobs continuing across HTTP server restart, job persistence, manual rollback and generation history
   - fixed unit operations: `restart`/`start`/`stop`/`status`, rejection of disallowed unit/action, rejection without `unit.control`, status exit 3 treated as normal, auditing
   - secret-store encryption, ACLs (read/update/delete), auditing, redaction, injection, socket/authentication/capabilities, client Unix protocol
 - Niwari adapter (`internal/deploy` / `internal/server` / `internal/store` / `internal/config`):
-  - deploy configuration disabled by default/validation, unitdeploy client Unix protocol and token-file permissions, `deploy_requests` lifecycle
+  - deploy configuration disabled by default/validation, unitgate client Unix protocol and token-file permissions, `deploy_requests` lifecycle
   - member request → admin approval → job screen/API/logs/direct deploy/rollback/reject/CSRF/permission boundaries/audit, return to pending on approval failure, 404 when disabled, loading example manifests
 - Commands: `go vet ./...`, `go test ./...`, `go test -race ./...`, `make lint` (golangci-lint)
 
@@ -608,8 +613,8 @@ or real secrets (they use temporary git repositories, a fake `systemctl`,
 - **Secret exposure paths**: A host CLI with the `read` ACL can display values. `rendered/*.env` at deploy time is 0600 but readable by the service/host user. Updating or deleting secrets does not automatically rewrite existing rendered files (that happens on the next deploy). There is no secret history, versioning, or automatic rotation.
 - **Secret log redaction is line-level replacement of current SecretStore values**: Unknown secrets, old values during rotation, or other sensitive output from builds/services are not protected.
 - **Rollback only restores the previous successful git generation**: History holds up to 10 generations. Build artifacts, external images, DB migrations, and old injected secret values cannot be restored. Otari's `latest` image cannot be rolled back to an old digest by `podman pull`; pin tag/digest if needed.
-- **Restarting Niwari vs. restarting unitdeploy**: Restarting Niwari does not affect jobs, but if unitdeploy itself restarts during execution, the job becomes `interrupted` (no automatic resume or rollback).
+- **Restarting Niwari vs. restarting unitgate**: Restarting Niwari does not affect jobs, but if unitgate itself restarts during execution, the job becomes `interrupted` (no automatic resume or rollback).
 - **Job logs have no size limit**, and audit logs have no rotation or signing.
 - **Approval UI uses polling/reload**: There is no automatic update or notification (email, etc.).
-- **Full migration of `gateway.env` requires updating `otari-model-sync.py`** to write to the unitdeploy secret store (or change its target). Container environment in `services.toml` and secrets inside Otari's volume are outside unitdeploy's secret store.
+- **Full migration of `gateway.env` requires updating `otari-model-sync.py`** to write to the unitgate secret store (or change its target). Container environment in `services.toml` and secrets inside Otari's volume are outside unitgate's secret store.
 - **Tailscale ACLs are deployment-specific**: Restricting agents to Niwari must be configured in your tailnet.

@@ -1,4 +1,4 @@
-# Service manifest: copy to ~/.config/unitdeploy/services/niwari.toml
+# Service manifest: copy to ~/.config/unitgate/services/niwari.toml
 # The filename must match the service name.
 
 name = "niwari"
@@ -16,15 +16,15 @@ build_timeout = "10m"
 restart_timeout = "60s"
 rollback = "git"
 operations = ["restart", "start", "stop", "status"]
-env_file = "~/.local/share/unitdeploy/rendered/niwari.env"
+env_file = "~/.local/share/unitgate/rendered/niwari.env"
 
 # Non-secret variables written into the rendered EnvironmentFile.
 [env]
-NIWARI_DEPLOY_SOCKET = "/run/user/1000/unitdeploy/unitdeploy.sock"
-NIWARI_DEPLOY_TOKEN_FILE = "/home/you/.config/unitdeploy/niwari.token"
+NIWARI_DEPLOY_SOCKET = "/run/user/1000/unitgate/unitgate.sock"
+NIWARI_DEPLOY_TOKEN_FILE = "/home/you/.config/unitgate/niwari.token"
 
 # Secret references. Each name is created by:
-#   unitdeploy secret import-env --file ~/.config/niwari/gateway.env --prefix niwari/
+#   unitgate secret import-env --file ~/.config/niwari/gateway.env --prefix niwari/
 # Only the referenced values are injected into the rendered env file (0600)
 # immediately before systemctl restart; API/status/logs never return them.
 [[secret]]

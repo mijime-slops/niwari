@@ -9,8 +9,8 @@ Niwari is a small, single-host Go gateway that keeps AI agents from working dire
 - **Keep agents inside containers** — Niwari is a gateway for preventing AI agents from working directly on the host home directory. An agent runs inside a per-user, per-service container, and its filesystem work scope is limited to that container (the persistent `/data` volume and any mounts explicitly configured by an administrator). The host home directory is not visible by default.
 - **Humans decide users and permissions** — An administrator creates users and decides who can do what through roles (a default role plus additional roles) and per-user allow/deny overrides. Deny always wins, and only explicitly permitted operations pass. Agents log in with a user account, so what an agent can do is bounded by that account's permissions. There is no separate permission model for agents.
 - **Files move through the transfer space** — To exchange files with an agent, use each instance's `/data/transfer/` directory through the `/niwari/transfer` API or the `/niwari/files` screen; the whole workspace is not exposed through the API. This is only for passing files to and from agents, not a feature for sharing files between users.
-- **Production changes go through human approval** — Deployments follow the flow "request → human approval → fixed-menu execution". For deployment, agents and members can only submit requests, and execution happens only when an administrator approves. On the host, `unitdeploy` is a generic core that executes only the systemd user units and operations allowed by a manifest through a fixed menu. Niwari is one adapter that provides authentication, UI, approval, and auditing for it; arbitrary commands and arbitrary `systemctl` arguments are not accepted.
-- **Tailnet-only, single host** — The gateway listens on `127.0.0.1` and is published only inside the tailnet via Tailscale Serve, with reachability restricted by Tailscale ACLs. The design fits on a single host with small Go binaries (`niwari` and `unitdeploy`), SQLite, and rootless Podman.
+- **Production changes go through human approval** — Deployments follow the flow "request → human approval → fixed-menu execution". For deployment, agents and members can only submit requests, and execution happens only when an administrator approves. On the host, `unitgate` is a generic core that executes only the systemd user units and operations allowed by a manifest through a fixed menu. Niwari is one adapter that provides authentication, UI, approval, and auditing for it; arbitrary commands and arbitrary `systemctl` arguments are not accepted.
+- **Tailnet-only, single host** — The gateway listens on `127.0.0.1` and is published only inside the tailnet via Tailscale Serve, with reachability restricted by Tailscale ACLs. The design fits on a single host with small Go binaries (`niwari` and `unitgate`), SQLite, and rootless Podman.
 
 ### What it does not do (boundaries)
 
@@ -155,10 +155,10 @@ The examples assume the repository is checked out at `~/src/niwari`; substitute 
 
 ```bash
 cd ~/src/niwari
-make build   # builds bin/niwari and bin/unitdeploy
+make build   # builds bin/niwari and bin/unitgate
 # To build individually:
 # go build -o bin/niwari ./cmd/niwari
-# go build -o bin/unitdeploy ./cmd/unitdeploy
+# go build -o bin/unitgate ./cmd/unitgate
 ```
 
 If Go is not installed, install it with mise as follows:
@@ -178,7 +178,7 @@ For a new installation, follow this order:
 3. Create the administrator and set the password through the one-time setup URL
 4. Start the gateway and confirm it responds (for example `curl -fsS http://127.0.0.1:8080/healthz`)
 5. Publish the gateway with Tailscale Serve and restrict access with Tailscale ACLs
-6. For continuous operation, install the host systemd/Quadlet units in the documented order: Otari, Niwari, timers, and optionally unitdeploy (see [Host installation order](deploy/README.md#host-installation-order) and [Running continuously with systemd](#running-continuously-with-systemd)). Stop any foreground `niwari serve` before starting `niwari.service`
+6. For continuous operation, install the host systemd/Quadlet units in the documented order: Otari, Niwari, timers, and optionally unitgate (see [Host installation order](deploy/README.md#host-installation-order) and [Running continuously with systemd](#running-continuously-with-systemd)). Stop any foreground `niwari serve` before starting `niwari.service`
 7. Sign in and create users (see [Creating users](#creating-users))
 
 ### 1. Check the Tailscale URL
@@ -251,7 +251,7 @@ Niwari keeps runtime configuration, secrets, and mutable state outside the repos
 - `NIWARI_MASTER_KEY` can point to a different master-key path; the key is generated on first start if missing and must be exactly 32 bytes. Back up `master.key` together with `gateway.db`: without the key, encrypted entries in the database cannot be decrypted.
 - The Otari master key (`NIWARI_OTARI_MASTER_KEY`) and operator sign-in password stay only in the gateway process environment (`gateway.env`), never in containers. Per-user LLM keys are encrypted with `master.key` and injected as `NIWARI_LLM_API_KEY` only into that user's containers.
 - Backend secrets injected into containers (LLM API keys, per-instance Basic-auth passwords, and `secret_env` values) are replaced with `***` in proxied JSON responses up to 1 MiB. SSE, WebSocket, and larger bodies are not buffered, so do not design services that echo secrets over those channels (see [Service definition file](#service-definition-file)).
-- If the optional `unitdeploy` integration is used, its caller tokens and its `master.key`/`secrets.dat` live under `~/.config/unitdeploy/` and `~/.local/share/unitdeploy/` (0600/0700). The Niwari caller deliberately has no secret-store capabilities; see [`deploy/unitdeploy/README.md`](deploy/unitdeploy/README.md).
+- If the optional `unitgate` integration is used, its caller tokens and its `master.key`/`secrets.dat` live under `~/.config/unitgate/` and `~/.local/share/unitgate/` (0600/0700). The Niwari caller deliberately has no secret-store capabilities; see [`deploy/unitgate/README.md`](deploy/unitgate/README.md).
 - Do not place secrets in `NIWARI_SHARED_DIR`; it is mounted read-only into every user's containers.
 - If you keep setup outputs (such as admin/operator notes) on disk, store them at mode 0600 outside the repository. Rotate credentials by updating `gateway.env`, restarting the service, and, for LLM keys, recreating affected containers as needed.
 
@@ -303,7 +303,7 @@ Deny always wins. Unknown values outside the catalog are ignored, so stale rows 
 | `secret.delete` | Delete secrets |
 | `service.open` | Use home service cards and the proxy |
 
-`deploy.*` is used by the deployment integration. `secret.*` is defined for secret management, but Niwari's current screens and APIs do not provide operations to read, update, or delete secrets. The `unitdeploy` secret store is not exposed to the Niwari adapter and is managed with separate capabilities and ACLs.
+`deploy.*` is used by the deployment integration. `secret.*` is defined for secret management, but Niwari's current screens and APIs do not provide operations to read, update, or delete secrets. The `unitgate` secret store is not exposed to the Niwari adapter and is managed with separate capabilities and ACLs.
 
 ### Built-in roles (migration)
 
@@ -501,10 +501,10 @@ Notes:
 | `NIWARI_CPUS` | `2` | CPU limit per container |
 | `NIWARI_PIDS` | `512` | PID limit per container |
 | `NIWARI_SERVICES_FILE` | `~/.config/niwari/services.toml` | Service definition file (TOML; built-in defaults when omitted) |
-| `NIWARI_DEPLOY_SOCKET` | Unset | Unix socket of the host-side `unitdeploy` (generic core in the same repository). Deployment integration is completely disabled when unset |
-| `NIWARI_DEPLOY_TOKEN_FILE` | Unset | Token file for `unitdeploy`'s `niwari` caller (0600). Required when the socket is set |
-| `NIWARI_DEPLOY_CALLER` | `niwari` | Caller name presented to `unitdeploy` |
-| `NIWARI_DEPLOY_TIMEOUT` | `15s` | Timeout for `unitdeploy` API calls |
+| `NIWARI_DEPLOY_SOCKET` | Unset | Unix socket of the host-side `unitgate` (generic core in the same repository). Deployment integration is completely disabled when unset |
+| `NIWARI_DEPLOY_TOKEN_FILE` | Unset | Token file for `unitgate`'s `niwari` caller (0600). Required when the socket is set |
+| `NIWARI_DEPLOY_CALLER` | `niwari` | Caller name presented to `unitgate` |
+| `NIWARI_DEPLOY_TIMEOUT` | `15s` | Timeout for `unitgate` API calls |
 
 `NIWARI_PORT`, `NIWARI_PUBLIC_URL`, and `NIWARI_TRUSTED_HOST` are injected into token-auth service containers and are not gateway settings. The optional `deploy/otari-model-sync.py` script also reads `NIWARI_MODEL_SYNC_EXCLUDE` and `NIWARI_MODEL_SYNC_PROVIDER` from its environment or `gateway.env`.
 
@@ -703,7 +703,7 @@ The full host setup is documented as one ordered procedure in
 2. Install and start Otari (`otari.container` → `otari.service`)
 3. Install and enable `niwari.service` after completing the setup above
 4. Optionally enable `otari-model-sync.timer` and `image-update.timer` after the services work
-5. Optionally install `unitdeploy.service` and configure the deployment integration ([deploy/unitdeploy/README.md](deploy/unitdeploy/README.md))
+5. Optionally install `unitgate.service` and configure the deployment integration ([deploy/unitgate/README.md](deploy/unitgate/README.md))
 
 The minimal Niwari unit configuration follows. `~/.config/niwari/gateway.env`:
 
@@ -746,17 +746,17 @@ CSRF failures record the username, User ID, IP, and path, and also write `csrf_r
 
 Because dsh's launch URL contains a token issued when the process starts, also pay attention to who can read `podman logs`.
 
-## Deployment integration (unitdeploy / Niwari adapter)
+## Deployment integration (unitgate / Niwari adapter)
 
-This repository contains both **`unitdeploy`**, a generic host-side agent that performs limited operations on systemd user units, and the **Niwari integration adapter** that uses it. Setting `NIWARI_DEPLOY_SOCKET` and `NIWARI_DEPLOY_TOKEN_FILE` enables the deployment integration at `/niwari/deploy` in Niwari.
+This repository contains both **`unitgate`**, a generic host-side agent that performs limited operations on systemd user units, and the **Niwari integration adapter** that uses it. Setting `NIWARI_DEPLOY_SOCKET` and `NIWARI_DEPLOY_TOKEN_FILE` enables the deployment integration at `/niwari/deploy` in Niwari.
 
-- **Generic core (independent of Niwari)**: `cmd/unitdeploy` + `internal/deployer` (client in `internal/deployer/client`). It listens only on a Unix socket and executes only units and operations allowed by manifests through a fixed menu (`deploy(service, branch)` / `status(job)` / `logs(job)` / `rollback(service)` / `restart` / `start` / `stop` / `status` on allowed units / secret management and injection). It does not accept arbitrary commands or arbitrary systemctl arguments. See [`deploy/unitdeploy/README.md`](deploy/unitdeploy/README.md) for configuration, unit and manifest examples, and details.
-- **Niwari adapter**: `internal/deploy` (unitdeploy client), `internal/server/deploy.go` + `templates/deploy.html`, and `deploy_requests` in `internal/store` provide authentication, roles, CSRF, approval flow, screens, and Niwari-side audit logs. Niwari is one client of the generic core.
+- **Generic core (independent of Niwari)**: `cmd/unitgate` + `internal/deployer` (client in `internal/deployer/client`). It listens only on a Unix socket and executes only units and operations allowed by manifests through a fixed menu (`deploy(service, branch)` / `status(job)` / `logs(job)` / `rollback(service)` / `restart` / `start` / `stop` / `status` on allowed units / secret management and injection). It does not accept arbitrary commands or arbitrary systemctl arguments. See [`deploy/unitgate/README.md`](deploy/unitgate/README.md) for configuration, unit and manifest examples, and details.
+- **Niwari adapter**: `internal/deploy` (unitgate client), `internal/server/deploy.go` + `templates/deploy.html`, and `deploy_requests` in `internal/store` provide authentication, roles, CSRF, approval flow, screens, and Niwari-side audit logs. Niwari is one client of the generic core.
 - **Administrators (`admin`)**: At `/niwari/deploy`, start direct deployments, roll back, approve/reject requests, and view job status and logs. APIs: `POST /niwari/deploy`, `POST /niwari/deploy/rollback`, `POST /niwari/deploy/requests/{id}/approve`, `POST /niwari/deploy/requests/{id}/reject`, `GET /niwari/deploy/api/jobs/{id}`, `GET /niwari/deploy/api/jobs/{id}/logs` (state changes require CSRF).
 - **Members/agents**: Can only submit requests with `POST /niwari/deploy/requests`. `GET /niwari/deploy/api/requests` and `GET /niwari/deploy/api/requests/{id}` show their own requests and linked job status. Direct deploy, approve, reject, rollback, and viewing other users' requests or logs return 403/404.
-- **Approval boundary**: Member requests are stored as `pending` in the `deploy_requests` table, and only when an administrator approves does Niwari send `deploy` to unitdeploy. Approval atomically transitions to `approving` in the database and returns to `pending` if the unitdeploy call fails.
-- **Jobs surviving Niwari restarts**: Jobs run asynchronously on the unitdeploy side, and job state and logs are persisted on the host. Niwari stores only the job ID, so even if deploying Niwari itself restarts Niwari, once it comes back the results are available in the `/niwari/deploy` list and details.
-- **Secrets**: The Niwari adapter's caller is not given `unitdeploy`'s `secrets.admin` / `secrets.use` capabilities. Secret values never appear in Niwari screens, APIs, audit logs, or job logs.
+- **Approval boundary**: Member requests are stored as `pending` in the `deploy_requests` table, and only when an administrator approves does Niwari send `deploy` to unitgate. Approval atomically transitions to `approving` in the database and returns to `pending` if the unitgate call fails.
+- **Jobs surviving Niwari restarts**: Jobs run asynchronously on the unitgate side, and job state and logs are persisted on the host. Niwari stores only the job ID, so even if deploying Niwari itself restarts Niwari, once it comes back the results are available in the `/niwari/deploy` list and details.
+- **Secrets**: The Niwari adapter's caller is not given `unitgate`'s `secrets.admin` / `secrets.use` capabilities. Secret values never appear in Niwari screens, APIs, audit logs, or job logs.
 - **Audit log**: Records `deploy_start` / `deploy_start_failed` / `deploy_rollback` / `deploy_request_create` / `deploy_request_approve` / `deploy_request_approve_failed` / `deploy_request_reject` in Niwari's audit log.
 - **When disabled**: If the environment variables are unset, each route returns 404 and no deployment links appear in the home page or navigation.
 

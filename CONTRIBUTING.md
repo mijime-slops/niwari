@@ -13,7 +13,7 @@ approval for production deployment.
 - `golangci-lint` and `lefthook` (installed by `mise install`)
 
 ```bash
-make build       # builds bin/niwari and bin/unitdeploy
+make build       # builds bin/niwari and bin/unitgate
 make hooks       # optional: installs pre-commit/pre-push Git hooks
 make test        # go test ./...
 make lint        # golangci-lint run ./...
