@@ -586,6 +586,242 @@ Direct host CLI operations:
 ./bin/unitgate audit  --config ~/.config/unitgate/unitgate.toml --limit 50
 ```
 
+## Migrating from unitdeploy
+
+Use this runbook when the host already runs the previous `unitdeploy` agent.
+The rename changes the binary/command name, default configuration, state, and
+systemd unit paths, the socket path, the configuration environment variable
+(`UNITDEPLOY_CONFIG` → `UNITGATE_CONFIG`), and the HTTP authentication header
+names (`X-Unitdeploy-*` → `X-Unitgate-*`). The Niwari adapter and the agent
+must be switched together: an old Niwari binary cannot authenticate to
+`unitgate`, and a new Niwari binary cannot authenticate to `unitdeploy`.
+
+Perform the migration in a maintenance window. Stop new deploy requests first,
+confirm there are no queued or running jobs, and do not run both agents at the
+same time. Keep the old files and the backup until the new service has been
+verified.
+
+### Paths and names
+
+| Old (`unitdeploy`) | New (`unitgate`) |
+|---|---|
+| `bin/unitdeploy` | `bin/unitgate` |
+| `cmd/unitdeploy`, `deploy/unitdeploy/` | `cmd/unitgate`, `deploy/unitgate/` |
+| `~/.config/unitdeploy/unitdeploy.toml` | `~/.config/unitgate/unitgate.toml` |
+| `~/.config/unitdeploy/services/*.toml` | `~/.config/unitgate/services/*.toml` |
+| `~/.config/unitdeploy/{operator,niwari}.token` | `~/.config/unitgate/{operator,niwari}.token` |
+| `~/.local/share/unitdeploy/` | `~/.local/share/unitgate/` |
+| `/run/user/1000/unitdeploy/unitdeploy.sock` | `/run/user/1000/unitgate/unitgate.sock` |
+| `~/.config/systemd/user/unitdeploy.service` | `~/.config/systemd/user/unitgate.service` |
+
+Replace UID `1000` in the socket path with `id -u` when it differs. The Niwari
+environment variable names stay `NIWARI_DEPLOY_SOCKET`,
+`NIWARI_DEPLOY_TOKEN_FILE`, `NIWARI_DEPLOY_CALLER`, and
+`NIWARI_DEPLOY_TIMEOUT`; only the socket and token-file values move to the
+`unitgate` paths.
+
+### State policy
+
+The recommended policy is to **copy** the whole old state directory to the new
+location, leaving the old directory untouched for rollback:
+
+```bash
+mkdir -p ~/.local/share/unitgate
+cp -a ~/.local/share/unitdeploy/. ~/.local/share/unitgate/
+```
+
+This preserves `master.key`, `secrets.dat`, job records, generation/rollback
+history, the audit log, and `rendered/` environment files. Existing Niwari
+request/job references and host-side rollback generations remain valid, and no
+secrets have to be re-entered. Do not copy `master.key` without its matching
+`secrets.dat` (or vice versa).
+
+If the host intentionally starts with fresh state instead, skip that copy and
+create/import the required secrets before starting `unitgate` or enabling any
+manifest with `[[secret]]` entries. Old job/generation history will remain only
+in the untouched old state directory and will not appear in the new service.
+
+### Cutover
+
+1. Freeze deploy activity and verify there is no active work. Before stopping
+   Niwari, check `/niwari/deploy` for running or pending approved requests and
+   list host jobs with:
+
+   ```bash
+   ./bin/unitdeploy jobs --config ~/.config/unitdeploy/unitdeploy.toml
+   ```
+
+   Wait until no job is running/queued, then stop Niwari and the old agent:
+
+   ```bash
+   systemctl --user stop niwari.service
+   systemctl --user disable --now unitdeploy.service
+   ```
+
+2. Back up the old configuration, state, binary, Niwari environment, drop-ins,
+   and unit file. Create the backup directory with mode 0700 and keep it
+   private:
+
+   ```bash
+   umask 077
+   backup="$HOME/unitdeploy-migration-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+   mkdir -p "$backup"
+   cp -a ~/.config/unitdeploy ~/.config/niwari/gateway.env \
+     ~/.local/share/unitdeploy "$backup"/
+   cp -a ~/src/niwari/deploy/unitdeploy "$backup/deploy-unitdeploy"
+   cp -a ~/src/niwari/bin/niwari ~/src/niwari/bin/unitdeploy "$backup"/
+   cp -a ~/.config/systemd/user/unitdeploy.service "$backup/unitdeploy.service"
+   ```
+
+   If `~/.config/systemd/user/niwari.service.d` exists, copy it into the same
+   backup directory as well. Export `backup` in the shell so the rollback
+   commands below refer to the same directory.
+
+3. Copy the tokens and manifests, and build the new configuration file. Reuse
+   the existing token values unless rotating credentials; if rotating, update
+   both the token files and Niwari's `NIWARI_DEPLOY_TOKEN_FILE` together.
+
+   ```bash
+   mkdir -p ~/.config/unitgate/services
+   cp -a ~/.config/unitdeploy/operator.token ~/.config/unitgate/operator.token
+   cp -a ~/.config/unitdeploy/niwari.token ~/.config/unitgate/niwari.token
+   cp -a ~/.config/unitdeploy/services/. ~/.config/unitgate/services/
+   cp ~/.config/unitdeploy/unitdeploy.toml ~/.config/unitgate/unitgate.toml
+   chmod 600 ~/.config/unitgate/unitgate.toml ~/.config/unitgate/*.token
+   ```
+
+   Edit `~/.config/unitgate/unitgate.toml` so its paths use `unitgate`:
+
+   ```toml
+   socket = "/run/user/1000/unitgate/unitgate.sock"
+   state_dir = "~/.local/share/unitgate"
+   services_dir = "~/.config/unitgate/services"
+
+   [[caller]]
+   name = "operator"
+   token_file = "~/.config/unitgate/operator.token"
+
+   [[caller]]
+   name = "niwari"
+   token_file = "~/.config/unitgate/niwari.token"
+   ```
+
+   Update an explicit `audit_file`, if present, to the new state directory.
+   Keep the existing caller names and capabilities.
+
+4. Update every manifest under `~/.config/unitgate/services/`:
+
+   - Change `env_file` to
+     `~/.local/share/unitgate/rendered/<service>.env`.
+   - In `[env]`, update `NIWARI_DEPLOY_SOCKET` to
+     `/run/user/1000/unitgate/unitgate.sock` and
+     `NIWARI_DEPLOY_TOKEN_FILE` to
+     `/home/you/.config/unitgate/niwari.token` (using the actual home path).
+   - Leave `repo`, `target_branch`, `unit`, `health_url`, `operations`, and the
+     secret names unchanged unless the host itself changed.
+
+5. Update Niwari's environment in `~/.config/niwari/gateway.env`:
+
+   ```dotenv
+   NIWARI_DEPLOY_SOCKET=/run/user/1000/unitgate/unitgate.sock
+   NIWARI_DEPLOY_TOKEN_FILE=/home/you/.config/unitgate/niwari.token
+   ```
+
+   Replace `/home/you` and UID `1000` with the host values. If a drop-in uses
+   rendered environment (`~/.config/systemd/user/niwari.service.d/10-deployer-env.conf`),
+   update its `EnvironmentFile` to
+   `%h/.local/share/unitgate/rendered/niwari.env`. If this migration is not
+   moving `gateway.env` to the rendered drop-in, leave the existing
+   `EnvironmentFile=%h/.config/niwari/gateway.env` in place.
+
+6. From `~/src/niwari` on the new revision, build both binaries and switch the
+   unit. `make build` creates `bin/niwari` and `bin/unitgate`:
+
+   ```bash
+   cd ~/src/niwari
+   make build
+   ./bin/unitgate --help
+   rm -f ~/.config/systemd/user/unitdeploy.service
+   ln -sf ~/src/niwari/deploy/unitgate/unitgate.service \
+     ~/.config/systemd/user/unitgate.service
+   systemctl --user daemon-reload
+   systemctl --user enable --now unitgate.service
+   systemctl --user status unitgate.service --no-pager
+   ls -l "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/unitgate/unitgate.sock"
+   ./bin/unitgate services --config ~/.config/unitgate/unitgate.toml
+   ```
+
+   The socket must be owned by the gateway user and mode `0600`. Then start
+   Niwari with the new binary and environment:
+
+   ```bash
+   systemctl --user start niwari.service
+   systemctl --user status niwari.service --no-pager
+   ```
+
+7. Verify before declaring the migration complete:
+
+   - `/healthz` responds on the gateway.
+   - `/niwari/deploy` loads and lists the configured services.
+   - `./bin/unitgate jobs --config ~/.config/unitgate/unitgate.toml` shows
+     historical jobs when state was copied.
+   - `journalctl --user -u unitgate.service` shows no token, socket, or
+     authentication errors, and `journalctl --user -u niwari.service` shows no
+     header/authentication errors.
+   - `systemctl --user is-active unitgate.service` is `active` and
+     `systemctl --user is-active unitdeploy.service` is not active.
+   - Old `~/.config/unitdeploy`, `~/.local/share/unitdeploy`, and `bin/unitdeploy`
+     are still present (or archived in the backup) until this verification is
+     complete.
+
+Only after verification should the old `unitdeploy.service` symlink and old
+runtime socket directory be cleaned up. Keep the backup directory and the old
+state directory until the host has been stable and no rollback is expected.
+
+### Rollback
+
+If unitgate, Niwari, socket authentication, or job history fails verification,
+roll back before starting any new deployments:
+
+1. Stop the new services so two agents cannot run concurrently:
+
+   ```bash
+   systemctl --user stop niwari.service
+   systemctl --user disable --now unitgate.service
+   ```
+
+2. Restore the old Niwari binary, `gateway.env`, and drop-in from `$backup`.
+   The old `~/.config/unitdeploy/`, `~/.local/share/unitdeploy/`, tokens, and
+   state are still in place because the migration copied rather than moved
+   them.
+   Restore the old unit file if needed; the backed-up symlink may refer to the
+   old repository path, which is removed by the new revision, so install the
+   backed-up unit file content instead:
+
+   ```bash
+   cp -a "$backup/gateway.env" ~/.config/niwari/gateway.env
+   cp -a "$backup/niwari" ~/src/niwari/bin/niwari
+   cp -a "$backup/deploy-unitdeploy/unitdeploy.service" \
+     ~/.config/systemd/user/unitdeploy.service
+   ```
+
+   Restore `~/.config/systemd/user/niwari.service.d` from `$backup` if it
+   existed before the migration.
+
+3. Reload and restart the old agent and Niwari:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user enable --now unitdeploy.service
+   systemctl --user start niwari.service
+   ```
+
+   Verify `/healthz`, `/niwari/deploy`, and that the old socket and job history
+   work. Remove the `unitgate.service` user unit only after the rollback has
+   been verified. New jobs started under unitgate after cutover are recorded
+   only in the new state directory and will not appear in the restored old
+   history.
+
 ## Tests
 
 All tests run on the host and do not touch real services, real system units,

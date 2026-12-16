@@ -52,8 +52,10 @@ used:
    weekly refresh and rollback.
 5. **unitgate** (`unitgate.service`, optional): install and configure the
    host agent before adding `NIWARI_DEPLOY_*` to `gateway.env` and restarting
-   Niwari. See the detailed setup in
-   [`unitgate/README.md`](unitgate/README.md).
+   Niwari. If the host already runs `unitdeploy`, use the
+   [`Migrating from unitdeploy`](unitgate/README.md#migrating-from-unitdeploy)
+   runbook to switch the paths, state, socket, and unit together. See the
+   detailed setup in [`unitgate/README.md`](unitgate/README.md).
 
 ## Otari
 
@@ -362,6 +364,7 @@ Optional deployment integration for the generic core `cmd/unitgate` +
 - configuration example: [`unitgate/unitgate.toml.example`](unitgate/unitgate.toml.example)
 - per-service manifest examples: [`unitgate/services/niwari.toml.example`](unitgate/services/niwari.toml.example) / [`unitgate/services/otari.toml.example`](unitgate/services/otari.toml.example)
 - `gateway.env` → rendered env drop-in example: [`unitgate/niwari-env.dropin.conf`](unitgate/niwari-env.dropin.conf)
+- legacy host migration and rollback: [`Migrating from unitdeploy`](unitgate/README.md#migrating-from-unitdeploy)
 - details (architecture, permission model, threat model, installation, limitations): [`unitgate/README.md`](unitgate/README.md)
 
 Installation order in brief (full details, including secret migration, are in
