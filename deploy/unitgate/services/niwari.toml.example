@@ -100,6 +100,10 @@ env = "NIWARI_IDLE_TIMEOUT"
 name = "niwari/NIWARI_IDLE_TIMEOUT"
 
 [[secret]]
+env = "NIWARI_STOPPED_RETENTION"
+name = "niwari/NIWARI_STOPPED_RETENTION"
+
+[[secret]]
 env = "NIWARI_WEBAUTHN_RPID"
 name = "niwari/NIWARI_WEBAUTHN_RPID"
 

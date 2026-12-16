@@ -68,8 +68,12 @@ type Instance struct {
 	BackendPasswordEnc string
 	State              string
 	LastActivityAt     int64
-	CreatedAt          int64
-	UpdatedAt          int64
+	// StoppedAt is when the instance entered the stopped state; zero while
+	// the instance is not stopped. Stopped-container retention uses it to
+	// measure how long the container has been stopped.
+	StoppedAt int64
+	CreatedAt int64
+	UpdatedAt int64
 }
 
 type Session struct {
@@ -284,6 +288,15 @@ func (db *DB) migrate() error {
 	if err := db.addColumn("sessions", "view_as_service", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := db.addColumn("instances", "stopped_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	// Existing stopped rows predate stopped_at. Their updated_at is the last
+	// state change, so use it as the best available stop timestamp instead of
+	// treating the container as never stopped (or as stopped since epoch).
+	if _, err := db.conn.Exec(`UPDATE instances SET stopped_at=updated_at WHERE state='stopped' AND stopped_at=0`); err != nil {
+		return fmt.Errorf("backfill instance stopped_at: %w", err)
+	}
 	if err := db.addColumn("audit_logs", "target_name", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
@@ -390,6 +403,7 @@ CREATE TABLE IF NOT EXISTS instances (
   backend_password_enc TEXT NOT NULL,
   state TEXT NOT NULL,
   last_activity_at INTEGER NOT NULL DEFAULT 0,
+  stopped_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   UNIQUE(user_id, service_id)
@@ -1187,8 +1201,8 @@ func (db *DB) CreateInstance(ctx context.Context, instance Instance) (Instance, 
 	if instance.UpdatedAt == 0 {
 		instance.UpdatedAt = instance.CreatedAt
 	}
-	_, err := db.conn.ExecContext(ctx, `INSERT INTO instances(id,user_id,service_id,container_name,volume_name,network_name,backend_password_enc,state,last_activity_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		instance.ID, instance.UserID, instance.ServiceID, instance.ContainerName, instance.VolumeName, instance.NetworkName, instance.BackendPasswordEnc, instance.State, instance.LastActivityAt, instance.CreatedAt, instance.UpdatedAt)
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO instances(id,user_id,service_id,container_name,volume_name,network_name,backend_password_enc,state,last_activity_at,stopped_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		instance.ID, instance.UserID, instance.ServiceID, instance.ContainerName, instance.VolumeName, instance.NetworkName, instance.BackendPasswordEnc, instance.State, instance.LastActivityAt, instance.StoppedAt, instance.CreatedAt, instance.UpdatedAt)
 	if isUnique(err) {
 		return instance, ErrConflict
 	}
@@ -1206,11 +1220,11 @@ func (db *DB) GetInstanceByUserService(ctx context.Context, userID, serviceID st
 	return db.scanInstance(db.conn.QueryRowContext(ctx, instanceSelect+` WHERE user_id=? AND service_id=?`, userID, serviceID))
 }
 
-const instanceSelect = `SELECT id,user_id,service_id,container_name,volume_name,network_name,backend_password_enc,state,last_activity_at,created_at,updated_at FROM instances`
+const instanceSelect = `SELECT id,user_id,service_id,container_name,volume_name,network_name,backend_password_enc,state,last_activity_at,stopped_at,created_at,updated_at FROM instances`
 
 func (db *DB) scanInstance(row rowScanner) (Instance, error) {
 	var i Instance
-	err := row.Scan(&i.ID, &i.UserID, &i.ServiceID, &i.ContainerName, &i.VolumeName, &i.NetworkName, &i.BackendPasswordEnc, &i.State, &i.LastActivityAt, &i.CreatedAt, &i.UpdatedAt)
+	err := row.Scan(&i.ID, &i.UserID, &i.ServiceID, &i.ContainerName, &i.VolumeName, &i.NetworkName, &i.BackendPasswordEnc, &i.State, &i.LastActivityAt, &i.StoppedAt, &i.CreatedAt, &i.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return i, ErrNotFound
 	}
@@ -1268,13 +1282,13 @@ type InstanceView struct {
 }
 
 const instanceViewSelect = `
-SELECT i.id,i.user_id,i.service_id,i.container_name,i.volume_name,i.network_name,i.backend_password_enc,i.state,i.last_activity_at,i.created_at,i.updated_at,u.username,s.name
+SELECT i.id,i.user_id,i.service_id,i.container_name,i.volume_name,i.network_name,i.backend_password_enc,i.state,i.last_activity_at,i.stopped_at,i.created_at,i.updated_at,u.username,s.name
 FROM instances i JOIN users u ON u.id=i.user_id JOIN services s ON s.id=i.service_id`
 
 func (db *DB) GetInstanceView(ctx context.Context, id string) (InstanceView, error) {
 	var v InstanceView
 	err := db.conn.QueryRowContext(ctx, instanceViewSelect+` WHERE i.id=?`, id).
-		Scan(&v.ID, &v.UserID, &v.ServiceID, &v.ContainerName, &v.VolumeName, &v.NetworkName, &v.BackendPasswordEnc, &v.State, &v.LastActivityAt, &v.CreatedAt, &v.UpdatedAt, &v.Username, &v.Service)
+		Scan(&v.ID, &v.UserID, &v.ServiceID, &v.ContainerName, &v.VolumeName, &v.NetworkName, &v.BackendPasswordEnc, &v.State, &v.LastActivityAt, &v.StoppedAt, &v.CreatedAt, &v.UpdatedAt, &v.Username, &v.Service)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
@@ -1302,7 +1316,7 @@ func (db *DB) listInstanceViews(ctx context.Context, where string, args ...any) 
 	var views []InstanceView
 	for rows.Next() {
 		var v InstanceView
-		if err := rows.Scan(&v.ID, &v.UserID, &v.ServiceID, &v.ContainerName, &v.VolumeName, &v.NetworkName, &v.BackendPasswordEnc, &v.State, &v.LastActivityAt, &v.CreatedAt, &v.UpdatedAt, &v.Username, &v.Service); err != nil {
+		if err := rows.Scan(&v.ID, &v.UserID, &v.ServiceID, &v.ContainerName, &v.VolumeName, &v.NetworkName, &v.BackendPasswordEnc, &v.State, &v.LastActivityAt, &v.StoppedAt, &v.CreatedAt, &v.UpdatedAt, &v.Username, &v.Service); err != nil {
 			return nil, err
 		}
 		views = append(views, v)
@@ -1311,7 +1325,14 @@ func (db *DB) listInstanceViews(ctx context.Context, where string, args ...any) 
 }
 
 func (db *DB) UpdateInstanceState(ctx context.Context, id, state string) error {
-	_, err := db.conn.ExecContext(ctx, `UPDATE instances SET state=?,updated_at=? WHERE id=?`, state, now(), id)
+	nowTS := now()
+	if state == "stopped" {
+		// Preserve the original stop time across repeated stop/reconcile
+		// updates; only the transition into stopped starts the clock.
+		_, err := db.conn.ExecContext(ctx, `UPDATE instances SET state=?,stopped_at=CASE WHEN stopped_at=0 THEN ? ELSE stopped_at END,updated_at=? WHERE id=?`, state, nowTS, nowTS, id)
+		return err
+	}
+	_, err := db.conn.ExecContext(ctx, `UPDATE instances SET state=?,stopped_at=0,updated_at=? WHERE id=?`, state, nowTS, id)
 	return err
 }
 

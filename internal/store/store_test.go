@@ -186,6 +186,50 @@ func TestGetInstanceView(t *testing.T) {
 	}
 }
 
+func TestInstanceStateTracksStoppedAt(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	userID, _ := ids.New("usr")
+	serviceID, _ := ids.New("svc")
+	instanceID, _ := ids.New("ins")
+	_, _ = db.CreateUser(ctx, User{ID: userID, Username: "alice", Role: auth.RoleMember, Status: auth.StatusActive})
+	_ = db.SeedService(ctx, Service{ID: serviceID, Name: "opencode", Image: "example/image:1", Port: 4096, IdleTimeoutSecond: 60, Enabled: true})
+	if _, err := db.CreateInstance(ctx, Instance{ID: instanceID, UserID: userID, ServiceID: serviceID, ContainerName: "one", VolumeName: "one-data", NetworkName: "one-net", BackendPasswordEnc: "encrypted", State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateInstanceState(ctx, instanceID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := db.GetInstance(ctx, instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.StoppedAt == 0 {
+		t.Fatal("stopped state did not set StoppedAt")
+	}
+	firstStoppedAt := instance.StoppedAt
+	if err := db.UpdateInstanceState(ctx, instanceID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	instance, err = db.GetInstance(ctx, instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.StoppedAt != firstStoppedAt {
+		t.Fatalf("StoppedAt changed on repeated stop: %d -> %d", firstStoppedAt, instance.StoppedAt)
+	}
+	if err := db.UpdateInstanceState(ctx, instanceID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	instance, err = db.GetInstance(ctx, instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.StoppedAt != 0 {
+		t.Fatalf("StoppedAt after running = %d, want 0", instance.StoppedAt)
+	}
+}
+
 func TestSessionExpiryAndUserDisable(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()

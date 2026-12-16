@@ -96,6 +96,37 @@ func TestTimeoutValidation(t *testing.T) {
 	}
 }
 
+func TestStoppedRetentionDefaultsAndValidation(t *testing.T) {
+	t.Setenv("NIWARI_STOPPED_RETENTION", "")
+	cfg := Default()
+	if cfg.StoppedRetention != 7*24*time.Hour {
+		t.Fatalf("stopped retention default = %v, want 168h", cfg.StoppedRetention)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default stopped retention rejected: %v", err)
+	}
+
+	t.Setenv("NIWARI_STOPPED_RETENTION", "48h")
+	cfg = Default()
+	if cfg.StoppedRetention != 48*time.Hour {
+		t.Fatalf("stopped retention env = %v, want 48h", cfg.StoppedRetention)
+	}
+
+	t.Setenv("NIWARI_STOPPED_RETENTION", "0")
+	cfg = Default()
+	if cfg.StoppedRetention != 0 {
+		t.Fatalf("disabled stopped retention = %v, want 0", cfg.StoppedRetention)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("disabled stopped retention rejected: %v", err)
+	}
+
+	cfg.StoppedRetention = -time.Second
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("negative stopped retention accepted")
+	}
+}
+
 func TestPerUserKeyConfigDefaultsAndValidation(t *testing.T) {
 	t.Setenv("NIWARI_LLM_BASE_URL", "http://127.0.0.1:8000/api/v1")
 	t.Setenv("NIWARI_LLM_MODEL", "deepseek-v4.1-flash")

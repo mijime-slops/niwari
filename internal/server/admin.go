@@ -707,7 +707,7 @@ func auditTargetKind(action string) string {
 
 func auditTone(action string) string {
 	switch action {
-	case "user_disable", "user_delete", "instance_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete":
+	case "user_disable", "user_delete", "instance_delete", "instance_retention_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete":
 		return "danger"
 	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update":
 		return "accent"

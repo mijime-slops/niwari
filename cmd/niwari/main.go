@@ -60,6 +60,7 @@ func serve(cfg config.Config) error {
 	fs.StringVar(&cfg.DSHImage, "dsh-image", cfg.DSHImage, "DeepSeek Harness image")
 	fs.StringVar(&cfg.SharedDir, "shared-dir", cfg.SharedDir, "optional host directory mounted read-only at /mnt/shared")
 	fs.DurationVar(&cfg.IdleTimeout, "idle-timeout", cfg.IdleTimeout, "idle timeout")
+	fs.DurationVar(&cfg.StoppedRetention, "stopped-retention", cfg.StoppedRetention, "time to keep stopped containers before deleting them (0 disables)")
 	fs.BoolVar(&cfg.CookieSecure, "cookie-secure", cfg.CookieSecure, "set Secure on session cookie")
 	fs.StringVar(&cfg.ServicesFile, "services", cfg.ServicesFile, "services config file (TOML)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
@@ -136,6 +137,7 @@ func serve(cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go m.RunIdleReaper(ctx)
+	go m.RunStoppedRetention(ctx)
 	go func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()

@@ -30,6 +30,7 @@ type fakeRuntime struct {
 	ensureN   int
 	stopN     int
 	deleteN   int
+	deleteFn  func(context.Context, runtime.Spec) error
 	lastSpec  runtime.Spec
 	execFn    func(context.Context, string, string, int) (runtime.ExecResult, error)
 	execCalls []fakeExecCall
@@ -76,7 +77,15 @@ func (f *fakeRuntime) Inspect(_ context.Context, name string) (runtime.Status, s
 	return status, f.endpoints[name], nil
 }
 
-func (f *fakeRuntime) Delete(_ context.Context, spec runtime.Spec) error {
+func (f *fakeRuntime) Delete(ctx context.Context, spec runtime.Spec) error {
+	f.mu.Lock()
+	fn := f.deleteFn
+	f.mu.Unlock()
+	if fn != nil {
+		if err := fn(ctx, spec); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteN++
@@ -480,6 +489,9 @@ func TestIdleReaperStopsOnlyIdleInstances(t *testing.T) {
 	if instance.State != string(runtime.StatusStopped) {
 		t.Fatalf("state = %q, want stopped", instance.State)
 	}
+	if instance.StoppedAt == 0 {
+		t.Fatal("idle stop did not record StoppedAt")
+	}
 	rt.mu.Lock()
 	stopN := rt.stopN
 	rt.mu.Unlock()
@@ -513,6 +525,206 @@ func TestIdleReaperSkipsActiveInstance(t *testing.T) {
 	rt.mu.Unlock()
 	if stopN != 0 {
 		t.Fatalf("Stop called %d times, want 0", stopN)
+	}
+}
+
+func TestStoppedRetentionDeletesExpiredInstanceAndAudits(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	m.cfg.StoppedRetention = time.Millisecond
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instanceID := lease.Instance.ID
+	lease.Release()
+	if err := m.Stop(ctx, instanceID); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	stopped, err := db.GetInstance(ctx, instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped.StoppedAt == 0 {
+		t.Fatal("StoppedAt was not recorded")
+	}
+
+	m.retentionOnce(ctx)
+
+	if _, err := db.GetInstance(ctx, instanceID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("instance after retention = %v, want ErrNotFound", err)
+	}
+	rt.mu.Lock()
+	deleteN := rt.deleteN
+	rt.mu.Unlock()
+	if deleteN != 1 {
+		t.Fatalf("Delete called %d times, want 1", deleteN)
+	}
+	logs, err := db.ListAudit(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry *store.AuditLog
+	for i := range logs {
+		if logs[i].Action == "instance_retention_delete" {
+			entry = &logs[i]
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatal("instance_retention_delete audit entry missing")
+	}
+	if entry.Target != instanceID || entry.TargetName != "alice / opencode" {
+		t.Fatalf("audit target = %q %q", entry.Target, entry.TargetName)
+	}
+	for _, want := range []string{"reason=stopped_retention", "container=" + stopped.ContainerName, "volume=" + stopped.VolumeName, "retention=1ms"} {
+		if !strings.Contains(entry.Detail, want) {
+			t.Fatalf("audit detail %q missing %q", entry.Detail, want)
+		}
+	}
+}
+
+func TestStoppedRetentionKeepsRecentRunningAndActiveInstances(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("recently stopped", func(t *testing.T) {
+		m, db, rt, _ := newTestManager(t)
+		m.cfg.StoppedRetention = time.Hour
+		userID := createTestUser(t, db)
+		lease, err := m.Acquire(ctx, userID, "opencode", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease.Release()
+		if err := m.Stop(ctx, lease.Instance.ID); err != nil {
+			t.Fatal(err)
+		}
+		m.retentionOnce(ctx)
+		if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
+			t.Fatalf("recently stopped instance deleted: %v", err)
+		}
+		rt.mu.Lock()
+		deleteN := rt.deleteN
+		rt.mu.Unlock()
+		if deleteN != 0 {
+			t.Fatalf("Delete called %d times, want 0", deleteN)
+		}
+	})
+
+	t.Run("running", func(t *testing.T) {
+		m, db, rt, _ := newTestManager(t)
+		m.cfg.StoppedRetention = time.Millisecond
+		userID := createTestUser(t, db)
+		lease, err := m.Acquire(ctx, userID, "opencode", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease.Release()
+		m.retentionOnce(ctx)
+		if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
+			t.Fatalf("running instance deleted: %v", err)
+		}
+		rt.mu.Lock()
+		deleteN := rt.deleteN
+		rt.mu.Unlock()
+		if deleteN != 0 {
+			t.Fatalf("Delete called %d times, want 0", deleteN)
+		}
+	})
+
+	t.Run("active connection", func(t *testing.T) {
+		m, db, rt, _ := newTestManager(t)
+		m.cfg.StoppedRetention = time.Millisecond
+		userID := createTestUser(t, db)
+		lease, err := m.Acquire(ctx, userID, "opencode", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.StopForced(ctx, lease.Instance.ID); err != nil {
+			t.Fatal(err)
+		}
+		m.retentionOnce(ctx)
+		if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
+			t.Fatalf("actively connected instance deleted: %v", err)
+		}
+		rt.mu.Lock()
+		deleteN := rt.deleteN
+		rt.mu.Unlock()
+		if deleteN != 0 {
+			t.Fatalf("Delete called %d times, want 0", deleteN)
+		}
+		lease.Release()
+	})
+
+	t.Run("disabled by zero", func(t *testing.T) {
+		m, db, rt, _ := newTestManager(t)
+		m.cfg.StoppedRetention = 0
+		userID := createTestUser(t, db)
+		lease, err := m.Acquire(ctx, userID, "opencode", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease.Release()
+		if err := m.Stop(ctx, lease.Instance.ID); err != nil {
+			t.Fatal(err)
+		}
+		m.retentionOnce(ctx)
+		if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
+			t.Fatalf("instance deleted with retention disabled: %v", err)
+		}
+		rt.mu.Lock()
+		deleteN := rt.deleteN
+		rt.mu.Unlock()
+		if deleteN != 0 {
+			t.Fatalf("Delete called %d times, want 0", deleteN)
+		}
+	})
+}
+
+func TestStoppedRetentionRetriesAfterDeleteFailure(t *testing.T) {
+	m, db, rt, _ := newTestManager(t)
+	m.cfg.StoppedRetention = time.Millisecond
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instanceID := lease.Instance.ID
+	lease.Release()
+	if err := m.Stop(ctx, instanceID); err != nil {
+		t.Fatal(err)
+	}
+
+	attempts := 0
+	rt.deleteFn = func(context.Context, runtime.Spec) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("runtime unavailable")
+		}
+		return nil
+	}
+	m.retentionOnce(ctx)
+	if _, err := db.GetInstance(ctx, instanceID); err != nil {
+		t.Fatalf("instance row removed despite failed delete: %v", err)
+	}
+	logs, err := db.ListAudit(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, log := range logs {
+		if log.Action == "instance_retention_delete" {
+			t.Fatal("audit entry written despite failed delete")
+		}
+	}
+
+	m.retentionOnce(ctx)
+	if _, err := db.GetInstance(ctx, instanceID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("instance after retry = %v, want ErrNotFound", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("delete attempts = %d, want 2", attempts)
 	}
 }
 

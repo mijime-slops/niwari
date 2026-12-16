@@ -145,7 +145,7 @@ The official image assumes root+s6 and rejects `--user`, but Niwari runs it as `
 
 See the `hermes` block in [`deploy/services.example.toml`](deploy/services.example.toml) for the service definition. It is a root service with `path = "/"`, and `/hermes` is the switching alias. Only on first boot is `config_file` copied to `/data/config.yaml`; edits made in the dashboard take precedence afterward. Configure email integration (Gmail IMAP/SMTP, etc.) and messaging credentials from the dashboard or the shell API after the first login.
 
-The example sets `idle_timeout = "2h"`, but Hermes's gateway also runs cron jobs and polls messaging. If you rely on scheduled runs or continuous mail reception, raise `idle_timeout` (for example to `"8760h"`) or keep the instance running. Niwari stops idle containers, which stops the gateway with them.
+The example sets `idle_timeout = "2h"`, but Hermes's gateway also runs cron jobs and polls messaging. If you rely on scheduled runs or continuous mail reception, raise `idle_timeout` (for example to `"8760h"`) or keep the instance running. Niwari stops idle containers, which stops the gateway with them. Stopped containers and their `/data` volumes are deleted after `NIWARI_STOPPED_RETENTION` (default 7 days); raise it or set `0` to disable that cleanup if the Hermes data must be kept indefinitely.
 
 The image is pinned to the upstream `v0.23.6` manifest digest. To follow upstream, update the tag and digest in the Containerfile and rebuild.
 
@@ -433,9 +433,20 @@ curl -fsS -b jar -X DELETE -H "X-CSRF-Token: $CSRF" "$BASE/niwari/transfer/repor
 - Sessions, settings, and workspaces are saved in the volume
 - You can also start, stop, and delete from the admin screen
 - Deleting an instance also deletes its volume
+- Containers left stopped longer than `NIWARI_STOPPED_RETENTION` are deleted automatically, including their volume (see below)
 - When settings such as images, models, or the shared directory change, the container is recreated while keeping the volume
 
 OpenCode's SSE `/api/event` is excluded from idle detection. Normal HTTP requests and active WebSocket connections delay stopping.
+
+### Stopped container retention
+
+Niwari records when an instance enters the `stopped` state (idle timeout, manual/admin stop, or forced stop such as disabling a user) and checks stopped instances every minute. Once an instance has been stopped for longer than `NIWARI_STOPPED_RETENTION` (default `168h` = 7 days; `0` disables automatic deletion), it deletes the container and its instance resources. Running containers and instances with active connections are never deleted.
+
+**What is deleted:** the container, its Podman network, its Podman data volume (`niwari-<service>-<id>-data`, mounted at `/data`), and the instance row. All data on `/data` is permanently lost: workspaces, `/data/transfer` files, settings, sessions, home/config/state directories, and toolchains installed in the volume. The next access creates a new instance with a fresh volume and a new backend password.
+
+**What is not deleted:** host directories mounted with writable `[[service.mount]]`, the read-only `NIWARI_SHARED_DIR`, the gateway database and audit log, and the user account or LLM gateway credential. For token services, the gateway-side rendered config directory under the data directory is removed too; for basic services, the gateway-side rendered config files are left behind (they contain no user workspace data).
+
+If deletion fails, Niwari logs a warning and retries on the next minute's check; the instance row stays until runtime deletion succeeds so the remaining container, network, or volume is not leaked. Each successful automatic deletion writes an `instance_retention_delete` audit entry with the stop time, retention period, container name, and volume name.
 
 ## Read-only sharing for all users
 
@@ -494,6 +505,7 @@ Notes:
 | `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | Default model ID |
 | `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | Model IDs selectable in the UI |
 | `NIWARI_IDLE_TIMEOUT` | `2h` | Time before automatic stop |
+| `NIWARI_STOPPED_RETENTION` | `168h` (7 days) | Time a stopped container and its `/data` volume are kept before automatic deletion; `0` disables deletion |
 | `NIWARI_SHELL_TIMEOUT` | `60s` | Per-command timeout for the shell execution API |
 | `NIWARI_SESSION_TTL` | `168h` | Login session lifetime |
 | `NIWARI_SETUP_TTL` | `15m` | Setup URL lifetime |

@@ -47,12 +47,15 @@ type Config struct {
 	OpenCodeWorktreeDir     string   // worktree.directory injected into the OpenCode config
 	OpenCodeDisableTerminal bool     // deny the agent shell tool; HTTP shell/PTY routes stay reachable
 
-	IdleTimeout  time.Duration
-	ShellTimeout time.Duration // per-command limit for the shell API
-	SessionTTL   time.Duration
-	SetupTTL     time.Duration
-	CookieSecure bool
-	ControlPanel bool // inject a Niwari panel into proxied HTML pages
+	IdleTimeout time.Duration
+	// StoppedRetention is how long a stopped container and its resources are
+	// kept before deletion. Zero disables automatic deletion.
+	StoppedRetention time.Duration
+	ShellTimeout     time.Duration // per-command limit for the shell API
+	SessionTTL       time.Duration
+	SetupTTL         time.Duration
+	CookieSecure     bool
+	ControlPanel     bool // inject a Niwari panel into proxied HTML pages
 
 	// TrustedProxies lists CIDRs (or bare IPs) whose X-Forwarded-For
 	// headers the server may trust when resolving the client address.
@@ -109,6 +112,7 @@ func Default() Config {
 		OpenCodeWorktreeDir:     env("NIWARI_OPENCODE_WORKTREE_DIR", ""),
 		OpenCodeDisableTerminal: boolEnv("NIWARI_OPENCODE_DISABLE_TERMINAL", false),
 		IdleTimeout:             durationEnv("NIWARI_IDLE_TIMEOUT", 2*time.Hour),
+		StoppedRetention:        durationEnv("NIWARI_STOPPED_RETENTION", 7*24*time.Hour),
 		ShellTimeout:            durationEnv("NIWARI_SHELL_TIMEOUT", 60*time.Second),
 		SessionTTL:              durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
 		SetupTTL:                durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
@@ -356,6 +360,9 @@ func (c Config) Validate() error {
 	}
 	if c.IdleTimeout < time.Minute {
 		return fmt.Errorf("idle timeout must be at least one minute")
+	}
+	if c.StoppedRetention < 0 {
+		return fmt.Errorf("stopped container retention must not be negative")
 	}
 	if c.ShellTimeout <= 0 {
 		return fmt.Errorf("shell timeout must be positive")
