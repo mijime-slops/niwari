@@ -32,6 +32,10 @@ env = "NIWARI_LLM_BASE_URL"
 name = "niwari/NIWARI_LLM_BASE_URL"
 
 [[secret]]
+env = "NIWARI_LLM_NETWORK"
+name = "niwari/NIWARI_LLM_NETWORK"
+
+[[secret]]
 env = "NIWARI_LLM_API_KEY"
 name = "niwari/NIWARI_LLM_API_KEY"
 

@@ -137,7 +137,7 @@ def main():
             return os.environ[name]
         return from_file.get(name, fallback)
 
-    base = cfg("NIWARI_LLM_BASE_URL")
+    base = cfg("NIWARI_OTARI_ADMIN_URL") or cfg("NIWARI_LLM_BASE_URL")
     master = cfg("NIWARI_OTARI_MASTER_KEY")
     provider = cfg("NIWARI_MODEL_SYNC_PROVIDER", DEFAULT_PROVIDER)
     exclude = split_list(cfg("NIWARI_MODEL_SYNC_EXCLUDE"))
@@ -145,7 +145,7 @@ def main():
     default_model = cfg("NIWARI_LLM_MODEL")
 
     if not base:
-        die("NIWARI_LLM_BASE_URL is not set")
+        die("NIWARI_OTARI_ADMIN_URL (or NIWARI_LLM_BASE_URL) is not set")
     if not master:
         die("NIWARI_OTARI_MASTER_KEY is not set")
 

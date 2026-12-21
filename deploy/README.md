@@ -39,9 +39,10 @@ you install.
 Install the units in this order. Skip a step only if that component is not
 used:
 
-1. **Otari Quadlet** (`otari.container` → `otari.service`): the Niwari unit
-   declares `Wants=`/`After=otari.service`, and the model sync timer talks to
-   Otari, so install it first.
+1. **Otari Quadlet** (`niwari-llm.network` → `otari.container` →
+   `otari.service`): the Niwari unit declares `Wants=`/`After=otari.service`,
+   and the model sync timer talks to Otari, so install the shared network and
+   Otari first.
 2. **Niwari** (`niwari.service`): finish the README's first-time setup and
    stop any foreground `niwari serve` before enabling the unit.
 3. **Model sync timer** (`otari-model-sync.timer`): after Otari and Niwari are
@@ -60,34 +61,48 @@ used:
 ## Otari
 
 Otari is managed with Podman Quadlet. The source of truth is
-[`otari.container`](otari.container).
+[`otari.container`](otari.container), which joins the shared
+[`niwari-llm.network`](niwari-llm.network) with the network alias `otari`.
+Service containers attach to the same network (`NIWARI_LLM_NETWORK=niwari-llm`)
+and reach the API at `http://otari:8000/api/v1`, so no host IP address is
+hardcoded. Otari publishes its API on loopback only for host-side Niwari, the
+model sync script, and health checks.
 
-The installed unit is a symlink:
+The installed units are symlinks:
 
 ```text
+~/.config/containers/systemd/niwari-llm.network
+  -> ~/src/niwari/deploy/niwari-llm.network
 ~/.config/containers/systemd/otari.container
   -> ~/src/niwari/deploy/otari.container
 ```
 
-`otari.container` publishes the API on loopback and on a Tailscale IPv4
-address placeholder (`100.64.0.1`). Replace that address with this host's
-Tailscale IPv4 address (`tailscale ip -4`) before starting the unit.
-
-Install and start the Quadlet unit:
+Install and start the Quadlet units:
 
 ```bash
 mkdir -p ~/.config/containers/systemd
+ln -sf ~/src/niwari/deploy/niwari-llm.network ~/.config/containers/systemd/niwari-llm.network
 ln -sf ~/src/niwari/deploy/otari.container ~/.config/containers/systemd/otari.container
 systemctl --user daemon-reload
 systemctl --user enable --now otari.service
 systemctl --user status otari.service
 ```
 
-After changing `otari.container`, apply the change with:
+After changing `otari.container` or `niwari-llm.network`, apply the change
+with:
 
 ```bash
 systemctl --user daemon-reload
 systemctl --user restart otari.service
+```
+
+In `gateway.env`, point service containers at the shared network name and keep
+gateway-side management traffic on loopback:
+
+```dotenv
+NIWARI_LLM_BASE_URL=http://otari:8000/api/v1
+NIWARI_LLM_NETWORK=niwari-llm
+NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000/api/v1
 ```
 
 Provider credentials, models, pricing, and API keys are managed in the Otari
@@ -112,9 +127,10 @@ sub-path. With `NIWARI_OTARI_SIGNIN_EMAIL` and `NIWARI_OTARI_SIGNIN_PASSWORD`
 set to the operator account, Niwari also signs the administrator in
 server-side and hands the dashboard session over on the same response, so no
 Otari login form appears; without them the dashboard keeps its own sign-in.
-The dashboard upstream is derived from `NIWARI_OTARI_ADMIN_URL` (default
-`NIWARI_LLM_BASE_URL`); set the admin URL to `http://127.0.0.1:8000` to keep
-containers on the Tailscale address while the proxy goes over loopback.
+The dashboard and management API upstreams are derived from
+`NIWARI_OTARI_ADMIN_URL` (default `NIWARI_LLM_BASE_URL`); set the admin URL to
+`http://127.0.0.1:8000/api/v1` so gateway-side traffic stays on loopback while
+containers use the shared network name in `NIWARI_LLM_BASE_URL`.
 
 The retired `NIWARI_OTARI_PROXY_ADDR` second-listener setup should be
 removed from `gateway.env` and from `tailscale serve`.

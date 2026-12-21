@@ -24,7 +24,10 @@ const (
 	StatusFailed  Status = "failed"
 )
 
-var serviceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var (
+	serviceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	networkNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+)
 
 type ConfigFile struct {
 	Target  string // absolute path inside the container
@@ -63,6 +66,9 @@ type Spec struct {
 	LLMModel        string
 	LLMModels       []string
 	LLMProviderName string
+	// LLMNetwork is an existing shared Podman network attached alongside
+	// NetworkName so the container can resolve the LLM gateway by name.
+	LLMNetwork string `json:"LLMNetwork,omitempty"`
 	// OpenCodeWorktreeDir sets the config's worktree.directory: the parent
 	// directory for worktree sessions, an absolute path or one relative to
 	// the project's primary checkout. Empty leaves OpenCode's default.
@@ -187,6 +193,9 @@ func ValidateSpec(spec Spec) error {
 	}
 	if spec.Image == "" || spec.Port <= 0 || spec.Port > 65535 {
 		return fmt.Errorf("invalid image or port")
+	}
+	if spec.LLMNetwork != "" && !networkNamePattern.MatchString(spec.LLMNetwork) {
+		return fmt.Errorf("LLM network name must match %s", networkNamePattern.String())
 	}
 	if spec.BackendPassword == "" {
 		return fmt.Errorf("backend password is required")

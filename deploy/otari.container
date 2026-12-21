@@ -8,9 +8,14 @@ After=network-online.target
 ContainerName=otari
 Image=docker.io/mzdotai/otari:latest
 Volume=otari:/data
+
+# Service containers reach Otari by this network-scoped name
+# (NIWARI_LLM_BASE_URL=http://otari:8000/api/v1).
+Network=niwari-llm.network
+NetworkAlias=otari
+
+# Host-side Niwari, the model sync script, and health checks use loopback.
 PublishPort=127.0.0.1:8000:8000
-# Replace 100.64.0.1 with this host's Tailscale IPv4 address (tailscale ip -4).
-PublishPort=100.64.0.1:8000:8000
 
 [Service]
 Restart=always

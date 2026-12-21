@@ -911,6 +911,7 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 		ConfigFiles: configFiles, Mounts: mounts,
 		LLMBaseURL: m.cfg.LLMBaseURL, LLMAPIKey: llmKey, LLMModel: m.cfg.LLMModel, LLMModels: m.cfg.LLMModels,
 		LLMProviderName:         m.cfg.LLMProviderName(),
+		LLMNetwork:              m.cfg.LLMNetwork,
 		OpenCodeWorktreeDir:     m.cfg.OpenCodeWorktreeDir,
 		OpenCodeDisableTerminal: m.cfg.OpenCodeDisableTerminal,
 		BaseURL:                 m.cfg.BaseURL, ConfigDir: filepath.Join(filepath.Dir(m.cfg.DBPath), "instances", instance.ID), SharedDir: m.cfg.SharedDir,

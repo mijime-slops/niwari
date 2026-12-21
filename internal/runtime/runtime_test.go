@@ -209,6 +209,46 @@ func TestCreateArgsTmpExec(t *testing.T) {
 	}
 }
 
+func TestCreateArgsAddsLLMNetwork(t *testing.T) {
+	spec := Spec{
+		InstanceID: "ins_test", UserID: "usr_test", ServiceID: "svc_test", ServiceName: "ide",
+		ContainerName: "niwari-ide-test", VolumeName: "niwari-ide-test-data", NetworkName: "niwari-ide-test-net",
+		Image: "localhost/opencode-dev:local", Port: 4096, Memory: "1g", CPUs: "1", PIDs: 128,
+	}
+	flagValues := func(args []string, flag string) []string {
+		var values []string
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == flag {
+				values = append(values, args[i+1])
+			}
+		}
+		return values
+	}
+
+	baseHash := specHash(spec)
+	args, err := createArgs(spec, "/data/workspace", "/tmp/env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagValues(args, "--network"); len(got) != 1 || got[0] != "niwari-ide-test-net" {
+		t.Fatalf("networks without LLM network = %v", got)
+	}
+
+	spec.LLMNetwork = "niwari-llm"
+	args, err = createArgs(spec, "/data/workspace", "/tmp/env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagValues(args, "--network"); len(got) != 2 || got[0] != "niwari-ide-test-net" || got[1] != "niwari-llm" {
+		t.Fatalf("networks with LLM network = %v", got)
+	}
+	// The label carries this hash; changing the attached network must
+	// recreate an existing container.
+	if specHash(spec) == baseHash {
+		t.Fatal("spec hash does not account for LLMNetwork")
+	}
+}
+
 func TestBuildEnvDataIncludesLLMConfig(t *testing.T) {
 	spec := Spec{
 		BackendPassword: "backend-secret",

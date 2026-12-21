@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-var tenantPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var (
+	tenantPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	networkNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+)
 
 type Config struct {
 	ListenAddr    string
@@ -25,6 +28,10 @@ type Config struct {
 	LLMAPIKey     string
 	LLMModel      string
 	LLMModels     []string
+	// LLMNetwork is an optional existing Podman network attached to every
+	// service container (alongside its per-instance network), letting the
+	// container reach the LLM gateway by container DNS name.
+	LLMNetwork string
 	// LLMBackend selects the LLM gateway integration: "otari" (per-user
 	// provisioning and budget), "shared" (one configured key) or
 	// "opencode-go" (OpenAI-compatible endpoint with the shared key).
@@ -98,6 +105,7 @@ func Default() Config {
 		LLMAPIKey:               env("NIWARI_LLM_API_KEY", ""),
 		LLMModel:                env("NIWARI_LLM_MODEL", "deepseek-v4.1-flash"),
 		LLMModels:               splitEnv("NIWARI_LLM_MODELS", "deepseek-v4.1-flash,glm-5.3-flash,glm-5.3"),
+		LLMNetwork:              env("NIWARI_LLM_NETWORK", ""),
 		LLMBackend:              env("NIWARI_LLM_BACKEND", ""),
 		LLMKeyMode:              env("NIWARI_LLM_KEY_MODE", "auto"),
 		LLMKeyFallback:          env("NIWARI_LLM_KEY_FALLBACK", "fail"),
@@ -260,6 +268,9 @@ func (c Config) Validate() error {
 	}
 	if c.LLMBackend == "opencode-go" && (strings.TrimSpace(c.LLMModel) == "" || len(c.LLMModels) == 0) {
 		return fmt.Errorf("LLM backend \"opencode-go\" requires explicit models; set NIWARI_LLM_MODEL and NIWARI_LLM_MODELS")
+	}
+	if c.LLMNetwork != "" && !networkNamePattern.MatchString(c.LLMNetwork) {
+		return fmt.Errorf("LLM network name must match %s", networkNamePattern.String())
 	}
 	if c.LLMBaseURL != "" {
 		llmURL, err := url.Parse(c.LLMBaseURL)

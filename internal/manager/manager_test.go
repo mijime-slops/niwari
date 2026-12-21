@@ -862,6 +862,7 @@ func (f *fakeKeys) DeleteUser(context.Context, string) error  { return nil }
 func TestPerUserKeyIsInjectedIntoSpec(t *testing.T) {
 	m, db, rt, _ := newTestManager(t)
 	m.cfg.LLMBaseURL = "http://llm.test/api/v1"
+	m.cfg.LLMNetwork = "niwari-llm"
 	keys := &fakeKeys{keys: map[string]string{"first": "tk-first-user", "second": "tk-second-user"}}
 	m.keys = keys
 	first := createTestUser(t, db)
@@ -885,6 +886,9 @@ func TestPerUserKeyIsInjectedIntoSpec(t *testing.T) {
 	rt.mu.Unlock()
 	if spec.LLMAPIKey != "tk-first-user" {
 		t.Fatalf("spec key = %q", spec.LLMAPIKey)
+	}
+	if spec.LLMNetwork != "niwari-llm" {
+		t.Fatalf("spec LLM network = %q", spec.LLMNetwork)
 	}
 	if spec.Env["NIWARI_LLM_API_KEY"] != "tk-first-user" {
 		t.Fatalf("env = %v", spec.Env)

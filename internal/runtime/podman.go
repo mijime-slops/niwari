@@ -176,6 +176,9 @@ func createArgs(spec Spec, workdir, envPath string) ([]string, error) {
 		"--read-only",
 		"--tmpfs", tmpfsOptions(spec),
 	}
+	if spec.LLMNetwork != "" && spec.LLMNetwork != spec.NetworkName {
+		args = append(args, "--network", spec.LLMNetwork)
+	}
 	if spec.SharedDir != "" {
 		args = append(args, "--volume", spec.SharedDir+":/mnt/shared:ro")
 	}

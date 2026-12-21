@@ -1,0 +1,5 @@
+[Unit]
+Description=Niwari shared LLM network
+
+[Network]
+NetworkName=niwari-llm

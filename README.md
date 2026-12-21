@@ -489,7 +489,8 @@ Notes:
 | `NIWARI_OPENCODE_DISABLE_TERMINAL` | `false` | Denies the OpenCode agent shell tool. OpenCode's HTTP shell/PTY APIs remain reachable because they cannot be disabled in config |
 | `NIWARI_DSH_IMAGE` | `localhost/dsh-web:local` | DeepSeek Harness image (as above) |
 | `NIWARI_SHARED_DIR` | Unset | Source of the `/mnt/shared:ro` mount |
-| `NIWARI_LLM_BASE_URL` | Unset | OpenAI-compatible base URL of the LLM gateway |
+| `NIWARI_LLM_BASE_URL` | Unset | OpenAI-compatible base URL of the LLM gateway as seen from service containers |
+| `NIWARI_LLM_NETWORK` | Unset | Existing shared Podman network attached to service containers so they can reach the LLM gateway by container DNS name |
 | `NIWARI_LLM_API_KEY` | Unset | Shared-mode/fallback LLM gateway API key |
 | `NIWARI_LLM_BACKEND` | Resolved from key mode (`per-user` → `otari`, otherwise `shared`) | LLM backend: `otari`, `shared`, or `opencode-go` |
 | `NIWARI_LLM_KEY_MODE` | `auto` | `auto` (per-user when a master key is set), `per-user`, or `shared` |
@@ -618,10 +619,12 @@ Inside the IDE, `cd /data/workspace/src/niwari` and run `go build ./...`, `go te
 
 The Podman Quadlet definition for Otari itself is in [`deploy/otari.container`](deploy/otari.container). Provider information and API keys managed in the dashboard are stored in SQLite inside the persistent `otari` volume.
 
-Both OpenCode and dsh can use models through the LLM gateway. In the examples below, replace `100.64.0.1` with the host's Tailscale IPv4 address (for example, the output of `tailscale ip -4`) or its MagicDNS name.
+Both OpenCode and dsh can use models through the LLM gateway. Attach service containers to the shared Podman network from [`deploy/niwari-llm.network`](deploy/niwari-llm.network) (`NIWARI_LLM_NETWORK=niwari-llm`); containers then reach Otari by its container DNS name, `otari`, instead of a host IP address. Host-side processes (the gateway's management API, the model sync script, and the dashboard proxy) reach Otari over loopback via `NIWARI_OTARI_ADMIN_URL`.
 
 ```bash
-export NIWARI_LLM_BASE_URL="http://100.64.0.1:8000/api/v1"
+export NIWARI_LLM_BASE_URL="http://otari:8000/api/v1"
+export NIWARI_LLM_NETWORK="niwari-llm"
+export NIWARI_OTARI_ADMIN_URL="http://127.0.0.1:8000/api/v1"
 export NIWARI_LLM_API_KEY="tk-..."
 export NIWARI_LLM_MODEL="deepseek-v4.1-flash"
 export NIWARI_LLM_MODELS="deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,iceman-contributor-free,muse-spark-1.3-contributor"
@@ -646,7 +649,9 @@ Place the master key only in the Niwari process environment, never in containers
 `NIWARI_LLM_API_KEY` is used only in `shared` mode and for fallback. It may be empty in `per-user` mode.
 
 ```dotenv
-NIWARI_LLM_BASE_URL=http://100.64.0.1:8000/api/v1
+NIWARI_LLM_BASE_URL=http://otari:8000/api/v1
+NIWARI_LLM_NETWORK=niwari-llm
+NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000/api/v1
 NIWARI_OTARI_MASTER_KEY=otari-mk-...
 NIWARI_LLM_KEY_MODE=per-user
 NIWARI_LLM_USER_BUDGET_USD=5
@@ -670,7 +675,7 @@ When the LLM backend is otari, Niwari **automatically adds the Otari dashboard a
 - The "Otari" card appears only to administrators on the home screen (`/niwari/home`)
 - Opening `/otari` makes the dashboard that user's default root (the same mechanism as other root services). The dashboard is an SPA using absolute paths (`/assets`, `/api/v1`), so placing it at the origin root keeps it working. To return to OpenCode, open `/opencode`
 - Members see neither the card nor `/otari` (403)
-- The upstream is derived from `NIWARI_OTARI_ADMIN_URL` (or `NIWARI_LLM_BASE_URL` when unset). It is used only from the gateway process; setting `NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000` keeps forwarding over loopback (unrelated to `NIWARI_LLM_BASE_URL`, which is passed to containers)
+- The upstream is derived from `NIWARI_OTARI_ADMIN_URL` (or `NIWARI_LLM_BASE_URL` when unset). It is used only from the gateway process; setting `NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000/api/v1` keeps management API and dashboard forwarding over loopback (unrelated to `NIWARI_LLM_BASE_URL`, which is passed to containers on the shared Podman network)
 - Niwari's session cookie is not forwarded to Otari. Otari's session cookies (`otari_*`) do not flow into user containers either (stripped when forwarding to containers)
 - If you define your own service with `name = "otari"` in `services.toml`, the built-in definition is not added (you can customize upstream or roles, or hide it with `enabled = false`, but auto-login is not applied)
 
@@ -724,7 +729,9 @@ NIWARI_BASE_URL=https://niwari.example.ts.net:8443
 NIWARI_COOKIE_SECURE=true
 NIWARI_OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.4.2
 NIWARI_DSH_IMAGE=localhost/dsh-web:local
-NIWARI_LLM_BASE_URL=http://100.64.0.1:8000/api/v1
+NIWARI_LLM_BASE_URL=http://otari:8000/api/v1
+NIWARI_LLM_NETWORK=niwari-llm
+NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000/api/v1
 NIWARI_OTARI_MASTER_KEY=otari-mk-...
 NIWARI_LLM_KEY_MODE=per-user
 NIWARI_LLM_USER_BUDGET_USD=5

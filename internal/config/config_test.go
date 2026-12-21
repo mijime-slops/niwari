@@ -54,6 +54,24 @@ func TestLLMValidation(t *testing.T) {
 	}
 }
 
+func TestLLMNetworkConfig(t *testing.T) {
+	t.Setenv("NIWARI_LLM_NETWORK", "niwari-llm")
+	cfg := Default()
+	if cfg.LLMNetwork != "niwari-llm" {
+		t.Fatalf("LLM network = %q, want niwari-llm", cfg.LLMNetwork)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid LLM network rejected: %v", err)
+	}
+
+	for _, invalid := range []string{"-bad", "has space", "net/../../x"} {
+		cfg.LLMNetwork = invalid
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("invalid LLM network %q accepted", invalid)
+		}
+	}
+}
+
 func TestModelListAndSharedDirValidation(t *testing.T) {
 	t.Setenv("NIWARI_LLM_MODELS", " deepseek-v4.1-flash, glm-5.3-flash,deepseek-v4.1-flash ")
 	cfg := Default()
