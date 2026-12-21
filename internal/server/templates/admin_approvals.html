@@ -1,0 +1,45 @@
+{{define "title"}}{{.T "admin.approvals.title"}}{{end}}
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>{{.T "admin.approvals.heading"}}</h1>
+  </div>
+</div>
+{{template "admin_nav" .}}
+
+<section class="card">
+  <div class="section-head">
+    <div><h2>{{.T "secrets.approvals.heading"}}</h2></div>
+    <span class="count-chip">{{len .PendingApprovals}}</span>
+  </div>
+  {{if .PendingApprovals}}
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr>
+      <th>{{.T "secrets.approvals.col.requested"}}</th>
+      <th>{{.T "secrets.approvals.col.user"}}</th>
+      <th>{{.T "secrets.approvals.col.secret"}}</th>
+      <th>{{.T "secrets.approvals.col.host"}}</th>
+      <th>{{.T "secrets.approvals.col.request"}}</th>
+      <th>{{.T "secrets.approvals.col.kind"}}</th>
+      <th>{{.T "secrets.approvals.col.expires"}}</th>
+      <th>{{.T "secrets.col.actions"}}</th>
+    </tr></thead>
+    <tbody>{{range .PendingApprovals}}<tr>
+      <td><span class="ts">{{time .RequestedAt}}</span></td>
+      <td><span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .Username}}</span><span class="identity-name">{{.Username}}</span></span></td>
+      <td><span class="mono-sm">{{.Secret}}</span></td>
+      <td><span class="mono-sm">{{.Host}}</span></td>
+      <td><span class="mono-sm">{{.Method}} {{.Path}}</span></td>
+      <td><span class="tag">{{.Kind}}</span></td>
+      <td><span class="ts">{{time .ExpiresAt}}</span></td>
+      <td class="actions">
+        {{if $.CanSecretAdmin}}
+        <form method="post" action="/niwari/admin/approvals/{{.ID}}/approve" class="inline">{{$.CSRF}}<button class="act primary" type="submit" title="{{$.T "secrets.approvals.approve"}}" aria-label="{{$.T "secrets.approvals.approve"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{$.T "secrets.approvals.approve"}}</span></button></form>
+        <form method="post" action="/niwari/admin/approvals/{{.ID}}/reject" class="inline">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "secrets.approvals.reject"}}" aria-label="{{$.T "secrets.approvals.reject"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-x"/></svg><span class="btn-label">{{$.T "secrets.approvals.reject"}}</span></button></form>
+        {{else}}<span class="muted">—</span>{{end}}
+      </td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty">{{.T "secrets.approvals.empty"}}</div>{{end}}
+</section>
+{{end}}

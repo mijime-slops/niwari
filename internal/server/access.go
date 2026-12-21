@@ -266,6 +266,17 @@ func sessionCanAny(session *store.Session, permissions ...string) bool {
 	return false
 }
 
+// sessionCanAdminArea reports whether the session has any administrative
+// capability, including secret approvals and deploy management. It drives
+// the admin navigation link and the control-panel shortcut; regular members
+// (whose default role only includes deploy.request) never match it.
+func sessionCanAdminArea(session *store.Session) bool {
+	return sessionCanAny(session,
+		perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView,
+		perms.SecretAdmin, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback,
+	)
+}
+
 // requirePagePermission gates a page with an HTML error page on denial.
 func (s *Server) requirePagePermission(permission string, next http.HandlerFunc) http.HandlerFunc {
 	return s.requireAnyPagePermission([]string{permission}, next)

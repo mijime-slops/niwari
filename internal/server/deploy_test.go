@@ -240,20 +240,20 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	adminClient := login(t, e, "admin", e.password)
 	memberClient := login(t, e, "muse", memberPass)
 
-	resp, body := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/deploy", nil)
+	resp, body := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/home/deploy", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("member deploy page status = %d body=%s", resp.StatusCode, body)
 	}
-	if !strings.Contains(body, `action="/niwari/deploy/requests"`) {
+	if !strings.Contains(body, `action="/niwari/home/deploy/requests"`) {
 		t.Fatalf("member page missing request form: %s", body)
 	}
-	if strings.Contains(body, `action="/niwari/deploy/rollback"`) || strings.Contains(body, `action="/niwari/deploy"`) {
+	if strings.Contains(body, `action="/niwari/admin/deploy/rollback"`) || strings.Contains(body, `action="/niwari/admin/deploy"`) {
 		t.Fatalf("member page exposes admin deploy controls: %s", body)
 	}
 	memberCSRF := csrfFrom(t, body)
 
 	// Members cannot deploy directly.
-	resp, _ = doRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/deploy", url.Values{
+	resp, _ = doRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy", url.Values{
 		"csrf": {memberCSRF}, "service": {"niwari"}, "branch": {"feature/x"},
 	})
 	if resp.StatusCode != http.StatusForbidden {
@@ -264,17 +264,17 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	}
 
 	// CSRF is required to create a request.
-	resp, _ = doRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests", url.Values{
+	resp, _ = doRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/home/deploy/requests", url.Values{
 		"service": {"niwari"}, "branch": {"feature/x"},
 	})
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("request without csrf status = %d", resp.StatusCode)
 	}
 
-	resp, _ = doRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests", url.Values{
+	resp, _ = doRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/home/deploy/requests", url.Values{
 		"csrf": {memberCSRF}, "service": {"niwari"}, "branch": {"feature/x"}, "reason": {"fix bug"},
 	})
-	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/niwari/deploy?flash=request_created" {
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/niwari/home/deploy?flash=request_created" {
 		t.Fatalf("create request status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	requests, err := e.db.ListDeployRequests(context.Background(), memberID, 10)
@@ -317,19 +317,19 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	}
 
 	// Admin sees the pending request and approves it with CSRF.
-	resp, adminBody := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/deploy", nil)
+	resp, adminBody := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/admin/deploy", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(adminBody, reqID) || !strings.Contains(adminBody, "feature/x") {
 		t.Fatalf("admin deploy page status=%d body=%s", resp.StatusCode, adminBody)
 	}
 	adminCSRF := csrfFrom(t, adminBody)
-	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests/"+reqID+"/approve", url.Values{})
+	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+reqID+"/approve", url.Values{})
 	if resp.StatusCode != http.StatusForbidden || len(fake.snapshotCalls()) != 0 {
 		t.Fatalf("approve without csrf status=%d calls=%v", resp.StatusCode, fake.snapshotCalls())
 	}
-	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests/"+reqID+"/approve", url.Values{
+	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+reqID+"/approve", url.Values{
 		"csrf": {adminCSRF},
 	})
-	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/niwari/deploy/jobs/") {
+	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/niwari/admin/deploy/jobs/") {
 		t.Fatalf("approve status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	calls := fake.snapshotCalls()
@@ -343,7 +343,7 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	jobID := updated.JobID
 
 	// Approving the same request again conflicts and does not call the deployer.
-	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests/"+reqID+"/approve", url.Values{
+	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+reqID+"/approve", url.Values{
 		"csrf": {adminCSRF},
 	})
 	if resp.StatusCode != http.StatusConflict || len(fake.snapshotCalls()) != 1 {
@@ -351,7 +351,7 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	}
 
 	// Admin job page, API status and logs.
-	resp, jobBody := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/deploy/jobs/"+jobID, nil)
+	resp, jobBody := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/admin/deploy/jobs/"+jobID, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(jobBody, jobID) || !strings.Contains(jobBody, "build-ok") {
 		t.Fatalf("job page status=%d body=%s", resp.StatusCode, jobBody)
 	}
@@ -383,11 +383,11 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	}
 
 	// Admin direct JSON deploy requires CSRF and reaches the deployer.
-	resp, body = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy", adminCSRF, `{"service":"niwari","branch":"feature/y"}`)
+	resp, body = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy", adminCSRF, `{"service":"niwari","branch":"feature/y"}`)
 	if resp.StatusCode != http.StatusAccepted || !strings.Contains(body, `"operation":"deploy"`) {
 		t.Fatalf("direct deploy status=%d body=%s", resp.StatusCode, body)
 	}
-	resp, _ = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy", "", `{"service":"niwari","branch":"feature/z"}`)
+	resp, _ = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy", "", `{"service":"niwari","branch":"feature/z"}`)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("direct deploy without csrf status = %d", resp.StatusCode)
 	}
@@ -397,7 +397,7 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	}
 
 	// Admin rollback through the API.
-	resp, body = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy/rollback", adminCSRF, `{"service":"niwari"}`)
+	resp, body = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/rollback", adminCSRF, `{"service":"niwari"}`)
 	if resp.StatusCode != http.StatusAccepted || !strings.Contains(body, `"operation":"rollback"`) {
 		t.Fatalf("rollback status=%d body=%s", resp.StatusCode, body)
 	}
@@ -417,7 +417,7 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	}
 
 	// Member creates a request via JSON API; admin rejects it.
-	resp, body = doJSONRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests", memberCSRF, `{"service":"niwari","branch":"feature/reject","reason":"not now"}`)
+	resp, body = doJSONRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/home/deploy/requests", memberCSRF, `{"service":"niwari","branch":"feature/reject","reason":"not now"}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("json request create status=%d body=%s", resp.StatusCode, body)
 	}
@@ -425,15 +425,15 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &created); err != nil || created.Status != "pending" {
 		t.Fatalf("created json = %s err=%v", body, err)
 	}
-	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests/"+created.ID+"/reject", url.Values{"csrf": {adminCSRF}})
-	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/niwari/deploy?flash=request_rejected" {
+	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+created.ID+"/reject", url.Values{"csrf": {adminCSRF}})
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/niwari/admin/deploy?flash=request_rejected" {
 		t.Fatalf("reject status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	rejected, _ := e.db.GetDeployRequest(context.Background(), created.ID)
 	if rejected.Status != "rejected" {
 		t.Fatalf("rejected status = %s", rejected.Status)
 	}
-	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests/"+created.ID+"/approve", url.Values{"csrf": {adminCSRF}})
+	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+created.ID+"/approve", url.Values{"csrf": {adminCSRF}})
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("approve rejected status = %d", resp.StatusCode)
 	}
@@ -446,22 +446,22 @@ func TestDeployApprovalFailureReleasesRequest(t *testing.T) {
 	memberID := addTestUser(t, e, "muse", auth.RoleMember, memberPass)
 	adminClient := login(t, e, "admin", e.password)
 	memberClient := login(t, e, "muse", memberPass)
-	_, body := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/deploy", nil)
+	_, body := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/home/deploy", nil)
 	memberCSRF := csrfFrom(t, body)
-	resp, body := doJSONRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests", memberCSRF, `{"service":"niwari","branch":"feature/fail"}`)
+	resp, body := doJSONRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/home/deploy/requests", memberCSRF, `{"service":"niwari","branch":"feature/fail"}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create status=%d body=%s", resp.StatusCode, body)
 	}
 	var created store.DeployRequest
 	_ = json.Unmarshal([]byte(body), &created)
-	_, adminBody := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/deploy", nil)
+	_, adminBody := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/admin/deploy", nil)
 	adminCSRF := csrfFrom(t, adminBody)
 
 	fake.mu.Lock()
 	fake.deployStatus = http.StatusConflict
 	fake.deployErr = "service is busy"
 	fake.mu.Unlock()
-	resp, _ = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests/"+created.ID+"/approve", adminCSRF, `{}`)
+	resp, _ = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+created.ID+"/approve", adminCSRF, `{}`)
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("failed approve status = %d", resp.StatusCode)
 	}
@@ -488,18 +488,18 @@ func TestDeployApprovalFailureReleasesRequest(t *testing.T) {
 func TestDeployDisabledReturnsNotFound(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	adminClient := login(t, e, "admin", e.password)
-	resp, _ := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/deploy", nil)
+	resp, _ := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/admin/deploy", nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("disabled deploy page status = %d", resp.StatusCode)
 	}
-	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/deploy/requests", url.Values{
+	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/home/deploy/requests", url.Values{
 		"service": {"niwari"}, "branch": {"feature/x"},
 	})
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("disabled deploy request status = %d", resp.StatusCode)
 	}
 	resp, body := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/home", nil)
-	if resp.StatusCode != http.StatusOK || strings.Contains(body, `href="/niwari/deploy"`) {
+	if resp.StatusCode != http.StatusOK || strings.Contains(body, `href="/niwari/home/deploy"`) {
 		t.Fatalf("home unexpectedly links deploy: status=%d body=%s", resp.StatusCode, body)
 	}
 }

@@ -138,11 +138,10 @@ func (s *Server) deployFlash(r *http.Request) string {
 	return s.tr(r, key)
 }
 
-func (s *Server) fillDeployPage(r *http.Request, data *viewData) {
+func (s *Server) fillDeployPage(r *http.Request, data *viewData, admin bool) {
 	ctx := r.Context()
 	session := sessionFrom(r)
-	manage := sessionCanManageDeploy(session)
-	data.DeployIsAdmin = manage
+	data.DeployIsAdmin = admin
 	services, err := s.deployClient.ListServices(ctx)
 	if err != nil {
 		data.DeployError = s.tr(r, "deploy.error.unavailable") + ": " + err.Error()
@@ -150,7 +149,7 @@ func (s *Server) fillDeployPage(r *http.Request, data *viewData) {
 	} else {
 		data.DeployServices = services
 	}
-	if manage {
+	if admin {
 		jobs, err := s.deployClient.ListJobs(ctx, "", 20)
 		if err != nil {
 			s.log.Warn("list deployer jobs failed", "error", err)
@@ -158,8 +157,10 @@ func (s *Server) fillDeployPage(r *http.Request, data *viewData) {
 			data.DeployJobs = jobs
 		}
 	}
+	// The home screen lists only the caller's own requests; the admin screen
+	// lists every requester's rows.
 	requesterID := session.UserID
-	if manage {
+	if admin {
 		requesterID = ""
 	}
 	requests, err := s.store.ListDeployRequests(ctx, requesterID, 100)
@@ -179,17 +180,55 @@ func (s *Server) fillDeployPage(r *http.Request, data *viewData) {
 	}
 }
 
-func (s *Server) handleDeployPage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHomeDeployPage(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	data := s.viewDataFor(r, session)
 	if flash := s.deployFlash(r); flash != "" {
 		data.Flash = flash
 	}
-	s.fillDeployPage(r, &data)
+	s.fillDeployPage(r, &data, false)
+	s.render(w, r, http.StatusOK, "deploy.html", data)
+}
+
+func (s *Server) handleAdminDeployPage(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	data := s.viewDataFor(r, session)
+	if flash := s.deployFlash(r); flash != "" {
+		data.Flash = flash
+	}
+	s.fillDeployPage(r, &data, true)
 	s.render(w, r, http.StatusOK, "deploy.html", data)
 }
 
 func (s *Server) handleDeployJobPage(w http.ResponseWriter, r *http.Request) {
+	s.renderDeployJobPage(w, r, true)
+}
+
+// handleHomeDeployJobPage only serves jobs that belong to one of the
+// caller's own deployment requests; global job details stay under /admin.
+func (s *Server) handleHomeDeployJobPage(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	requests, err := s.store.ListDeployRequests(r.Context(), session.UserID, 1000)
+	if err != nil {
+		s.respondDeployError(w, r, http.StatusInternalServerError, s.tr(r, "deploy.error.request_failed"))
+		return
+	}
+	id := r.PathValue("id")
+	owned := false
+	for _, req := range requests {
+		if req.JobID == id {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		s.permissionDeniedPage(w, r)
+		return
+	}
+	s.renderDeployJobPage(w, r, false)
+}
+
+func (s *Server) renderDeployJobPage(w http.ResponseWriter, r *http.Request, admin bool) {
 	id := r.PathValue("id")
 	job, err := s.deployClient.GetJob(r.Context(), id)
 	if err != nil {
@@ -205,7 +244,7 @@ func (s *Server) handleDeployJobPage(w http.ResponseWriter, r *http.Request) {
 	if flash := s.deployFlash(r); flash != "" {
 		data.Flash = flash
 	}
-	s.fillDeployPage(r, &data)
+	s.fillDeployPage(r, &data, admin)
 	data.DeployJob = &job
 	data.DeployLogs = logs
 	s.render(w, r, http.StatusOK, "deploy.html", data)
@@ -235,7 +274,7 @@ func (s *Server) handleDeployStart(w http.ResponseWriter, r *http.Request) {
 		deployWriteJSON(w, http.StatusAccepted, job)
 		return
 	}
-	http.Redirect(w, r, "/niwari/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=deploy_started", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/admin/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=deploy_started", http.StatusSeeOther)
 }
 
 func (s *Server) handleDeployRequestCreate(w http.ResponseWriter, r *http.Request) {
@@ -273,7 +312,7 @@ func (s *Server) handleDeployRequestCreate(w http.ResponseWriter, r *http.Reques
 		deployWriteJSON(w, http.StatusCreated, req)
 		return
 	}
-	http.Redirect(w, r, "/niwari/deploy?flash=request_created", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/home/deploy?flash=request_created", http.StatusSeeOther)
 }
 
 func (s *Server) handleDeployRequestApprove(w http.ResponseWriter, r *http.Request) {
@@ -309,7 +348,7 @@ func (s *Server) handleDeployRequestApprove(w http.ResponseWriter, r *http.Reque
 		deployWriteJSON(w, http.StatusOK, map[string]any{"request": updated, "job": job})
 		return
 	}
-	http.Redirect(w, r, "/niwari/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=request_approved", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/admin/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=request_approved", http.StatusSeeOther)
 }
 
 func (s *Server) handleDeployRequestReject(w http.ResponseWriter, r *http.Request) {
@@ -332,7 +371,7 @@ func (s *Server) handleDeployRequestReject(w http.ResponseWriter, r *http.Reques
 		deployWriteJSON(w, http.StatusOK, req)
 		return
 	}
-	http.Redirect(w, r, "/niwari/deploy?flash=request_rejected", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/admin/deploy?flash=request_rejected", http.StatusSeeOther)
 }
 
 func (s *Server) handleDeployRollback(w http.ResponseWriter, r *http.Request) {
@@ -358,7 +397,7 @@ func (s *Server) handleDeployRollback(w http.ResponseWriter, r *http.Request) {
 		deployWriteJSON(w, http.StatusAccepted, job)
 		return
 	}
-	http.Redirect(w, r, "/niwari/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=rollback_started", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/admin/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=rollback_started", http.StatusSeeOther)
 }
 
 func (s *Server) handleDeployAPIRequests(w http.ResponseWriter, r *http.Request) {

@@ -1,7 +1,9 @@
 {{define "admin_nav"}}
 <nav class="subnav" aria-label="{{.T "admin.nav.label"}}">
   {{if or .CanUserRead .CanUserManage .CanRoleManage .CanSecretAdmin}}<a href="/niwari/admin"{{if or (eq .CurrentPath "/niwari/admin") (hasPrefix .CurrentPath "/niwari/admin/users")}} class="active" aria-current="page"{{end}}>{{.T "admin.nav.users"}}</a>{{end}}
+  {{if .CanSecretAdmin}}<a href="/niwari/admin/approvals"{{if hasPrefix .CurrentPath "/niwari/admin/approvals"}} class="active" aria-current="page"{{end}}>{{.T "admin.nav.approvals"}}</a>{{end}}
   {{if .CanRoleManage}}<a href="/niwari/admin/roles"{{if hasPrefix .CurrentPath "/niwari/admin/roles"}} class="active" aria-current="page"{{end}}>{{.T "admin.nav.roles"}}</a>{{end}}
+  {{if and .NavDeploy (or .CanDeployApprove .CanDeployExecute .CanDeployRollback .CanLogsView)}}<a href="/niwari/admin/deploy"{{if hasPrefix .CurrentPath "/niwari/admin/deploy"}} class="active" aria-current="page"{{end}}>{{.T "admin.nav.deploy"}}</a>{{end}}
   {{if .CanLogsView}}<a href="/niwari/admin#audit">{{.T "admin.nav.audit"}}</a>{{end}}
 </nav>
 {{end}}

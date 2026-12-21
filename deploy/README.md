@@ -389,9 +389,11 @@ Optional deployment integration for the generic core `cmd/unitgate` +
 Installation order in brief (full details, including secret migration, are in
 [`unitgate/README.md`](unitgate/README.md)):
 
-1. Build with `make build` from the repository root (produces `bin/niwari` and
-   `bin/unitgate`), and make sure `go` is available to the service through
-   `PATH` (by default via `~/.local/share/mise/shims`).
+1. Build with `make build` from the repository root (static `CGO_ENABLED=0`
+   `bin/niwari` and `bin/unitgate`), and make sure `go` is available to the
+   service through `PATH` (by default via `~/.local/share/mise/shims`). Note
+   that the `build =` command in `deploy/unitgate/services/niwari.toml.example`
+   bypasses the Makefile and sets `CGO_ENABLED=0` explicitly for static builds.
 2. Create `~/.config/unitgate/` and `~/.local/share/unitgate/` (mode
    0700/0600 as appropriate), generate the operator/Niwari caller tokens, and
    copy `unitgate.toml.example` and the service manifests into
@@ -416,8 +418,10 @@ Installation order in brief (full details, including secret migration, are in
    systemctl --user restart niwari.service
    ```
 
-5. Confirm `/niwari/deploy` is available after login and check
-   `journalctl --user -u unitgate.service` if it is not.
+5. Confirm `/niwari/home/deploy` (members) and `/niwari/admin/deploy`
+   (administrators) are available after login and check
+   `journalctl --user -u unitgate.service` if they are not. The old screen
+   path `/niwari/deploy` returns 404; `/niwari/deploy/api/*` is unchanged.
 
 The default socket in the examples is
 `/run/user/1000/unitgate/unitgate.sock` and the example

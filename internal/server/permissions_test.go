@@ -92,7 +92,7 @@ func TestDefaultRolesPreserveAdminAndMemberBoundaries(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("member home = %d", resp.StatusCode)
 	}
-	if !strings.Contains(body, "/niwari/files") {
+	if !strings.Contains(body, "/niwari/home/files") {
 		t.Fatalf("member home lost the transfer card: %s", body)
 	}
 	if strings.Contains(body, `href="/niwari/admin"`) {
@@ -104,7 +104,7 @@ func TestDefaultRolesPreserveAdminAndMemberBoundaries(t *testing.T) {
 	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin/roles", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("member roles = %d", resp.StatusCode)
 	}
-	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/files", nil); resp.StatusCode != http.StatusOK {
+	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/home/files", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("member transfers = %d", resp.StatusCode)
 	}
 
@@ -178,7 +178,7 @@ func TestShellAndTransferPermissionsAreEnforcedInHandlers(t *testing.T) {
 	if resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/transfer", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("denied transfer list = %d", resp.StatusCode)
 	}
-	if resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/files", nil); resp.StatusCode != http.StatusForbidden {
+	if resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home/files", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("denied transfer page = %d", resp.StatusCode)
 	}
 	req, _ := http.NewRequest(http.MethodPut, e.server.URL+"/niwari/transfer/report.pdf", strings.NewReader("data"))

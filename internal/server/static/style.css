@@ -801,6 +801,20 @@ table {
   min-width: 720px;
 }
 
+.data-table.job-detail-table {
+  min-width: 0;
+}
+
+.job-detail-table th {
+  width: 38%;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.job-detail-table td {
+  overflow-wrap: anywhere;
+}
+
 th,
 td {
   padding: 10px 14px;

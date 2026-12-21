@@ -6,7 +6,7 @@
     <h1>{{.T "deploy.heading"}}</h1>
   </div>
   <div class="page-actions">
-    <a class="button ghost" href="/niwari/deploy" title="{{.T "deploy.reload"}}" aria-label="{{.T "deploy.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "deploy.reload"}}</span></a>
+    <a class="button ghost" href="{{if .DeployIsAdmin}}/niwari/admin/deploy{{else}}/niwari/home/deploy{{end}}" title="{{.T "deploy.reload"}}" aria-label="{{.T "deploy.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "deploy.reload"}}</span></a>
   </div>
 </div>
 
@@ -21,7 +21,7 @@
     </div>
     <span class="badge {{.Status}}">{{.Status}}</span>
   </div>
-  <div class="table-wrap"><table class="data-table">
+  <div class="table-wrap"><table class="data-table job-detail-table">
     <tbody>
       <tr><th>{{$root.T "deploy.col.service"}}</th><td class="mono-sm">{{.Service}}</td></tr>
       <tr><th>{{$root.T "deploy.col.operation"}}</th><td class="mono-sm">{{.Operation}}</td></tr>
@@ -38,17 +38,17 @@
   </table></div>
   <h3 class="subhead">{{$root.T "deploy.job.logs"}}</h3>
   <pre class="log-view">{{$root.DeployLogs}}</pre>
-  <p class="section-foot"><a class="button ghost" href="/niwari/deploy">{{$root.T "deploy.job.back"}}</a></p>
+  <p class="section-foot"><a class="button ghost" href="{{if $root.DeployIsAdmin}}/niwari/admin/deploy{{else}}/niwari/home/deploy{{end}}">{{$root.T "deploy.job.back"}}</a></p>
 </section>
 {{end}}
 
-{{if or .CanDeployExecute .CanDeployRequest .CanDeployRollback}}
+{{if .DeployIsAdmin}}{{if or .CanDeployExecute .CanDeployRollback}}
 <div class="action-grid">
   {{if .CanDeployExecute}}<section class="card">
     <div class="section-head">
       <div><h2>{{.T "deploy.admin.heading"}}</h2></div>
     </div>
-    <form method="post" action="/niwari/deploy" class="create-form">
+    <form method="post" action="/niwari/admin/deploy" class="create-form">
       {{.CSRF}}
       <label class="field"><span>{{.T "deploy.col.service"}}</span>
         <select name="service" required>
@@ -60,32 +60,11 @@
     </form>
   </section>{{end}}
 
-  {{if .CanDeployRequest}}<section class="card">
-    <div class="section-head">
-      <div><h2>{{.T "deploy.request.heading"}}</h2></div>
-    </div>
-    <form method="post" action="/niwari/deploy/requests" class="create-form">
-      {{.CSRF}}
-      <label class="field"><span>{{.T "deploy.col.service"}}</span>
-        {{if .DeployServices}}
-        <select name="service" required>
-          {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
-        </select>
-        {{else}}
-        <input name="service" placeholder="niwari" required>
-        {{end}}
-      </label>
-      <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" placeholder="feature/..." required></label>
-      <label class="field"><span>{{.T "deploy.request.reason"}}</span><input name="reason" maxlength="500"></label>
-      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg><span class="btn-label">{{.T "deploy.request.submit"}}</span></button>
-    </form>
-  </section>{{end}}
-
   {{if .CanDeployRollback}}<section class="card">
     <div class="section-head">
       <div><h2>{{.T "deploy.rollback.heading"}}</h2></div>
     </div>
-    <form method="post" action="/niwari/deploy/rollback" class="create-form" data-confirm="{{.T "deploy.rollback.confirm"}}">
+    <form method="post" action="/niwari/admin/deploy/rollback" class="create-form" data-confirm="{{.T "deploy.rollback.confirm"}}">
       {{.CSRF}}
       <label class="field"><span>{{.T "deploy.col.service"}}</span>
         <select name="service" required>
@@ -96,7 +75,28 @@
     </form>
   </section>{{end}}
 </div>
-{{end}}
+{{end}}{{else}}{{if .CanDeployRequest}}
+<section class="card">
+  <div class="section-head">
+    <div><h2>{{.T "deploy.request.heading"}}</h2></div>
+  </div>
+  <form method="post" action="/niwari/home/deploy/requests" class="create-form">
+    {{.CSRF}}
+    <label class="field"><span>{{.T "deploy.col.service"}}</span>
+      {{if .DeployServices}}
+      <select name="service" required>
+        {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
+      </select>
+      {{else}}
+      <input name="service" placeholder="niwari" required>
+      {{end}}
+    </label>
+    <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" placeholder="feature/..." required></label>
+    <label class="field"><span>{{.T "deploy.request.reason"}}</span><input name="reason" maxlength="500"></label>
+    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg><span class="btn-label">{{.T "deploy.request.submit"}}</span></button>
+  </form>
+</section>
+{{end}}{{end}}
 
 <section class="card">
   <div class="section-head">
@@ -104,21 +104,21 @@
     <span class="count-chip">{{.TF "deploy.requests.count" (len .DeployRequests)}}</span>
   </div>
   <div class="table-wrap"><table class="data-table">
-    <thead><tr><th>{{.T "deploy.col.requester"}}</th><th>{{.T "deploy.col.service"}}</th><th>{{.T "deploy.col.branch"}}</th><th>{{.T "deploy.col.status"}}</th><th>{{.T "deploy.col.job"}}</th><th>{{.T "deploy.col.created"}}</th>{{if .CanDeployApprove}}<th>{{.T "deploy.col.actions"}}</th>{{end}}</tr></thead>
+    <thead><tr><th>{{.T "deploy.col.requester"}}</th><th>{{.T "deploy.col.service"}}</th><th>{{.T "deploy.col.branch"}}</th><th>{{.T "deploy.col.status"}}</th><th>{{.T "deploy.col.job"}}</th><th>{{.T "deploy.col.created"}}</th>{{if and .DeployIsAdmin .CanDeployApprove}}<th>{{.T "deploy.col.actions"}}</th>{{end}}</tr></thead>
     <tbody>{{range .DeployRequests}}<tr>
       <td>{{if .RequesterName}}{{.RequesterName}}{{else}}{{.RequesterID}}{{end}}</td>
       <td class="mono-sm">{{.Service}}</td>
       <td class="mono-sm">{{.Branch}}</td>
       <td><span class="badge {{.Status}}">{{.Status}}</span>{{if .Reason}}<span class="audit-detail">{{.Reason}}</span>{{end}}</td>
-      <td>{{if .JobID}}{{if $root.DeployIsAdmin}}<a class="mono-sm" href="/niwari/deploy/jobs/{{.JobID}}">{{.JobID}}</a>{{else}}<span class="mono-sm">{{.JobID}}</span>{{end}}{{with index $root.DeployRequestJobs .ID}} <span class="badge {{.}}">{{.}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td>{{if .JobID}}{{if $root.DeployIsAdmin}}<a class="mono-sm" href="/niwari/admin/deploy/jobs/{{.JobID}}">{{.JobID}}</a>{{else}}<a class="mono-sm" href="/niwari/home/deploy/jobs/{{.JobID}}">{{.JobID}}</a>{{end}}{{with index $root.DeployRequestJobs .ID}} <span class="badge {{.}}">{{.}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
       <td><span class="ts">{{time .CreatedAt}}</span></td>
-      {{if $root.CanDeployApprove}}<td class="actions">
+      {{if and $root.DeployIsAdmin $root.CanDeployApprove}}<td class="actions">
         {{if eq .Status "pending"}}
-        <form method="post" action="/niwari/deploy/requests/{{.ID}}/approve" class="inline">{{$root.CSRF}}<button type="submit">{{$root.T "deploy.approve"}}</button></form>
-        <form method="post" action="/niwari/deploy/requests/{{.ID}}/reject" class="inline">{{$root.CSRF}}<button type="submit" class="ghost">{{$root.T "deploy.reject"}}</button></form>
+        <form method="post" action="/niwari/admin/deploy/requests/{{.ID}}/approve" class="inline">{{$root.CSRF}}<button type="submit">{{$root.T "deploy.approve"}}</button></form>
+        <form method="post" action="/niwari/admin/deploy/requests/{{.ID}}/reject" class="inline">{{$root.CSRF}}<button type="submit" class="ghost">{{$root.T "deploy.reject"}}</button></form>
         {{else}}<span class="muted">—</span>{{end}}
       </td>{{end}}
-    </tr>{{else}}<tr><td colspan="{{if .CanDeployApprove}}7{{else}}6{{end}}"><div class="empty">{{$.T "deploy.requests.empty"}}</div></td></tr>{{end}}</tbody>
+    </tr>{{else}}<tr><td colspan="{{if and .DeployIsAdmin .CanDeployApprove}}7{{else}}6{{end}}"><div class="empty">{{$.T "deploy.requests.empty"}}</div></td></tr>{{end}}</tbody>
   </table></div>
 </section>
 
@@ -130,7 +130,7 @@
   <div class="table-wrap"><table class="data-table">
     <thead><tr><th>{{.T "deploy.col.job"}}</th><th>{{.T "deploy.col.operation"}}</th><th>{{.T "deploy.col.service"}}</th><th>{{.T "deploy.col.branch"}}</th><th>{{.T "deploy.col.actor"}}</th><th>{{.T "deploy.col.status"}}</th><th>{{.T "deploy.col.created"}}</th></tr></thead>
     <tbody>{{range .DeployJobs}}<tr>
-      <td><a class="mono-sm" href="/niwari/deploy/jobs/{{.ID}}">{{.ID}}</a></td>
+      <td><a class="mono-sm" href="/niwari/admin/deploy/jobs/{{.ID}}">{{.ID}}</a></td>
       <td class="mono-sm">{{.Operation}}</td>
       <td class="mono-sm">{{.Service}}</td>
       <td class="mono-sm">{{if .Branch}}{{.Branch}}{{else}}—{{end}}</td>

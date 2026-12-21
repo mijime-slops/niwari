@@ -6,8 +6,9 @@ description = "Niwari gateway (self deploy)"
 repo = "~/src/niwari"
 target_branch = "main"
 # Fixed argv, never supplied by API callers. Keep this a direct toolchain
-# command rather than a repository script.
-build = ["go", "build", "-o", "bin/niwari", "./cmd/niwari"]
+# command rather than a repository script. This bypasses the Makefile, so set
+# CGO_ENABLED=0 explicitly for a static binary.
+build = ["env", "CGO_ENABLED=0", "go", "build", "-o", "bin/niwari", "./cmd/niwari"]
 unit = "niwari.service"
 health_url = "http://127.0.0.1:8080/healthz"
 health_timeout = "30s"

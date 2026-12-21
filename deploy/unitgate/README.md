@@ -21,7 +21,8 @@ clients can use the same Unix socket API.
 ```text
 Clients (multiple expected; Niwari is one of them)
   ├─ Host CLI: unitgate ...
-  ├─ Niwari adapter: /niwari/deploy (login/admin/CSRF/approval/UI/audit)
+  ├─ Niwari adapter: /niwari/home/deploy + /niwari/admin/deploy
+  │                  (login/admin/CSRF/approval/UI/audit)
   └─ Other clients (any caller token + capabilities)
         │
         │ Unix socket (0600) / HTTP+JSON
@@ -153,7 +154,7 @@ match. It cannot be changed through the API.
 | `name` | ✓ | `^[a-z][a-z0-9-]{0,31}$` |
 | `repo` | ✓ | Absolute path to the target git repository (`~/` is expanded) |
 | `target_branch` | ✓ | Fast-forward merge target (usually `main`) |
-| `build` | ✓ | Fixed argv array (for example `["go","build","-o","bin/niwari","./cmd/niwari"]`). Not a shell |
+| `build` | ✓ | Fixed argv array (for example `["env","CGO_ENABLED=0","go","build","-o","bin/niwari","./cmd/niwari"]`). Not a shell. It bypasses the Makefile, so set `CGO_ENABLED=0` explicitly for static builds |
 | `unit` | ✓ | Primary unit restarted on deploy (any systemd **user** `.service` unit) |
 | `units` | | Additional units allowed for direct operations (combined with `unit` into the effective unit list) |
 | `operations` | | Actions allowed for direct operations: a subset of `restart` / `start` / `stop` / `status`. If omitted, all direct operations are denied (restart within a deploy is still allowed) |
@@ -253,11 +254,11 @@ Secrets are controlled by two layers: **global capabilities** and
 
 | Operation | member / agent | admin (human) |
 |---|---|---|
-| View `/niwari/deploy` | Own requests only | All requests, services, jobs, and service info |
-| Request deploy `POST /niwari/deploy/requests` | Yes (CSRF required) | Yes |
-| Direct deploy `POST /niwari/deploy` | No (403) | Yes (CSRF required) |
-| Approve/reject request `.../approve` `.../reject` | No (403) | Yes (CSRF required) |
-| Rollback `POST /niwari/deploy/rollback` | No (403) | Yes (CSRF required) |
+| View `/niwari/home/deploy` (member) / `/niwari/admin/deploy` (admin) | Own requests and owned job details only | All requests, services, jobs, and service info |
+| Request deploy `POST /niwari/home/deploy/requests` | Yes (CSRF required) | Yes |
+| Direct deploy `POST /niwari/admin/deploy` | No (403) | Yes (CSRF required) |
+| Approve/reject request `POST /niwari/admin/deploy/requests/{id}/approve` `/reject` | No (403) | Yes (CSRF required) |
+| Rollback `POST /niwari/admin/deploy/rollback` | No (403) | Yes (CSRF required) |
 | Job status/logs `GET /niwari/deploy/api/jobs/*` | No (403) | Yes |
 | Own request and linked job status `GET /niwari/deploy/api/requests/{id}` | Yes (own only; others 404) | Yes (all) |
 | Secret values | No path | No path |
@@ -408,16 +409,18 @@ lingering enabled. The unit example assumes the repository is at
 
 ```bash
 cd ~/src/niwari
-make build   # builds bin/niwari and bin/unitgate
+make build   # builds static bin/niwari and bin/unitgate (CGO_ENABLED=0)
 ./bin/unitgate --help
 ```
 
-Or build individually:
+Or build static binaries individually:
 
 ```bash
-go build -o bin/unitgate ./cmd/unitgate
-go build -o bin/niwari ./cmd/niwari
+CGO_ENABLED=0 go build -o bin/unitgate ./cmd/unitgate
+CGO_ENABLED=0 go build -o bin/niwari ./cmd/niwari
 ```
+
+The `build =` command in `services/niwari.toml.example` runs `go build` directly through unitgate and bypasses the Makefile, so it must set `CGO_ENABLED=0` itself (the example uses `["env","CGO_ENABLED=0","go","build",...]`).
 
 ### 2. Configuration, tokens, and directories
 
@@ -538,8 +541,11 @@ Include `operator` in the grants yourself if needed, for example
    Replace `/home/you` with the gateway user's home directory and `1000` with
    `id -u` if your UID differs. Keep the existing `gateway.env` settings.
    Apply with `systemctl --user restart niwari.service`.
-3. Confirm that `/niwari/deploy` is visible after login, with direct
-   deploy/approval forms for administrators and the request form for members.
+3. Confirm that `/niwari/home/deploy` (members, own requests/request form)
+   and `/niwari/admin/deploy` (administrators, global controls/requests/jobs)
+   are visible after login. The old screen paths `/niwari/deploy` and
+   `/niwari/deploy/{subpath}` intentionally return 404; only the existing JSON
+   API at `/niwari/deploy/api/*` is unchanged.
 
 ### 7. Approval flow example (curl)
 
@@ -553,25 +559,25 @@ CSRF=$(curl -fsS -b jar "$BASE/niwari/home" | sed -n 's/.*name="csrf-token" cont
 # Submit a request (JSON)
 curl -fsS -b jar -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
   -d '{"service":"niwari","branch":"feature/my-change","reason":"fix"}' \
-  "$BASE/niwari/deploy/requests"
+  "$BASE/niwari/home/deploy/requests"
 
-# Check your own requests and job status
+# Check your own requests and job status (API paths unchanged)
 curl -fsS -b jar "$BASE/niwari/deploy/api/requests"
 curl -fsS -b jar "$BASE/niwari/deploy/api/requests/<drq_id>"
 
 # Administrator: log in again and approve (form or JSON; CSRF required)
 curl -fsS -c admin.jar -d 'username=admin&password=…' "$BASE/niwari/login" -o /dev/null
-ACSRF=$(curl -fsS -b admin.jar "$BASE/niwari/deploy" | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -n1)
+ACSRF=$(curl -fsS -b admin.jar "$BASE/niwari/admin/deploy" | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -n1)
 curl -fsS -b admin.jar -H "X-CSRF-Token: $ACSRF" -X POST \
-  "$BASE/niwari/deploy/requests/<drq_id>/approve" -o /dev/null -w '%{http_code}\n'
+  "$BASE/niwari/admin/deploy/requests/<drq_id>/approve" -o /dev/null -w '%{http_code}\n'
 
 # Administrator: direct deploy / status / logs / rollback
 curl -fsS -b admin.jar -H "X-CSRF-Token: $ACSRF" -H 'Content-Type: application/json' \
-  -d '{"service":"niwari","branch":"feature/my-change"}' "$BASE/niwari/deploy"
+  -d '{"service":"niwari","branch":"feature/my-change"}' "$BASE/niwari/admin/deploy"
 curl -fsS -b admin.jar "$BASE/niwari/deploy/api/jobs/<job_id>"
 curl -fsS -b admin.jar "$BASE/niwari/deploy/api/jobs/<job_id>/logs"
 curl -fsS -b admin.jar -H "X-CSRF-Token: $ACSRF" -H 'Content-Type: application/json' \
-  -d '{"service":"niwari"}' "$BASE/niwari/deploy/rollback"
+  -d '{"service":"niwari"}' "$BASE/niwari/admin/deploy/rollback"
 ```
 
 Direct host CLI operations:
@@ -644,7 +650,8 @@ in the untouched old state directory and will not appear in the new service.
 ### Cutover
 
 1. Freeze deploy activity and verify there is no active work. Before stopping
-   Niwari, check `/niwari/deploy` for running or pending approved requests and
+   Niwari, check `/niwari/admin/deploy` (global view) or `/niwari/home/deploy`
+   for running or pending approved requests and
    list host jobs with:
 
    ```bash
@@ -762,7 +769,8 @@ in the untouched old state directory and will not appear in the new service.
 7. Verify before declaring the migration complete:
 
    - `/healthz` responds on the gateway.
-   - `/niwari/deploy` loads and lists the configured services.
+   - `/niwari/admin/deploy` (and `/niwari/home/deploy`) loads and lists the
+     configured services.
    - `./bin/unitgate jobs --config ~/.config/unitgate/unitgate.toml` shows
      historical jobs when state was copied.
    - `journalctl --user -u unitgate.service` shows no token, socket, or
@@ -816,7 +824,7 @@ roll back before starting any new deployments:
    systemctl --user start niwari.service
    ```
 
-   Verify `/healthz`, `/niwari/deploy`, and that the old socket and job history
+   Verify `/healthz`, `/niwari/admin/deploy` (and `/niwari/home/deploy`), and that the old socket and job history
    work. Remove the `unitgate.service` user unit only after the rollback has
    been verified. New jobs started under unitgate after cutover are recorded
    only in the new state directory and will not appear in the restored old

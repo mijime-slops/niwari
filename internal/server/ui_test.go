@@ -19,22 +19,22 @@ func TestNavigationShowsActiveItemAndPermissionGatedLinks(t *testing.T) {
 	if !strings.Contains(home, `class="nav-link active" href="/niwari/home" aria-current="page"`) {
 		t.Fatalf("home navigation is not marked current: %s", home)
 	}
-	if !strings.Contains(home, `href="/niwari/files"`) {
+	if !strings.Contains(home, `href="/niwari/home/files"`) {
 		t.Fatal("member navigation lost the files link")
 	}
-	if strings.Contains(home, `href="/niwari/admin"`) || strings.Contains(home, `href="/niwari/deploy"`) {
+	if strings.Contains(home, `href="/niwari/admin"`) || strings.Contains(home, `href="/niwari/admin/deploy"`) {
 		t.Fatal("member navigation exposes an admin or deploy link")
 	}
 
-	_, files := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/files", nil)
-	if !strings.Contains(files, `class="nav-link active" href="/niwari/files" aria-current="page"`) {
+	_, files := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/home/files", nil)
+	if !strings.Contains(files, `class="nav-link active" href="/niwari/home/files" aria-current="page"`) {
 		t.Fatalf("files navigation is not marked current: %s", files)
 	}
 
 	// Revoking transfer.list removes both the home card and the top-bar link.
 	setAccess(t, e, memberID, auth.RoleMember, nil, map[string]string{perms.TransferList: "deny"})
 	_, home = doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/home", nil)
-	if strings.Contains(home, `href="/niwari/files"`) {
+	if strings.Contains(home, `href="/niwari/home/files"`) {
 		t.Fatalf("home still links files without transfer.list: %s", home)
 	}
 
@@ -57,7 +57,7 @@ func TestTransferPageHidesUnpermittedControls(t *testing.T) {
 		perms.TransferDelete:   "deny",
 	})
 	client := login(t, e, "alice", password)
-	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/files", nil)
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home/files", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("files status = %d", resp.StatusCode)
 	}
@@ -77,7 +77,7 @@ func TestTransferPageHidesUnpermittedControls(t *testing.T) {
 		perms.TransferUpload: "deny",
 		perms.TransferDelete: "deny",
 	})
-	_, body = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/files", nil)
+	_, body = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home/files", nil)
 	if !strings.Contains(body, `data-can-download="true"`) || strings.Contains(body, `id="transfer-drop"`) || strings.Contains(body, `id="transfer-delete-dialog"`) {
 		t.Fatalf("download-only transfer page rendered the wrong controls: %s", body)
 	}
@@ -112,7 +112,7 @@ func TestNoHintCaptionsOrExplanatorySubtitles(t *testing.T) {
 		}
 	}
 
-	pages := []string{"/niwari/home", "/niwari/files", "/niwari/admin", "/niwari/admin/roles", "/niwari/admin/users/" + e.admin}
+	pages := []string{"/niwari/home", "/niwari/home/env", "/niwari/home/files", "/niwari/home/secrets", "/niwari/admin", "/niwari/admin/approvals", "/niwari/admin/roles", "/niwari/admin/users/" + e.admin}
 	roles, err := e.db.ListRoles(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -142,17 +142,20 @@ func TestDeployPageHasNoExplanatorySubtitles(t *testing.T) {
 	fake := newFakeDeployer(t)
 	e := newDeployTestEnv(t, fake)
 	admin := login(t, e, "admin", e.password)
-	resp, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/deploy", nil)
+	resp, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/deploy", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("deploy status = %d", resp.StatusCode)
 	}
 	if strings.Contains(body, `class="hint"`) || strings.Contains(body, "ホスト側のデプロイエージェント") {
 		t.Fatalf("deploy page still renders explanatory caption: %s", body)
 	}
-	for _, want := range []string{`action="/niwari/deploy"`, `action="/niwari/deploy/rollback"`, `action="/niwari/deploy/requests"`} {
+	for _, want := range []string{`action="/niwari/admin/deploy"`, `action="/niwari/admin/deploy/rollback"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("deploy page missing admin control %q", want)
 		}
+	}
+	if strings.Contains(body, `action="/niwari/home/deploy/requests"`) {
+		t.Fatal("admin deploy page exposes the member request form")
 	}
 }
 
@@ -170,8 +173,8 @@ func TestAdminSubnavReflectsPermissions(t *testing.T) {
 	if !strings.Contains(page, `href="/niwari/admin#audit"`) || !strings.Contains(page, `id="audit"`) {
 		t.Fatalf("auditor cannot reach the audit section: %s", page)
 	}
-	if strings.Contains(page, `href="/niwari/admin/roles"`) || strings.Contains(page, `action="/niwari/admin/users"`) {
-		t.Fatalf("auditor sees user or role controls: %s", page)
+	if strings.Contains(page, `href="/niwari/admin/roles"`) || strings.Contains(page, `action="/niwari/admin/users"`) || strings.Contains(page, `href="/niwari/admin/deploy"`) {
+		t.Fatalf("auditor sees unpermitted admin navigation: %s", page)
 	}
 	if strings.Contains(page, `class="data-table user-table"`) {
 		t.Fatal("auditor without user.read sees the user table")

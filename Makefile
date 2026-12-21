@@ -6,9 +6,9 @@ QUINT ?= npx --yes @informalsystems/quint
 .PHONY: build test test-race vet lint fmt tidy tidy-check check hooks e2e spec-check spec-test spec-run spec-verify clean
 
 build:
-	$(GO) build -o bin/niwari ./cmd/niwari
-	$(GO) build -o bin/niwac ./cmd/niwac
-	$(GO) build -o bin/unitgate ./cmd/unitgate
+	CGO_ENABLED=0 $(GO) build -o bin/niwari ./cmd/niwari
+	CGO_ENABLED=0 $(GO) build -o bin/niwac ./cmd/niwac
+	CGO_ENABLED=0 $(GO) build -o bin/unitgate ./cmd/unitgate
 
 test:
 	$(GO) test ./...

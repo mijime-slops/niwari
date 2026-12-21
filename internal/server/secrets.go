@@ -112,14 +112,11 @@ func (s *Server) secretsData(r *http.Request) viewData {
 			data.Secrets = s.secretRows(r.Context(), secrets)
 		}
 	}
+	// The home screen only shows the caller's own pending approvals even for
+	// secret.admin; global approvals live under /niwari/admin/approvals.
 	var pending []secretproxy.PendingApproval
-	if s.secretProxy != nil {
-		switch {
-		case sessionCan(session, perms.SecretAdmin):
-			pending = s.secretProxy.ListPendingApprovals("")
-		case sessionCan(session, perms.SecretRead) || sessionCan(session, perms.SecretUpdate):
-			pending = s.secretProxy.ListPendingApprovals(session.UserID)
-		}
+	if s.secretProxy != nil && sessionCanAny(session, perms.SecretRead, perms.SecretUpdate, perms.SecretAdmin) {
+		pending = s.secretProxy.ListPendingApprovals(session.UserID)
 	}
 	data.PendingApprovals = s.approvalRows(r.Context(), pending)
 	return data
@@ -134,6 +131,29 @@ func (s *Server) renderSecretsError(w http.ResponseWriter, r *http.Request, stat
 func (s *Server) handleSecretsPage(w http.ResponseWriter, r *http.Request) {
 	data := s.secretsData(r)
 	s.render(w, r, http.StatusOK, "secrets.html", data)
+}
+
+// adminApprovalsData loads every pending proxy approval for secret.admin.
+func (s *Server) adminApprovalsData(r *http.Request) viewData {
+	session := sessionFrom(r)
+	data := s.viewDataFor(r, session)
+	data.Flash = s.translatedMessage(r, "flash")
+	var pending []secretproxy.PendingApproval
+	if s.secretProxy != nil {
+		pending = s.secretProxy.ListPendingApprovals("")
+	}
+	data.PendingApprovals = s.approvalRows(r.Context(), pending)
+	return data
+}
+
+func (s *Server) renderAdminApprovalsError(w http.ResponseWriter, r *http.Request, status int, key string) {
+	data := s.adminApprovalsData(r)
+	data.Error = s.tr(r, key)
+	s.render(w, r, status, "admin_approvals.html", data)
+}
+
+func (s *Server) handleAdminApprovals(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, "admin_approvals.html", s.adminApprovalsData(r))
 }
 
 // parseSecretForm reads and validates a registration submission. The secret
@@ -210,7 +230,7 @@ func (s *Server) handleSecretRegisterSelf(w http.ResponseWriter, r *http.Request
 		s.renderSecretsError(w, r, http.StatusInternalServerError, "secrets.error.save_failed")
 		return
 	}
-	http.Redirect(w, r, "/niwari/secrets?flash=secrets.flash.registered", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/home/secrets?flash=secrets.flash.registered", http.StatusSeeOther)
 }
 
 func (s *Server) setSecretDisabledSelf(w http.ResponseWriter, r *http.Request, disabled bool) {
@@ -236,7 +256,7 @@ func (s *Server) setSecretDisabledSelf(w http.ResponseWriter, r *http.Request, d
 		action, flash = "secret_enable", "secrets.flash.enabled"
 	}
 	_ = s.audit(r.Context(), session.UserID, action, session.UserID, session.User.Username, "secret="+name)
-	http.Redirect(w, r, "/niwari/secrets?flash="+flash, http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/home/secrets?flash="+flash, http.StatusSeeOther)
 }
 
 func (s *Server) handleSecretDisableSelf(w http.ResponseWriter, r *http.Request) {
@@ -266,27 +286,42 @@ func (s *Server) handleSecretDeleteSelf(w http.ResponseWriter, r *http.Request) 
 		s.secretProxy.Invalidate(session.UserID, name)
 	}
 	_ = s.audit(r.Context(), session.UserID, "secret_delete", session.UserID, session.User.Username, "secret="+name)
-	http.Redirect(w, r, "/niwari/secrets?flash=secrets.flash.deleted", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/home/secrets?flash=secrets.flash.deleted", http.StatusSeeOther)
 }
 
-func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request, approve bool) {
+func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request, approve, admin bool) {
 	session := sessionFrom(r)
+	renderError := func(status int, key string) {
+		if admin {
+			s.renderAdminApprovalsError(w, r, status, key)
+			return
+		}
+		s.renderSecretsError(w, r, status, key)
+	}
 	if s.secretProxy == nil {
-		s.renderSecretsError(w, r, http.StatusNotFound, "secrets.error.approval_not_found")
+		renderError(http.StatusNotFound, "secrets.error.approval_not_found")
 		return
 	}
 	id := r.PathValue("id")
 	pending, ok := s.secretProxy.GetPendingApproval(id)
 	if !ok {
-		s.renderSecretsError(w, r, http.StatusNotFound, "secrets.error.approval_not_found")
+		renderError(http.StatusNotFound, "secrets.error.approval_not_found")
 		return
 	}
-	if pending.UserID != session.UserID && !sessionCan(session, perms.SecretAdmin) {
+	if admin {
+		// The admin route is gated on secret.admin; check again in the
+		// handler so the scope cannot be widened by routing changes.
+		if !sessionCan(session, perms.SecretAdmin) {
+			s.permissionDeniedPage(w, r)
+			return
+		}
+	} else if pending.UserID != session.UserID {
+		// The home route never allows deciding another user's approval.
 		s.permissionDeniedPage(w, r)
 		return
 	}
 	if _, ok := s.secretProxy.DecideApproval(id, approve); !ok {
-		s.renderSecretsError(w, r, http.StatusNotFound, "secrets.error.approval_not_found")
+		renderError(http.StatusNotFound, "secrets.error.approval_not_found")
 		return
 	}
 	action, flash := "secret_approval_reject", "secrets.flash.rejected"
@@ -299,15 +334,27 @@ func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request, approve 
 	}
 	_ = s.audit(r.Context(), session.UserID, action, pending.UserID, targetName,
 		fmt.Sprintf("secret=%s; host=%s; method=%s; path=%s", pending.Secret, pending.Host, pending.Method, pending.Path))
-	http.Redirect(w, r, "/niwari/secrets?flash="+flash, http.StatusSeeOther)
+	if admin {
+		http.Redirect(w, r, "/niwari/admin/approvals?flash="+flash, http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/niwari/home/secrets?flash="+flash, http.StatusSeeOther)
 }
 
 func (s *Server) handleApprovalApprove(w http.ResponseWriter, r *http.Request) {
-	s.decideApproval(w, r, true)
+	s.decideApproval(w, r, true, false)
 }
 
 func (s *Server) handleApprovalReject(w http.ResponseWriter, r *http.Request) {
-	s.decideApproval(w, r, false)
+	s.decideApproval(w, r, false, false)
+}
+
+func (s *Server) handleAdminApprovalApprove(w http.ResponseWriter, r *http.Request) {
+	s.decideApproval(w, r, true, true)
+}
+
+func (s *Server) handleAdminApprovalReject(w http.ResponseWriter, r *http.Request) {
+	s.decideApproval(w, r, false, true)
 }
 
 // ---------- Initial environment variables (self-service) ----------
@@ -353,7 +400,7 @@ func (s *Server) handleEnvSaveSelf(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit(r.Context(), session.UserID, "user_env_update", session.UserID, session.User.Username, "key="+key)
-	http.Redirect(w, r, "/niwari/env?flash=env.flash.saved", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/home/env?flash=env.flash.saved", http.StatusSeeOther)
 }
 
 func (s *Server) handleEnvDeleteSelf(w http.ResponseWriter, r *http.Request) {
@@ -368,7 +415,7 @@ func (s *Server) handleEnvDeleteSelf(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit(r.Context(), session.UserID, "user_env_delete", session.UserID, session.User.Username, "key="+key)
-	http.Redirect(w, r, "/niwari/env?flash=env.flash.deleted", http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/home/env?flash=env.flash.deleted", http.StatusSeeOther)
 }
 
 // ---------- Administrator actions on another user's account ----------

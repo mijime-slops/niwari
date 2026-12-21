@@ -63,7 +63,7 @@ The CLI compares the CA file fingerprint with the proxy's `/status` fingerprint 
 - Registered secrets live in `user_secrets` with `kind = "bearer"` and an AES-256-GCM ciphertext encrypted with the gateway `master.key`.
 - `GetUserSecret` / `ListUserSecrets` select metadata only. `GetUserSecretValue` is used only by the proxy service.
 - Registration validates the name (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`) and value (non-empty, one line, <= 16 KiB). The value is never logged, audited or included in an error.
-- A user with `secret.update` registers/overwrites for themselves; `secret.delete` deletes; `secret.update` toggles disable/enable. A user with `secret.admin` can do the same for another user from the admin account page, and can see/decide all pending approvals.
+- A user with `secret.update` registers/overwrites for themselves; `secret.delete` deletes; `secret.update` toggles disable/enable on the home screen `/niwari/home/secrets`. A user with `secret.admin` can do the same for another user from the admin account page (`/niwari/admin/users/<id>`), see/decide all pending approvals on `/niwari/admin/approvals`, and see the global admin views. The home secrets screen lists only the caller's own secrets and own pending approvals, even for `secret.admin`.
 - The target user can always disable or delete a secret registered for them by an administrator. The list shows an explicit "registered by administrator" badge and the registrant name.
 - Overwriting replaces the ciphertext, re-enables the entry, updates the registrant/provenance and clears approval grants. Disabling/deleting also clears grants.
 - Audit actions (`secret_register`, `secret_overwrite`, `secret_disable`, `secret_enable`, `secret_delete`) record actor, target user and secret name in the detail, never the value. After registration no UI, API or audit path returns the stored value.
@@ -72,7 +72,7 @@ The CLI compares the CA file fingerprint with the proxy's `/status` fingerprint 
 
 The existing built-in `member` role is generated from `perms.DefaultMember()` and is covered by a test asserting it matches the pre-role member abilities. Adding `secret.read/update/delete/admin` there would widen every existing member on upgrade, violating that invariant. Therefore secret self-service requires an explicit grant (custom role or per-user allow). The built-in `admin` role uses the wildcard, so it receives `secret.admin` and the other new permissions automatically.
 
-The initial environment screen (`/niwari/env`) is self-service for any authenticated user and does not require `secret.*`, because it holds non-secret configuration only.
+The initial environment screen (`/niwari/home/env`) is self-service for any authenticated user and does not require `secret.*`, because it holds non-secret configuration only.
 
 ## Approvals
 
@@ -80,7 +80,7 @@ The initial environment screen (`/niwari/env`) is self-service for any authentic
 - `approval = "once"` holds the first request until a human approves it, then permits that user + route for `approval_window` (default 15 minutes). Concurrent requests for the same user + route share one pending entry.
 - `approval = "always"` creates a pending entry for every request.
 - Pending entries expire after `approval_timeout` (default 60 seconds), returning `504`; rejected requests return `403`; a client disconnect cancels the wait.
-- Pending metadata is kept in memory and rendered on `/niwari/secrets` (own requests, plus all requests for `secret.admin`). Decisions update grants and are audited (`secret_approval_approve` / `secret_approval_reject`).
+- Pending metadata is kept in memory and rendered on `/niwari/home/secrets` for the owner's own requests only (the home approval handlers enforce owner-only access even for `secret.admin`), and on `/niwari/admin/approvals` for all pending requests (`secret.admin`). Decisions update grants and are audited (`secret_approval_approve` / `secret_approval_reject`).
 - After a decision, the proxy reloads the secret row and refuses the request if it was deleted or disabled in the meantime; an overwrite injects the new value. This avoids injecting a stale value after a waiting request is approved.
 
 Grants are intentionally in memory: restarting `niwari` forgets them and pending requests fail (the client retries). They are invalidated by overwrite, disable, delete or enable changes.
@@ -92,7 +92,7 @@ Grants are intentionally in memory: restarting `niwari` forgets them and pending
 - Gateway/proxy-owned names are reserved and rejected: `HOME`, `PATH`, `TMPDIR`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, XDG directories, proxy variables, CA variables, `NIWARI_LLM_API_KEY`, `OPENCODE_PASSWORD`, `OPENCODE_CONFIG_CONTENT`, `NIWARI_PORT`, `NIWARI_PUBLIC_URL`, `NIWARI_TRUSTED_HOST`. The manager also skips reserved or malformed rows defensively if an older database contains them.
 - `specWithKey` loads the variables and injects them into the container env file alongside service defaults, then adds proxy/CA variables last so user variables cannot override them. Per-user variables apply to all services of that user.
 - **Restart semantics:** environment variables and config files are only applied when a container is created/started. `specHash` includes the env and CA file, so once a container is stopped, the next `Ensure` sees the changed hash, removes the old container and recreates it with the new environment while keeping the `/data` volume. A currently running container is not mutated; the UI and docs tell users to stop and restart the instance.
-- RBAC: users view/edit their own variables. Admins with `user.manage` can view and delete another user's variables on the account detail page. There is deliberately no admin edit endpoint; the admin form was removed to match "admins view/delete others' via `user.manage`". A request to the old `POST /niwari/admin/users/{id}/env` path returns `404`.
+- RBAC: users view/edit their own variables at `/niwari/home/env`. Admins with `user.manage` can view and delete another user's variables on the account detail page. There is deliberately no admin edit endpoint; the admin form was removed to match "admins view/delete others' via `user.manage`". A request to the old `POST /niwari/admin/users/{id}/env` path returns `404`. The old screen paths (`/niwari/env`, `/niwari/secrets`, `/niwari/files`, `/niwari/deploy`) and their subpaths return `404` without redirects.
 - Audit entries `user_env_update` / `user_env_delete` include the key and target, not the value.
 
 ## Container setup details

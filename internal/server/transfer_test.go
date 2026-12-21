@@ -641,7 +641,7 @@ func TestTransferPageLinkedFromHome(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("home status = %d body = %s", resp.StatusCode, body)
 	}
-	if !strings.Contains(body, `href="/niwari/files"`) || !strings.Contains(body, "ファイル転送") {
+	if !strings.Contains(body, `href="/niwari/home/files"`) || !strings.Contains(body, "ファイル転送") {
 		t.Fatalf("home page does not link to the transfer screen: %s", body)
 	}
 }

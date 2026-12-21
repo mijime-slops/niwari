@@ -112,7 +112,7 @@ func transferRequestFrom(r *http.Request, name string) manager.TransferRequest {
 // transferPagePath is the browser screen for the transfer API. The API
 // itself stays at /niwari/transfer (JSON) and /niwari/transfer/<name>, so
 // the page cannot share those paths without changing the API contract.
-const transferPagePath = "/niwari/files"
+const transferPagePath = "/niwari/home/files"
 
 // handleTransferPage renders the browser transfer screen. The page only
 // carries the shell, CSRF meta tag and localized labels; transfer.js talks

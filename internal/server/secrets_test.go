@@ -59,7 +59,7 @@ func TestSelfSecretLifecycleIsEncryptedAuditedAndNeverDisplayed(t *testing.T) {
 
 	const firstValue, secondValue = "first-secret-value-123", "second-secret-value-456"
 	csrf := metaCSRF(t, client, e.server.URL)
-	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/secrets", url.Values{
+	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/secrets", url.Values{
 		"name": {"api_token"}, "kind": {"bearer"}, "value": {firstValue}, "csrf": {csrf},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
@@ -87,7 +87,7 @@ func TestSelfSecretLifecycleIsEncryptedAuditedAndNeverDisplayed(t *testing.T) {
 		t.Fatalf("decrypt = %q, %v", plain, err)
 	}
 
-	resp, body = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/secrets", nil)
+	resp, body = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home/secrets", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "api_token") {
 		t.Fatalf("secrets page status=%d body=%s", resp.StatusCode, body)
 	}
@@ -99,7 +99,7 @@ func TestSelfSecretLifecycleIsEncryptedAuditedAndNeverDisplayed(t *testing.T) {
 	// Registering the same name again overwrites the ciphertext and clears
 	// any disabled state without ever revealing the previous value.
 	csrf = metaCSRF(t, client, e.server.URL)
-	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/secrets", url.Values{
+	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/secrets", url.Values{
 		"name": {"api_token"}, "kind": {"bearer"}, "value": {secondValue}, "csrf": {csrf},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
@@ -121,8 +121,8 @@ func TestSelfSecretLifecycleIsEncryptedAuditedAndNeverDisplayed(t *testing.T) {
 		path     string
 		disabled bool
 	}{
-		{"/niwari/secrets/api_token/disable", true},
-		{"/niwari/secrets/api_token/enable", false},
+		{"/niwari/home/secrets/api_token/disable", true},
+		{"/niwari/home/secrets/api_token/enable", false},
 	} {
 		csrf = metaCSRF(t, client, e.server.URL)
 		resp, body = doRequest(t, client, http.MethodPost, e.server.URL+step.path, url.Values{"csrf": {csrf}})
@@ -139,7 +139,7 @@ func TestSelfSecretLifecycleIsEncryptedAuditedAndNeverDisplayed(t *testing.T) {
 	}
 
 	csrf = metaCSRF(t, client, e.server.URL)
-	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/secrets/api_token/delete", url.Values{"csrf": {csrf}})
+	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/secrets/api_token/delete", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("delete status=%d body=%s", resp.StatusCode, body)
 	}
@@ -195,10 +195,10 @@ func TestDefaultMemberNeedsExplicitSecretPermissionButCanEditOwnEnv(t *testing.T
 	client := login(t, e, "alice", password)
 	csrf := metaCSRF(t, client, e.server.URL)
 
-	if resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/secrets", nil); resp.StatusCode != http.StatusForbidden {
+	if resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home/secrets", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("default member secrets page = %d", resp.StatusCode)
 	}
-	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/secrets", url.Values{
+	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/secrets", url.Values{
 		"name": {"api_token"}, "kind": {"bearer"}, "value": {"should-not-save"}, "csrf": {csrf},
 	})
 	if resp.StatusCode != http.StatusForbidden {
@@ -210,7 +210,7 @@ func TestDefaultMemberNeedsExplicitSecretPermissionButCanEditOwnEnv(t *testing.T
 
 	// Initial environment variables are self-service for every authenticated
 	// user and carry the restart note on the page.
-	resp, body = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/env", nil)
+	resp, body = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home/env", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("env page = %d body=%s", resp.StatusCode, body)
 	}
@@ -218,7 +218,7 @@ func TestDefaultMemberNeedsExplicitSecretPermissionButCanEditOwnEnv(t *testing.T
 		t.Fatal("env page does not explain that changes apply on next start")
 	}
 	csrf = metaCSRF(t, client, e.server.URL)
-	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/env", url.Values{
+	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/env", url.Values{
 		"key": {"GIT_AUTHOR_NAME"}, "value": {"Alice Example <alice@example.test>"}, "csrf": {csrf},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
@@ -253,7 +253,7 @@ func TestInitialEnvValidationOverwriteAndDelete(t *testing.T) {
 		{"GIT_AUTHOR_NAME", "two\nlines"},
 	}
 	for _, tc := range invalid {
-		resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/env", url.Values{
+		resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/env", url.Values{
 			"key": {tc.key}, "value": {tc.value}, "csrf": {csrf},
 		})
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "error") {
@@ -265,7 +265,7 @@ func TestInitialEnvValidationOverwriteAndDelete(t *testing.T) {
 	}
 
 	for _, value := range []string{"Alice O'Brien", "updated value"} {
-		resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/env", url.Values{
+		resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/env", url.Values{
 			"key": {"GIT_AUTHOR_NAME"}, "value": {value}, "csrf": {csrf},
 		})
 		if resp.StatusCode != http.StatusSeeOther {
@@ -277,20 +277,20 @@ func TestInitialEnvValidationOverwriteAndDelete(t *testing.T) {
 		t.Fatalf("updated env = %+v, %v", vars, err)
 	}
 
-	_, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/env", nil)
+	_, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home/env", nil)
 	requireNoSecretText(t, "env page", body, "no-such-value")
 	if !strings.Contains(body, "updated value") {
 		t.Fatal("env page does not show the configured non-secret value")
 	}
 
-	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/env/GIT_AUTHOR_NAME/delete", url.Values{"csrf": {csrf}})
+	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/env/GIT_AUTHOR_NAME/delete", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("delete env status=%d body=%s", resp.StatusCode, body)
 	}
 	if vars, _ := e.db.ListUserEnvVars(context.Background(), aliceID); len(vars) != 0 {
 		t.Fatalf("env var still exists after delete: %+v", vars)
 	}
-	resp, _ = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/env/GIT_AUTHOR_NAME/delete", url.Values{"csrf": {csrf}})
+	resp, _ = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/env/GIT_AUTHOR_NAME/delete", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing env delete status=%d", resp.StatusCode)
 	}
@@ -343,19 +343,19 @@ func TestAdminSecretRegistrationRequiresSecretAdminAndShowsProvenance(t *testing
 	// admin-registered secret, and still never sees its value.
 	alice := secretRole(t, e, aliceID, "alice", alicePassword, perms.SecretRead, perms.SecretUpdate, perms.SecretDelete)
 	csrf = metaCSRF(t, alice, e.server.URL)
-	resp, body = doRequest(t, alice, http.MethodGet, e.server.URL+"/niwari/secrets", nil)
+	resp, body = doRequest(t, alice, http.MethodGet, e.server.URL+"/niwari/home/secrets", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "admin_token") || !strings.Contains(body, "管理者が代理登録") {
 		t.Fatalf("owner secrets page status=%d body=%s", resp.StatusCode, body)
 	}
 	requireNoSecretText(t, "owner secrets page", body, adminValue, meta.ValueEnc)
-	resp, body = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/secrets/admin_token/disable", url.Values{"csrf": {csrf}})
+	resp, body = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/home/secrets/admin_token/disable", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("owner disable admin secret status=%d body=%s", resp.StatusCode, body)
 	}
 	if got, _ := e.db.GetUserSecret(context.Background(), aliceID, "admin_token"); !got.Disabled {
 		t.Fatal("owner could not disable admin-registered secret")
 	}
-	resp, _ = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/secrets/admin_token/delete", url.Values{"csrf": {csrf}})
+	resp, _ = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/home/secrets/admin_token/delete", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("owner delete admin secret status=%d", resp.StatusCode)
 	}
@@ -394,7 +394,7 @@ func TestAdminSecretRegistrationRequiresSecretAdminAndShowsProvenance(t *testing
 	// Alice without secret.* cannot open the secrets page either.
 	_, noRolePassword := makeMember(t, e, "carol")
 	carol := login(t, e, "carol", noRolePassword)
-	if resp, _ := doRequest(t, carol, http.MethodGet, e.server.URL+"/niwari/secrets", nil); resp.StatusCode != http.StatusForbidden {
+	if resp, _ := doRequest(t, carol, http.MethodGet, e.server.URL+"/niwari/home/secrets", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("permissionless secrets page = %d", resp.StatusCode)
 	}
 }
@@ -588,16 +588,16 @@ approval = "once"
 	// the injected header.
 	first := startRequest()
 	pending := waitPending()
-	resp, body := doRequest(t, alice, http.MethodGet, e.server.URL+"/niwari/secrets", nil)
+	resp, body := doRequest(t, alice, http.MethodGet, e.server.URL+"/niwari/home/secrets", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, upstreamHost) || !strings.Contains(body, "/v1/approval") || !strings.Contains(body, "api_token") {
 		t.Fatalf("pending approval not rendered: status=%d body=%s", resp.StatusCode, body)
 	}
 	requireNoSecretText(t, "pending approval page", body, secretValue)
-	if !strings.Contains(body, "/niwari/secrets/approvals/"+pending.ID+"/approve") || !strings.Contains(body, "/niwari/secrets/approvals/"+pending.ID+"/reject") {
+	if !strings.Contains(body, "/niwari/home/secrets/approvals/"+pending.ID+"/approve") || !strings.Contains(body, "/niwari/home/secrets/approvals/"+pending.ID+"/reject") {
 		t.Fatalf("approval controls missing for %s: %s", pending.ID, body)
 	}
 	csrf := csrfFrom(t, body)
-	resp, body = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/secrets/approvals/"+pending.ID+"/approve", url.Values{"csrf": {csrf}})
+	resp, body = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/home/secrets/approvals/"+pending.ID+"/approve", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("approve status=%d body=%s", resp.StatusCode, body)
 	}
@@ -636,12 +636,12 @@ approval = "once"
 	proxy.Invalidate(aliceID, "api_token")
 	second := startRequest()
 	pending = waitPending()
-	resp, body = doRequest(t, alice, http.MethodGet, e.server.URL+"/niwari/secrets", nil)
+	resp, body = doRequest(t, alice, http.MethodGet, e.server.URL+"/niwari/home/secrets", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, pending.ID) {
 		t.Fatalf("pending list missing request: status=%d body=%s", resp.StatusCode, body)
 	}
 	csrf = csrfFrom(t, body)
-	resp, body = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/secrets/approvals/"+pending.ID+"/reject", url.Values{"csrf": {csrf}})
+	resp, body = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/home/secrets/approvals/"+pending.ID+"/reject", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("reject status=%d body=%s", resp.StatusCode, body)
 	}
@@ -659,24 +659,79 @@ approval = "once"
 		t.Fatalf("reject audit = %+v", rejectRows)
 	}
 
-	// A default member cannot decide another user's pending request.
+	// A default member cannot decide another user's pending request or open
+	// the global admin approvals screen.
 	_, bobPassword := makeMember(t, e, "bob")
 	bob := login(t, e, "bob", bobPassword)
 	bobCSRF := metaCSRF(t, bob, e.server.URL)
 	third := startRequest()
 	pending = waitPending()
-	resp, _ = doRequest(t, bob, http.MethodPost, e.server.URL+"/niwari/secrets/approvals/"+pending.ID+"/approve", url.Values{"csrf": {bobCSRF}})
+	resp, _ = doRequest(t, bob, http.MethodPost, e.server.URL+"/niwari/home/secrets/approvals/"+pending.ID+"/approve", url.Values{"csrf": {bobCSRF}})
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("unprivileged approval status=%d", resp.StatusCode)
+	}
+	if resp, _ := doRequest(t, bob, http.MethodGet, e.server.URL+"/niwari/admin/approvals", nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unprivileged admin approvals status=%d", resp.StatusCode)
+	}
+	resp, _ = doRequest(t, bob, http.MethodPost, e.server.URL+"/niwari/admin/approvals/"+pending.ID+"/approve", url.Values{"csrf": {bobCSRF}})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unprivileged admin approval status=%d", resp.StatusCode)
 	}
 	if got := proxy.ListPendingApprovals(aliceID); len(got) != 1 {
 		t.Fatalf("unprivileged actor changed pending approvals: %+v", got)
 	}
-	resp, _ = doRequest(t, alice, http.MethodPost, e.server.URL+"/niwari/secrets/approvals/"+pending.ID+"/reject", url.Values{"csrf": {csrf}})
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("cleanup reject status=%d", resp.StatusCode)
+
+	// secret.admin sees all pending approvals on /niwari/admin/approvals and
+	// can decide them there. The home screen stays owner-scoped: it does not
+	// list Alice's secret/pending request and its approval handler denies even
+	// an administrator deciding another user's request.
+	admin := login(t, e, "admin", e.password)
+	resp, adminHome := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/home/secrets", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin home secrets status=%d body=%s", resp.StatusCode, adminHome)
 	}
-	if got = <-third; got.err != nil || got.status != http.StatusForbidden {
-		t.Fatalf("cleanup request = %+v", got)
+	if strings.Contains(adminHome, pending.ID) || strings.Contains(adminHome, upstreamHost) || strings.Contains(adminHome, "api_token") {
+		t.Fatalf("admin home secrets leaked Alice's data: %s", adminHome)
+	}
+	adminCSRF := csrfFrom(t, adminHome)
+	resp, _ = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/home/secrets/approvals/"+pending.ID+"/approve", url.Values{"csrf": {adminCSRF}})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("admin home approval of another user status=%d", resp.StatusCode)
+	}
+	if got := proxy.ListPendingApprovals(aliceID); len(got) != 1 {
+		t.Fatalf("admin home approval changed pending approvals: %+v", got)
+	}
+	resp, adminApprovals := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/approvals", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(adminApprovals, pending.ID) || !strings.Contains(adminApprovals, upstreamHost) {
+		t.Fatalf("admin approvals status=%d body=%s", resp.StatusCode, adminApprovals)
+	}
+	requireNoSecretText(t, "admin approvals page", adminApprovals, secretValue)
+	if strings.Contains(adminApprovals, "/niwari/home/secrets/approvals/") {
+		t.Fatalf("admin approvals page rendered home actions: %s", adminApprovals)
+	}
+	resp, _ = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/approvals/"+pending.ID+"/approve", url.Values{"csrf": {adminCSRF}})
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/niwari/admin/approvals?flash=secrets.flash.approved" {
+		t.Fatalf("admin approval status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if got = <-third; got.err != nil || got.status != http.StatusOK || got.body != "upstream-ok" {
+		t.Fatalf("admin-approved request = %+v", got)
+	}
+	mu.Lock()
+	if upstreamN != 3 || authHeader != "Bearer "+secretValue {
+		t.Fatalf("admin-approved upstream calls=%d header=%q", upstreamN, authHeader)
+	}
+	mu.Unlock()
+	adminRows := auditRows(t, e, "secret_approval_approve")
+	foundAdmin := false
+	for _, row := range adminRows {
+		if row.UserID == e.admin && row.Target == aliceID && strings.Contains(row.Detail, "secret=api_token") {
+			foundAdmin = true
+		}
+		if strings.Contains(row.Detail, secretValue) {
+			t.Fatalf("admin approval audit leaked value: %+v", row)
+		}
+	}
+	if !foundAdmin {
+		t.Fatalf("admin approval audit missing: %+v", adminRows)
 	}
 }

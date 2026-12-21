@@ -245,7 +245,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		"hasPrefix": strings.HasPrefix,
 	}
 	templates := make(map[string]*template.Template)
-	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "admin_roles.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
+	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
 		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/admin_nav.html", "templates/perm.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -295,22 +295,40 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.Handle("GET /niwari/static/", http.StripPrefix("/niwari/static/", http.FileServer(http.FS(static))))
 	mux.HandleFunc("GET /niwari", s.requireUser(s.handleGatewayIndex))
 	mux.HandleFunc("GET /niwari/{rest...}", s.requireUser(s.handleGatewayIndex))
+	mux.HandleFunc("GET /niwari/manifest.json", s.handleManifest)
 	mux.HandleFunc("GET /niwari/lang", s.handleLanguage)
 	mux.HandleFunc("GET /niwari/login", s.handleLoginPage)
 	mux.HandleFunc("POST /niwari/login", s.handleLogin)
 	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
 	mux.HandleFunc("GET /niwari/home", s.requireUser(s.handleHome))
-	mux.HandleFunc("GET /niwari/secrets", s.requireAnyPagePermission([]string{perms.SecretRead, perms.SecretUpdate, perms.SecretDelete, perms.SecretAdmin}, s.handleSecretsPage))
-	mux.HandleFunc("POST /niwari/secrets", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretRegisterSelf))
-	mux.HandleFunc("POST /niwari/secrets/{name}/disable", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretDisableSelf))
-	mux.HandleFunc("POST /niwari/secrets/{name}/enable", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretEnableSelf))
-	mux.HandleFunc("POST /niwari/secrets/{name}/delete", s.requirePermissionCSRF(perms.SecretDelete, s.handleSecretDeleteSelf))
-	mux.HandleFunc("POST /niwari/secrets/approvals/{id}/approve", s.requireAnyPermissionCSRF([]string{perms.SecretUpdate, perms.SecretAdmin}, s.handleApprovalApprove))
-	mux.HandleFunc("POST /niwari/secrets/approvals/{id}/reject", s.requireAnyPermissionCSRF([]string{perms.SecretUpdate, perms.SecretAdmin}, s.handleApprovalReject))
-	mux.HandleFunc("GET /niwari/env", s.requireUser(s.handleEnvPage))
-	mux.HandleFunc("POST /niwari/env", s.requireUser(s.requireCSRF(s.handleEnvSaveSelf)))
-	mux.HandleFunc("POST /niwari/env/{key}/delete", s.requireUser(s.requireCSRF(s.handleEnvDeleteSelf)))
+	mux.HandleFunc("GET /niwari/home/env", s.requireUser(s.handleEnvPage))
+	mux.HandleFunc("POST /niwari/home/env", s.requireUser(s.requireCSRF(s.handleEnvSaveSelf)))
+	mux.HandleFunc("POST /niwari/home/env/{key}/delete", s.requireUser(s.requireCSRF(s.handleEnvDeleteSelf)))
 	mux.HandleFunc("GET "+transferPagePath, s.requirePagePermission(perms.TransferList, s.handleTransferPage))
+	mux.HandleFunc("GET /niwari/home/secrets", s.requireAnyPagePermission([]string{perms.SecretRead, perms.SecretUpdate, perms.SecretDelete, perms.SecretAdmin}, s.handleSecretsPage))
+	mux.HandleFunc("POST /niwari/home/secrets", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretRegisterSelf))
+	mux.HandleFunc("POST /niwari/home/secrets/{name}/disable", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretDisableSelf))
+	mux.HandleFunc("POST /niwari/home/secrets/{name}/enable", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretEnableSelf))
+	mux.HandleFunc("POST /niwari/home/secrets/{name}/delete", s.requirePermissionCSRF(perms.SecretDelete, s.handleSecretDeleteSelf))
+	mux.HandleFunc("POST /niwari/home/secrets/approvals/{id}/approve", s.requireAnyPermissionCSRF([]string{perms.SecretUpdate, perms.SecretAdmin}, s.handleApprovalApprove))
+	mux.HandleFunc("POST /niwari/home/secrets/approvals/{id}/reject", s.requireAnyPermissionCSRF([]string{perms.SecretUpdate, perms.SecretAdmin}, s.handleApprovalReject))
+	mux.HandleFunc("GET /niwari/home/deploy", s.deployRoute(s.requireAnyPagePermission([]string{perms.DeployRequest, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback, perms.LogsView}, s.handleHomeDeployPage)))
+	mux.HandleFunc("POST /niwari/home/deploy/requests", s.deployRoute(s.requirePermissionCSRF(perms.DeployRequest, s.handleDeployRequestCreate)))
+	mux.HandleFunc("GET /niwari/home/deploy/jobs/{id}", s.deployRoute(s.requireAnyPagePermission([]string{perms.DeployRequest, perms.LogsView, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleHomeDeployJobPage)))
+	// Old screen paths are not redirected: they are gone rather than kept as
+	// compatibility aliases. The external APIs below keep their old paths.
+	mux.HandleFunc("GET /niwari/env", http.NotFound)
+	mux.HandleFunc("POST /niwari/env", http.NotFound)
+	mux.HandleFunc("GET /niwari/env/{rest...}", http.NotFound)
+	mux.HandleFunc("POST /niwari/env/{rest...}", http.NotFound)
+	mux.HandleFunc("GET /niwari/files", http.NotFound)
+	mux.HandleFunc("POST /niwari/files", http.NotFound)
+	mux.HandleFunc("GET /niwari/files/{rest...}", http.NotFound)
+	mux.HandleFunc("POST /niwari/files/{rest...}", http.NotFound)
+	mux.HandleFunc("GET /niwari/secrets", http.NotFound)
+	mux.HandleFunc("POST /niwari/secrets", http.NotFound)
+	mux.HandleFunc("GET /niwari/secrets/{rest...}", http.NotFound)
+	mux.HandleFunc("POST /niwari/secrets/{rest...}", http.NotFound)
 	if s.webauthn != nil {
 		mux.HandleFunc("POST /niwari/passkey/register/begin", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterBegin)))
 		mux.HandleFunc("POST /niwari/passkey/register/finish", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterFinish)))
@@ -337,7 +355,10 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("GET /niwari/transfer", s.requireUser(s.requireAPIPermission(perms.TransferList, s.handleTransferList)))
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
-	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView, perms.SecretAdmin}, s.handleAdmin))
+	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView, perms.SecretAdmin, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleAdmin))
+	mux.HandleFunc("GET /niwari/admin/approvals", s.requirePagePermission(perms.SecretAdmin, s.handleAdminApprovals))
+	mux.HandleFunc("POST /niwari/admin/approvals/{id}/approve", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminApprovalApprove))
+	mux.HandleFunc("POST /niwari/admin/approvals/{id}/reject", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminApprovalReject))
 	mux.HandleFunc("GET /niwari/admin/roles", s.requirePagePermission(perms.RoleManage, s.handleRoles))
 	mux.HandleFunc("GET /niwari/admin/roles/new", s.requirePagePermission(perms.RoleManage, s.handleRoleNew))
 	mux.HandleFunc("POST /niwari/admin/roles", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleCreate))
@@ -367,13 +388,16 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/admin/access/exit", s.requireUser(s.requireCSRF(s.handleInstanceAccessExit)))
 	// Deploy integration routes are always registered so a disabled
 	// integration answers 404 instead of falling through to a root proxy.
-	mux.HandleFunc("GET /niwari/deploy", s.deployRoute(s.requireAnyPagePermission([]string{perms.DeployRequest, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback, perms.LogsView}, s.handleDeployPage)))
-	mux.HandleFunc("POST /niwari/deploy", s.deployRoute(s.requirePermissionCSRF(perms.DeployExecute, s.handleDeployStart)))
-	mux.HandleFunc("POST /niwari/deploy/requests", s.deployRoute(s.requirePermissionCSRF(perms.DeployRequest, s.handleDeployRequestCreate)))
-	mux.HandleFunc("POST /niwari/deploy/requests/{id}/approve", s.deployRoute(s.requirePermissionCSRF(perms.DeployApprove, s.handleDeployRequestApprove)))
-	mux.HandleFunc("POST /niwari/deploy/requests/{id}/reject", s.deployRoute(s.requirePermissionCSRF(perms.DeployApprove, s.handleDeployRequestReject)))
-	mux.HandleFunc("POST /niwari/deploy/rollback", s.deployRoute(s.requirePermissionCSRF(perms.DeployRollback, s.handleDeployRollback)))
-	mux.HandleFunc("GET /niwari/deploy/jobs/{id}", s.deployRoute(s.requireAnyPagePermission([]string{perms.LogsView, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleDeployJobPage)))
+	mux.HandleFunc("GET /niwari/admin/deploy", s.deployRoute(s.requireAnyPagePermission([]string{perms.LogsView, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleAdminDeployPage)))
+	mux.HandleFunc("POST /niwari/admin/deploy", s.deployRoute(s.requirePermissionCSRF(perms.DeployExecute, s.handleDeployStart)))
+	mux.HandleFunc("POST /niwari/admin/deploy/requests/{id}/approve", s.deployRoute(s.requirePermissionCSRF(perms.DeployApprove, s.handleDeployRequestApprove)))
+	mux.HandleFunc("POST /niwari/admin/deploy/requests/{id}/reject", s.deployRoute(s.requirePermissionCSRF(perms.DeployApprove, s.handleDeployRequestReject)))
+	mux.HandleFunc("POST /niwari/admin/deploy/rollback", s.deployRoute(s.requirePermissionCSRF(perms.DeployRollback, s.handleDeployRollback)))
+	mux.HandleFunc("GET /niwari/admin/deploy/jobs/{id}", s.deployRoute(s.requireAnyPagePermission([]string{perms.LogsView, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleDeployJobPage)))
+	mux.HandleFunc("GET /niwari/deploy", http.NotFound)
+	mux.HandleFunc("POST /niwari/deploy", http.NotFound)
+	mux.HandleFunc("GET /niwari/deploy/{rest...}", http.NotFound)
+	mux.HandleFunc("POST /niwari/deploy/{rest...}", http.NotFound)
 	mux.HandleFunc("GET /niwari/deploy/api/requests", s.deployRoute(s.requireUser(s.requireAnyAPIPermission([]string{perms.DeployRequest, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback, perms.LogsView}, s.handleDeployAPIRequests))))
 	mux.HandleFunc("GET /niwari/deploy/api/requests/{id}", s.deployRoute(s.requireUser(s.requireAnyAPIPermission([]string{perms.DeployRequest, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback, perms.LogsView}, s.handleDeployAPIRequest))))
 	mux.HandleFunc("GET /niwari/deploy/api/jobs/{id}", s.deployRoute(s.requireUser(s.requireAnyAPIPermission([]string{perms.LogsView, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleDeployAPIJob))))
@@ -447,12 +471,25 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func isGatewayPage(path string) bool {
-	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || path == "/niwari/env" || strings.HasPrefix(path, "/niwari/env/") || strings.HasPrefix(path, "/niwari/secrets") || path == transferPagePath || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/deploy") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
+	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/manifest.json" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || strings.HasPrefix(path, "/niwari/home") || strings.HasPrefix(path, "/niwari/env") || strings.HasPrefix(path, "/niwari/secrets") || strings.HasPrefix(path, "/niwari/files") || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/deploy") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+// handleManifest serves the public PWA manifest. It stays outside the login
+// gate so browsers can install the app and read it before authentication.
+func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
+	data, err := assets.ReadFile("static/manifest.json")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/manifest+json")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(data)
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data viewData) {
@@ -560,7 +597,7 @@ func (s *Server) viewDataFor(r *http.Request, session *store.Session) viewData {
 	data.CanInstanceStop = sessionCan(session, perms.InstanceStop)
 	data.CanInstanceDelete = sessionCan(session, perms.InstanceDelete)
 	data.CanInstanceAccess = sessionCan(session, perms.InstanceAccess)
-	data.NavAdmin = data.CanUserRead || data.CanUserManage || data.CanRoleManage || data.CanLogsView
+	data.NavAdmin = sessionCanAdminArea(session)
 	data.NavDeploy = s.deployClient != nil && (data.CanDeployRequest || data.CanDeployApprove || data.CanDeployExecute || data.CanDeployRollback || data.CanLogsView)
 	if session.ViewAsUser != nil {
 		data.ViewAs = session.ViewAsUser

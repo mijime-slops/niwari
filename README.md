@@ -8,7 +8,7 @@ Niwari is a small, single-host Go gateway that keeps AI agents from working dire
 
 - **Keep agents inside containers** — Niwari is a gateway for preventing AI agents from working directly on the host home directory. An agent runs inside a per-user, per-service container, and its filesystem work scope is limited to that container (the persistent `/data` volume and any mounts explicitly configured by an administrator). The host home directory is not visible by default.
 - **Humans decide users and permissions** — An administrator creates users and decides who can do what through roles (a default role plus additional roles) and per-user allow/deny overrides. Deny always wins, and only explicitly permitted operations pass. Agents log in with a user account, so what an agent can do is bounded by that account's permissions. There is no separate permission model for agents.
-- **Files move through the transfer space** — To exchange files with an agent, use each instance's `/data/transfer/` directory through the `/niwari/transfer` API or the `/niwari/files` screen; the whole workspace is not exposed through the API. This is only for passing files to and from agents, not a feature for sharing files between users.
+- **Files move through the transfer space** — To exchange files with an agent, use each instance's `/data/transfer/` directory through the `/niwari/transfer` API or the `/niwari/home/files` screen; the whole workspace is not exposed through the API. This is only for passing files to and from agents, not a feature for sharing files between users.
 - **Production changes go through human approval** — Deployments follow the flow "request → human approval → fixed-menu execution". For deployment, agents and members can only submit requests, and execution happens only when an administrator approves. On the host, `unitgate` is a generic core that executes only the systemd user units and operations allowed by a manifest through a fixed menu. Niwari is one adapter that provides authentication, UI, approval, and auditing for it; arbitrary commands and arbitrary `systemctl` arguments are not accepted.
 - **Tailnet-only, single host** — The gateway listens on `127.0.0.1` and is published only inside the tailnet via Tailscale Serve, with reachability restricted by Tailscale ACLs. The design fits on a single host with small Go binaries (`niwari` and `unitgate`), SQLite, and rootless Podman.
 
@@ -39,8 +39,14 @@ After login, choose a service at `/niwari/home`.
 | URL | Service |
 |---|---|
 | `/niwari/home` | Service selection screen |
+| `/niwari/home/env` | The user's initial environment variables |
+| `/niwari/home/secrets` | The user's secrets and own pending approvals (`secret.read` / `secret.update` / `secret.delete` / `secret.admin`) |
+| `/niwari/home/files` | File transfer (`transfer.list`) |
+| `/niwari/home/deploy` | The user's own deploy requests and job details (`deploy.request` and related permissions) |
 | `/niwari/login` | Login |
 | `/niwari/admin` | Admin screen (administrators only) |
+| `/niwari/admin/approvals` | All pending secret-proxy approvals (`secret.admin`) |
+| `/niwari/admin/deploy` | Global deploy controls, requests and jobs (deploy admin permissions) |
 | `/` | The user's default root service (OpenCode initially) |
 | `/opencode` | Make OpenCode the default root and open `/` |
 | `/dsh/` | DeepSeek Harness (dsh) |
@@ -48,6 +54,10 @@ After login, choose a service at `/niwari/home`.
 | `/otari` | Make the Otari dashboard the default root and open `/` (administrators only; added automatically when the LLM backend is otari) |
 
 Niwari's own screens are grouped under `/niwari/*`; all other paths are proxied. Legacy paths (`/login`, `/home`, `/admin`, `/setup?token=...`) redirect to `/niwari/*`, so setup URLs already issued keep working.
+
+The home/admin screen split removed the old HTML screen paths: `/niwari/env`, `/niwari/secrets`, `/niwari/files`, `/niwari/deploy` and their subpaths now return **404** explicitly (no compatibility redirects), so the generic gateway catch-all cannot redirect them to `/niwari/home`. Externally called endpoints keep their existing paths: `/niwari/transfer*`, `/niwari/deploy/api/*`, `/niwari/shell/exec`, `/niwari/passkey/*`, `/niwari/login`, `/niwari/logout`, `/niwari/setup`, `/niwari/lang`, and `/niwari/static/*`.
+
+**PWA manifest**: `GET /niwari/manifest.json` is served publicly (no login required) and every gateway page includes `<link rel="manifest" href="/niwari/manifest.json">`. The manifest names the app `Niwari`, uses `start_url` `/niwari/home`, `display` `standalone`, and serves `niwari-icon-192.png` / `niwari-icon-512.png` from `/niwari/static/` (the 512 icon is also declared `maskable`). Niwari does not register its own root service worker; the `/sw.js` passthrough below remains.
 
 **Niwari answers `/sw.js`**: root services (such as OpenCode) register a PWA Service Worker at `/sw.js`. Because the script is at the root, its scope is `/`; left alone, it would override every navigation with the service's SPA shell and make `/niwari/admin` and `/niwari/login` unreachable. When a root service is defined, Niwari returns a passthrough worker at `/sw.js` that intercepts nothing, replacing the service's worker (the only trade-off is that the service's offline cache is disabled; online behavior is unchanged).
 
@@ -155,12 +165,14 @@ The examples assume the repository is checked out at `~/src/niwari`; substitute 
 
 ```bash
 cd ~/src/niwari
-make build   # builds bin/niwari, bin/niwac, and bin/unitgate
-# To build individually:
-# go build -o bin/niwari ./cmd/niwari
-# go build -o bin/niwac ./cmd/niwac
-# go build -o bin/unitgate ./cmd/unitgate
+make build   # builds static bin/niwari, bin/niwac, and bin/unitgate
+# The Makefile sets CGO_ENABLED=0. To build static binaries individually:
+# CGO_ENABLED=0 go build -o bin/niwari ./cmd/niwari
+# CGO_ENABLED=0 go build -o bin/niwac ./cmd/niwac
+# CGO_ENABLED=0 go build -o bin/unitgate ./cmd/unitgate
 ```
+
+The `build` command in a unitgate service manifest (`deploy/unitgate/services/niwari.toml.example`) runs directly on the host and bypasses the Makefile, so it does not inherit `CGO_ENABLED=0`. Use a static build there too, for example `["env", "CGO_ENABLED=0", "go", "build", "-o", "bin/niwari", "./cmd/niwari"]`. Static (`CGO_ENABLED=0`) binaries avoid the host C library dependency when services are built/rebuilt or run across environments.
 
 `niwari serve` looks for `niwac` next to the `niwari` executable by default; set `NIWARI_NIWAC_BIN` to override the host path mounted into containers at `/usr/local/bin/niwac`.
 
@@ -296,18 +308,18 @@ audit = true               # accepted for clarity; auditing is mandatory
 
 ### Registering and managing secrets
 
-- Users with `secret.read` open **`/niwari/secrets`** to see names, kind, status, registration time, and whether each entry was registered by the user or an administrator. Values are never shown or downloadable.
+- Users with `secret.read` open **`/niwari/home/secrets`** to see their own secret names, kind, status, registration time, and whether each entry was registered by the user or an administrator. Values are never shown or downloadable.
 - Users with `secret.update` can register or overwrite a secret and disable/enable it; `secret.delete` can delete it. The default `member` role has no `secret.*` permission, so grant these explicitly (the built-in admin role has them via `*`).
 - An administrator with `secret.admin` can register, disable/enable, or delete a secret for another user from `/niwari/admin/users/<id>`. The target user sees the "registered by administrator" provenance and can disable or delete the entry themselves.
 - Values are encrypted at rest with AES-256-GCM using `master.key`; after registration nobody — not the owner, not an administrator — can read the value back. Overwriting replaces the ciphertext (and re-enables the entry). Registration, overwrite, enable/disable, deletion and approval decisions are audited with actor, target, secret name and time, never the value.
-- `secret.update` also lets the owner decide pending approvals for their own secret; `secret.admin` can decide all pending approvals. `secret.read` alone is metadata-only.
+- `secret.update` lets the owner decide pending approvals for their own secret on `/niwari/home/secrets`; that page only lists/decides the caller's own pending requests. `secret.admin` can view and decide all pending approvals on `/niwari/admin/approvals` (and still cannot decide another user's approval through the home route). `secret.read` alone is metadata-only.
 
 ### Approvals
 
 | `approval` | Behavior |
 |---|---|
 | `none` | The injected request is forwarded without prompting |
-| `once` | The first request waits for an approval in `/niwari/secrets`; after approval that user+route combination is allowed without prompting for `approval_window` |
+| `once` | The first request waits for an approval in `/niwari/home/secrets` (owner) or `/niwari/admin/approvals` (`secret.admin`); after approval that user+route combination is allowed without prompting for `approval_window` |
 | `always` | Every request waits for its own decision |
 
 A pending request is held up to `approval_timeout`, then returns `504`. Rejection returns `403`. Overwriting, disabling or deleting the secret invalidates existing grants and pending requests reload the current secret after the decision, so a stale value is never injected. The proxy is default-deny and audits every proxied request (`secret_request`) and denial (`secret_proxy_denied`) with user, secret name, host, method, path and upstream status; secret values and injected headers are never recorded.
@@ -334,7 +346,7 @@ Both commands read the control API on the reserved `niwac.internal` host through
 
 ### Initial environment variables
 
-**`/niwari/env`** manages non-secret variables injected into every container of the logged-in user (for example `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`). Values are visible and editable; they are stored unencrypted, so do not put secrets here. Keys must match `[A-Za-z_][A-Za-z0-9_]*` (max 128 characters) and values must be a single line of at most 4096 characters. Gateway-owned names (`PATH`, `HOME`, `https_proxy`, `HTTPS_PROXY`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `NIWAC_CA_FILE`, `NIWARI_LLM_API_KEY`, `OPENCODE_*`, etc.) are reserved and rejected.
+**`/niwari/home/env`** manages non-secret variables injected into every container of the logged-in user (for example `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`). Values are visible and editable; they are stored unencrypted, so do not put secrets here. Keys must match `[A-Za-z_][A-Za-z0-9_]*` (max 128 characters) and values must be a single line of at most 4096 characters. Gateway-owned names (`PATH`, `HOME`, `https_proxy`, `HTTPS_PROXY`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `NIWAC_CA_FILE`, `NIWARI_LLM_API_KEY`, `OPENCODE_*`, etc.) are reserved and rejected.
 
 Changes apply when a container is next created or started. A running container keeps its old environment: stop the instance and start it again (the gateway recreates it with the new values while keeping its volume). Administrators with `user.manage` can view and delete another user's initial variables on that account's detail page; only the user edits their own list. `user_env_update` / `user_env_delete` audit entries record the key and target, not the value.
 
@@ -389,7 +401,7 @@ Deny always wins. Unknown values outside the catalog are ignored, so stale rows 
 | `secret.admin` | Administrator capability: register, disable/enable and delete secrets for another user, and view/decide all pending proxy approvals. Never reveals values |
 | `service.open` | Use home service cards and the proxy |
 
-`deploy.*` is used by the deployment integration. `secret.read` / `secret.update` / `secret.delete` control a user's **own** secrets in the `/niwari/secrets` screen; `secret.admin` lets an administrator manage secrets on another account's detail page. The default `member` role does not include any `secret.*` permission (keeping existing role semantics), so an administrator must grant them explicitly before a member can self-register secrets. The initial environment-variable screen `/niwari/env` is self-service for every authenticated user and needs no `secret.*` grant. The `unitgate` secret store remains separate and is not exposed to the Niwari adapter.
+`deploy.*` is used by the deployment integration. `secret.read` / `secret.update` / `secret.delete` control a user's **own** secrets in the `/niwari/home/secrets` screen; `secret.admin` lets an administrator manage secrets on another account's detail page, see all pending approvals at `/niwari/admin/approvals`, and decide them there. The default `member` role does not include any `secret.*` permission (keeping existing role semantics), so an administrator must grant them explicitly before a member can self-register secrets. The initial environment-variable screen `/niwari/home/env` is self-service for every authenticated user and needs no `secret.*` grant. The `unitgate` secret store remains separate and is not exposed to the Niwari adapter.
 
 ### Built-in roles (migration)
 
@@ -405,8 +417,10 @@ Two built-in roles are created at startup. Existing users' `users.role` values a
 ### Admin pages
 
 - `/niwari/admin` — Summary rows for users (`user.read` / `user.manage` / `role.manage`) and the audit log (`logs.view`). Each section is shown according to permissions
+- `/niwari/admin/approvals` — All pending secret-proxy approvals with approve/reject controls (`secret.admin`). The home screen `/niwari/home/secrets` shows only the caller's own pending approvals and decisions, even for `secret.admin`
 - `/niwari/admin/roles` — Role list summary rows. Create at `/niwari/admin/roles/new`, edit name, description, and permissions (searchable collapsible groups) at `/niwari/admin/roles/<id>`, and delete custom roles
 - `/niwari/admin/users/<id>` — In the "Permissions" section, set the default role and additional roles (multiple); per-user overrides show only explicit exceptions (allow / deny). Add via the picker; returning to `Inherited` removes the override. Effective permissions can be reviewed in a collapsed view
+- `/niwari/admin/deploy` — Global deployment controls (start/rollback) and every requester's requests and jobs. `/niwari/home/deploy` only offers the caller's own request form, requests, and owned job details
 
 The built-in `admin` is read-only, and `member` allows editing permissions only. Custom roles are managed by users with `role.manage`.
 
@@ -426,12 +440,14 @@ The deployment screen also authorizes through this mechanism.
 
 | Entry point | Permission |
 |---|---|
-| `GET /niwari/deploy` and request APIs | `deploy.request` (or any admin permission) |
-| `POST /niwari/deploy/requests` | `deploy.request` |
-| Approve / reject | `deploy.approve` |
-| Direct deployment | `deploy.execute` |
-| Rollback | `deploy.rollback` |
-| Job screen / log APIs | `logs.view` or any deploy admin permission |
+| `GET /niwari/home/deploy` | `deploy.request` (own requests/jobs only) |
+| `POST /niwari/home/deploy/requests` | `deploy.request` |
+| `GET /niwari/home/deploy/jobs/{id}` | `deploy.request` and the job must belong to the caller's own request |
+| `GET /niwari/admin/deploy` and `GET /niwari/admin/deploy/jobs/{id}` | `logs.view` / `deploy.approve` / `deploy.execute` / `deploy.rollback` (global view) |
+| Approve / reject on `/niwari/admin/deploy/requests/{id}/approve` or `/reject` | `deploy.approve` |
+| Direct deployment `POST /niwari/admin/deploy` | `deploy.execute` |
+| Rollback `POST /niwari/admin/deploy/rollback` | `deploy.rollback` |
+| `GET /niwari/deploy/api/requests`, `/niwari/deploy/api/requests/{id}`, `/niwari/deploy/api/jobs/{id}`, `/logs` | Existing API permissions (unchanged paths) |
 
 
 ## Passkey (WebAuthn) login
@@ -487,7 +503,7 @@ A dedicated transfer API for passing files between an external agent such as Mus
 - **Size limit**: 100MB per file. Both the Content-Length pre-check and the streaming check return 413. An upload over the limit never corrupts an existing file (it writes to a temporary file and atomically replaces it afterward)
 - **File name rules**: A single path segment only. Empty names, `.`, `..`, slashes (URL-encoded `%2F` is rejected after decoding too), backslashes, control characters, invalid UTF-8, and names over 255 bytes are rejected with 400
 - **List format**: `{"instance_id":"ins_...","files":[{"name":"report.pdf","size":1234,"modified_at":1734048000}, ...]}` (sorted by name)
-- **Browser UI**: Open `/niwari/files` from "File transfer" on `/niwari/home` after login to list, upload (select or drag and drop), download, and delete (with confirmation) using the same API
+- **Browser UI**: Open `/niwari/home/files` from "File transfer" on `/niwari/home` after login to list, upload (select or drag and drop), download, and delete (with confirmation) using the same API
 - **Audit log**: Records `transfer_upload` / `transfer_download` / `transfer_list` / `transfer_delete`. `detail` contains only the file name and size; **file contents are never recorded**
 - Old files are not deleted automatically. Clean up the transfer directory yourself
 - Names starting with a dot (such as `.hidden`) can be uploaded and downloaded but do not appear in the list
@@ -859,14 +875,14 @@ Because dsh's launch URL contains a token issued when the process starts, also p
 
 ## Deployment integration (unitgate / Niwari adapter)
 
-This repository contains both **`unitgate`**, a generic host-side agent that performs limited operations on systemd user units, and the **Niwari integration adapter** that uses it. Setting `NIWARI_DEPLOY_SOCKET` and `NIWARI_DEPLOY_TOKEN_FILE` enables the deployment integration at `/niwari/deploy` in Niwari.
+This repository contains both **`unitgate`**, a generic host-side agent that performs limited operations on systemd user units, and the **Niwari integration adapter** that uses it. Setting `NIWARI_DEPLOY_SOCKET` and `NIWARI_DEPLOY_TOKEN_FILE` enables the deployment integration screens at `/niwari/home/deploy` (members) and `/niwari/admin/deploy` (administrators).
 
 - **Generic core (independent of Niwari)**: `cmd/unitgate` + `internal/deployer` (client in `internal/deployer/client`). It listens only on a Unix socket and executes only units and operations allowed by manifests through a fixed menu (`deploy(service, branch)` / `status(job)` / `logs(job)` / `rollback(service)` / `restart` / `start` / `stop` / `status` on allowed units / secret management and injection). It does not accept arbitrary commands or arbitrary systemctl arguments. See [`deploy/unitgate/README.md`](deploy/unitgate/README.md) for configuration, unit and manifest examples, and details.
 - **Niwari adapter**: `internal/deploy` (unitgate client), `internal/server/deploy.go` + `templates/deploy.html`, and `deploy_requests` in `internal/store` provide authentication, roles, CSRF, approval flow, screens, and Niwari-side audit logs. Niwari is one client of the generic core.
-- **Administrators (`admin`)**: At `/niwari/deploy`, start direct deployments, roll back, approve/reject requests, and view job status and logs. APIs: `POST /niwari/deploy`, `POST /niwari/deploy/rollback`, `POST /niwari/deploy/requests/{id}/approve`, `POST /niwari/deploy/requests/{id}/reject`, `GET /niwari/deploy/api/jobs/{id}`, `GET /niwari/deploy/api/jobs/{id}/logs` (state changes require CSRF).
-- **Members/agents**: Can only submit requests with `POST /niwari/deploy/requests`. `GET /niwari/deploy/api/requests` and `GET /niwari/deploy/api/requests/{id}` show their own requests and linked job status. Direct deploy, approve, reject, rollback, and viewing other users' requests or logs return 403/404.
+- **Administrators (`admin`)**: At `/niwari/admin/deploy`, start direct deployments, roll back, approve/reject requests, and view job status and logs. Form endpoints: `POST /niwari/admin/deploy`, `POST /niwari/admin/deploy/rollback`, `POST /niwari/admin/deploy/requests/{id}/approve`, `POST /niwari/admin/deploy/requests/{id}/reject` (state changes require CSRF). The existing JSON API paths under `/niwari/deploy/api/*` are unchanged: `GET /niwari/deploy/api/jobs/{id}` and `GET /niwari/deploy/api/jobs/{id}/logs`.
+- **Members/agents**: Submit requests with `POST /niwari/home/deploy/requests` and see their own requests/job details at `/niwari/home/deploy` (CSRF required). `GET /niwari/deploy/api/requests` and `GET /niwari/deploy/api/requests/{id}` show their own requests and linked job status. Direct deploy, approve, reject, rollback, and viewing other users' requests or logs return 403/404.
 - **Approval boundary**: Member requests are stored as `pending` in the `deploy_requests` table, and only when an administrator approves does Niwari send `deploy` to unitgate. Approval atomically transitions to `approving` in the database and returns to `pending` if the unitgate call fails.
-- **Jobs surviving Niwari restarts**: Jobs run asynchronously on the unitgate side, and job state and logs are persisted on the host. Niwari stores only the job ID, so even if deploying Niwari itself restarts Niwari, once it comes back the results are available in the `/niwari/deploy` list and details.
+- **Jobs surviving Niwari restarts**: Jobs run asynchronously on the unitgate side, and job state and logs are persisted on the host. Niwari stores only the job ID, so even if deploying Niwari itself restarts Niwari, once it comes back the results are available in the `/niwari/home/deploy` list (own requests) and `/niwari/admin/deploy` list (all jobs) and details.
 - **Secrets**: The Niwari adapter's caller is not given `unitgate`'s `secrets.admin` / `secrets.use` capabilities. Secret values never appear in Niwari screens, APIs, audit logs, or job logs.
 - **Audit log**: Records `deploy_start` / `deploy_start_failed` / `deploy_rollback` / `deploy_request_create` / `deploy_request_approve` / `deploy_request_approve_failed` / `deploy_request_reject` in Niwari's audit log.
 - **When disabled**: If the environment variables are unset, each route returns 404 and no deployment links appear in the home page or navigation.
