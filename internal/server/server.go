@@ -148,34 +148,42 @@ type viewData struct {
 
 	// Authorization. These mirror the session's resolved permission set so
 	// templates only decide what to draw; every endpoint checks again.
-	CanSecretRead       bool
-	CanSecretUpdate     bool
-	CanSecretDelete     bool
-	CanSecretAdmin      bool
-	NavSecrets          bool
-	Secrets             []secretRow
-	PendingApprovals    []approvalRow
-	EnvVars             []store.UserEnvVar
-	AdminSecrets        []secretRow
-	AdminEnvVars        []store.UserEnvVar
-	CanUserRead         bool
-	CanUserManage       bool
-	CanRoleManage       bool
-	CanLogsView         bool
-	CanTransfer         bool
-	CanTransferUpload   bool
-	CanTransferDownload bool
-	CanTransferDelete   bool
-	CanDeployRequest    bool
-	CanDeployApprove    bool
-	CanDeployExecute    bool
-	CanDeployRollback   bool
-	CanInstanceStart    bool
-	CanInstanceStop     bool
-	CanInstanceDelete   bool
-	CanInstanceAccess   bool
-	NavAdmin            bool
-	NavDeploy           bool
+	CanSecretRead    bool
+	CanSecretUpdate  bool
+	CanSecretDelete  bool
+	CanSecretAdmin   bool
+	NavSecrets       bool
+	Secrets          []secretRow
+	PendingApprovals []approvalRow
+	EnvVars          []store.UserEnvVar
+	AdminSecrets     []secretRow
+	AdminEnvVars     []store.UserEnvVar
+	// Per-user LLM budget editor on the account detail page. Only shown to
+	// user.manage actors when the Otari per-user backend is configured.
+	AdminLLMBudgetEnabled      bool
+	AdminLLMBudgetSet          bool
+	AdminLLMBudgetUSD          float64
+	AdminLLMBudgetDefaultUSD   float64
+	AdminLLMBudgetEffectiveUSD float64
+	AdminLLMBudgetResetLabel   string
+	CanUserRead                bool
+	CanUserManage              bool
+	CanRoleManage              bool
+	CanLogsView                bool
+	CanTransfer                bool
+	CanTransferUpload          bool
+	CanTransferDownload        bool
+	CanTransferDelete          bool
+	CanDeployRequest           bool
+	CanDeployApprove           bool
+	CanDeployExecute           bool
+	CanDeployRollback          bool
+	CanInstanceStart           bool
+	CanInstanceStop            bool
+	CanInstanceDelete          bool
+	CanInstanceAccess          bool
+	NavAdmin                   bool
+	NavDeploy                  bool
 
 	// Role administration. Roles is the list page; Role and RoleEditor are
 	// the create/edit form.
@@ -342,6 +350,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/admin/users/{id}/disable", s.requirePermissionCSRF(perms.UserManage, s.handleUserDisable))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/enable", s.requirePermissionCSRF(perms.UserManage, s.handleUserEnable))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/delete", s.requirePermissionCSRF(perms.UserManage, s.handleUserDelete))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/budget", s.requirePermissionCSRF(perms.UserManage, s.handleUserBudget))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/roles", s.requirePermissionCSRF(perms.RoleManage, s.handleUserPermissions))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/secrets", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminSecretRegister))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/secrets/{name}/disable", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminSecretDisable))

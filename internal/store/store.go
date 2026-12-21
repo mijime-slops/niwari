@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -465,6 +466,12 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   target_name TEXT NOT NULL DEFAULT '',
   detail TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_llm_budgets (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  budget_usd REAL NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS user_llm_keys (
@@ -1159,6 +1166,7 @@ func (db *DB) DeleteUser(ctx context.Context, userID string) error {
 		`DELETE FROM webauthn_credentials WHERE user_id=?`,
 		`DELETE FROM sessions WHERE user_id=?`,
 		`DELETE FROM setup_tokens WHERE user_id=?`,
+		`DELETE FROM user_llm_budgets WHERE user_id=?`,
 		`DELETE FROM user_llm_keys WHERE user_id=?`,
 		`DELETE FROM user_secrets WHERE user_id=?`,
 		`DELETE FROM user_env_vars WHERE user_id=?`,
@@ -1455,6 +1463,37 @@ ON CONFLICT(user_id) DO UPDATE SET
 // DeleteUserLLMKey removes a user's stored credential.
 func (db *DB) DeleteUserLLMKey(ctx context.Context, userID string) error {
 	_, err := db.conn.ExecContext(ctx, `DELETE FROM user_llm_keys WHERE user_id=?`, userID)
+	return err
+}
+
+// GetUserLLMBudget returns the user's per-user LLM budget override in USD.
+// The bool is false when the user inherits the gateway-wide default.
+func (db *DB) GetUserLLMBudget(ctx context.Context, userID string) (float64, bool, error) {
+	var budget float64
+	err := db.conn.QueryRowContext(ctx, `SELECT budget_usd FROM user_llm_budgets WHERE user_id=?`, userID).Scan(&budget)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return budget, true, nil
+}
+
+// SetUserLLMBudget stores a per-user LLM budget override. A nil budget clears
+// the override so the user inherits the configured default again.
+func (db *DB) SetUserLLMBudget(ctx context.Context, userID string, budgetUSD *float64) error {
+	if budgetUSD == nil {
+		_, err := db.conn.ExecContext(ctx, `DELETE FROM user_llm_budgets WHERE user_id=?`, userID)
+		return err
+	}
+	if math.IsNaN(*budgetUSD) || math.IsInf(*budgetUSD, 0) || *budgetUSD < 0 {
+		return fmt.Errorf("invalid LLM budget")
+	}
+	_, err := db.conn.ExecContext(ctx, `
+INSERT INTO user_llm_budgets(user_id,budget_usd,updated_at) VALUES(?,?,?)
+ON CONFLICT(user_id) DO UPDATE SET budget_usd=excluded.budget_usd, updated_at=excluded.updated_at`,
+		userID, *budgetUSD, now())
 	return err
 }
 

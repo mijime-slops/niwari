@@ -79,3 +79,55 @@ func TestUserLLMKeyCascadesWithUser(t *testing.T) {
 		t.Fatal("credential survived its user")
 	}
 }
+
+func TestUserLLMBudgetOverrideRoundTrip(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "gateway.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.CreateUser(ctx, User{ID: "usr_budget", Username: "alice", Role: "member", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.GetUserLLMBudget(ctx, "usr_budget"); err != nil || ok {
+		t.Fatalf("initial override = ok:%v err:%v, want unset", ok, err)
+	}
+	budget := 12.5
+	if err := db.SetUserLLMBudget(ctx, "usr_budget", &budget); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := db.GetUserLLMBudget(ctx, "usr_budget")
+	if err != nil || !ok || got != budget {
+		t.Fatalf("override = %v ok:%v err:%v", got, ok, err)
+	}
+	zero := 0.0
+	if err := db.SetUserLLMBudget(ctx, "usr_budget", &zero); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err = db.GetUserLLMBudget(ctx, "usr_budget")
+	if err != nil || !ok || got != 0 {
+		t.Fatalf("zero override = %v ok:%v err:%v", got, ok, err)
+	}
+	negative := -1.0
+	if err := db.SetUserLLMBudget(ctx, "usr_budget", &negative); err == nil {
+		t.Fatal("negative budget accepted")
+	}
+	if err := db.SetUserLLMBudget(ctx, "usr_budget", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.GetUserLLMBudget(ctx, "usr_budget"); err != nil || ok {
+		t.Fatalf("cleared override = ok:%v err:%v, want unset", ok, err)
+	}
+
+	// Deleting the user removes the override row too.
+	if err := db.SetUserLLMBudget(ctx, "usr_budget", &budget); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteUser(ctx, "usr_budget"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.GetUserLLMBudget(ctx, "usr_budget"); err != nil || ok {
+		t.Fatalf("override survived user deletion: ok:%v err:%v", ok, err)
+	}
+}

@@ -117,6 +117,9 @@ only needed for the shared mode or the explicit shared fallback. Restrict the
 models users may call on the Otari dashboard's Hosted providers page; the
 optional `NIWARI_OTARI_ALLOWED_MODELS` pushes a key-level allow-list instead,
 which does not apply to models served only through a hosted provider instance.
+Administrators can override the monthly budget per user from the admin user
+detail page; a blank override uses `NIWARI_LLM_USER_BUDGET_USD`, and `0`
+disables the cap for that user.
 
 To reach the Otari dashboard itself through Niwari, no extra port is
 needed anymore: when the LLM backend is otari, Niwari automatically adds an

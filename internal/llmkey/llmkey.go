@@ -44,6 +44,13 @@ type BudgetProvider interface {
 	KeyBudget(ctx context.Context, userID string) (KeyBudget, error)
 }
 
+// BudgetSyncProvider is implemented by providers that can push a changed
+// per-user budget to the backend without waiting for the next key lookup.
+type BudgetSyncProvider interface {
+	Provider
+	SyncBudget(ctx context.Context, userID string) error
+}
+
 // CredentialProvider is implemented by providers that hold a sign-in
 // credential for the backend's own administration UI, which the gateway
 // uses for the Otari dashboard's invisible operator sign-in.
@@ -92,6 +99,15 @@ func (f Fallback) EnableUser(ctx context.Context, userID string) error {
 
 func (f Fallback) DeleteUser(ctx context.Context, userID string) error {
 	return f.Primary.DeleteUser(ctx, userID)
+}
+
+// SyncBudget forwards to the primary provider so an admin budget change is
+// applied immediately even when shared fallback is enabled.
+func (f Fallback) SyncBudget(ctx context.Context, userID string) error {
+	if bp, ok := f.Primary.(BudgetSyncProvider); ok {
+		return bp.SyncBudget(ctx, userID)
+	}
+	return nil
 }
 
 // KeyBudget forwards to the primary provider so budget visibility keeps

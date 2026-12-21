@@ -126,8 +126,10 @@ func (o *Otari) cachedKey(ctx context.Context, userID string) (string, bool) {
 			return "", false
 		}
 	}
-	if !o.budgetMatches(record) {
-		updated, budgetErr := o.syncBudget(ctx, record)
+	if budgetUSD, err := o.effectiveBudgetUSD(ctx, userID); err != nil {
+		o.log.Warn("read user LLM budget failed", "user", userID, "error", err)
+	} else if !o.budgetMatches(record, budgetUSD) {
+		updated, budgetErr := o.syncBudget(ctx, record, budgetUSD)
 		if budgetErr != nil {
 			o.log.Warn("sync user LLM budget failed", "user", userID, "error", budgetErr)
 		} else {
@@ -163,10 +165,14 @@ func (o *Otari) cachedKey(ctx context.Context, userID string) (string, bool) {
 
 func (o *Otari) provision(ctx context.Context, user store.User) (store.UserLLMKey, error) {
 	remoteUser := o.remoteUserID(user.ID)
+	budgetUSD, err := o.effectiveBudgetUSD(ctx, user.ID)
+	if err != nil {
+		return store.UserLLMKey{}, err
+	}
 	budgetID := ""
-	if o.budgetUSD > 0 {
+	if budgetUSD > 0 {
 		budgetID = o.budgetID(user.ID)
-		if err := o.ensureBudget(ctx, budgetID, user.Username); err != nil {
+		if err := o.ensureBudget(ctx, budgetID, user.Username, budgetUSD); err != nil {
 			return store.UserLLMKey{}, err
 		}
 	}
@@ -217,7 +223,7 @@ func (o *Otari) provision(ctx context.Context, user store.User) (store.UserLLMKe
 		SecretEnc:     encrypted,
 		KeyPrefix:     minted.KeyPrefix,
 		BudgetID:      budgetID,
-		BudgetUSD:     o.budgetUSD,
+		BudgetUSD:     budgetUSD,
 		BudgetReset:   o.budgetReset,
 		AllowedModels: strings.Join(o.allowedModels, ","),
 		Scopes:        strings.Join(provisionedScopes, ","),
@@ -231,28 +237,41 @@ func (o *Otari) provision(ctx context.Context, user store.User) (store.UserLLMKe
 	return record, nil
 }
 
+// effectiveBudgetUSD resolves the user's LLM spend ceiling: a per-user
+// override from the admin UI when one is set, otherwise the gateway default.
+func (o *Otari) effectiveBudgetUSD(ctx context.Context, userID string) (float64, error) {
+	budget, ok, err := o.db.GetUserLLMBudget(ctx, userID)
+	if err != nil {
+		return 0, fmt.Errorf("get user LLM budget: %w", err)
+	}
+	if ok {
+		return budget, nil
+	}
+	return o.budgetUSD, nil
+}
+
 // budgetMatches reports whether the stored record already reflects the
-// configured per-user budget.
-func (o *Otari) budgetMatches(record store.UserLLMKey) bool {
-	if o.budgetUSD <= 0 {
+// user's effective budget.
+func (o *Otari) budgetMatches(record store.UserLLMKey, budgetUSD float64) bool {
+	if budgetUSD <= 0 {
 		return record.BudgetID == "" && record.BudgetUSD == 0 && record.BudgetReset == o.budgetReset
 	}
 	return record.BudgetID == o.budgetID(record.UserID) &&
-		record.BudgetUSD == o.budgetUSD &&
+		record.BudgetUSD == budgetUSD &&
 		record.BudgetReset == o.budgetReset
 }
 
-// syncBudget applies a budget changed in the gateway configuration without
-// rotating the API key. A failure leaves the old ceiling in place.
-func (o *Otari) syncBudget(ctx context.Context, record store.UserLLMKey) (store.UserLLMKey, error) {
+// syncBudget applies a budget changed in the gateway configuration or admin UI
+// without rotating the API key. A failure leaves the old ceiling in place.
+func (o *Otari) syncBudget(ctx context.Context, record store.UserLLMKey, budgetUSD float64) (store.UserLLMKey, error) {
 	user, err := o.db.GetUser(ctx, record.UserID)
 	if err != nil {
 		return record, err
 	}
 	budgetID := ""
-	if o.budgetUSD > 0 {
+	if budgetUSD > 0 {
 		budgetID = o.budgetID(record.UserID)
-		if err := o.ensureBudget(ctx, budgetID, user.Username); err != nil {
+		if err := o.ensureBudget(ctx, budgetID, user.Username, budgetUSD); err != nil {
 			return record, err
 		}
 	}
@@ -260,13 +279,37 @@ func (o *Otari) syncBudget(ctx context.Context, record store.UserLLMKey) (store.
 		return record, err
 	}
 	record.BudgetID = budgetID
-	record.BudgetUSD = o.budgetUSD
+	record.BudgetUSD = budgetUSD
 	record.BudgetReset = o.budgetReset
 	if err := o.db.SaveUserLLMKey(ctx, record); err != nil {
 		return record, err
 	}
-	o.log.Info("synced per-user LLM budget", "user", record.UserID, "budget_usd", o.budgetUSD, "reset", o.budgetReset)
+	o.log.Info("synced per-user LLM budget", "user", record.UserID, "budget_usd", budgetUSD, "reset", o.budgetReset)
 	return record, nil
+}
+
+// SyncBudget pushes the user's current effective budget to Otari immediately
+// after an admin changes it. Users without a provisioned key have nothing to
+// sync; their first provisioning uses the new value.
+func (o *Otari) SyncBudget(ctx context.Context, userID string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	record, err := o.db.GetUserLLMKey(ctx, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	budgetUSD, err := o.effectiveBudgetUSD(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if o.budgetMatches(record, budgetUSD) {
+		return nil
+	}
+	_, err = o.syncBudget(ctx, record, budgetUSD)
+	return err
 }
 
 // modelsMatch reports whether the stored record already reflects the
@@ -480,10 +523,10 @@ func (o *Otari) DeleteUser(ctx context.Context, userID string) error {
 	return nil
 }
 
-func (o *Otari) ensureBudget(ctx context.Context, budgetID, username string) error {
+func (o *Otari) ensureBudget(ctx context.Context, budgetID, username string, budgetUSD float64) error {
 	body := map[string]any{
 		"name":            "niwari " + username,
-		"max_budget":      o.budgetUSD,
+		"max_budget":      budgetUSD,
 		"reset_alignment": o.budgetReset,
 	}
 	_, err := o.do(ctx, http.MethodPut, "/budgets/"+url.PathEscape(budgetID), body, nil)

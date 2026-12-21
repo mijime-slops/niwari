@@ -734,6 +734,7 @@ When `NIWARI_OTARI_MASTER_KEY` is set (the default with `NIWARI_LLM_KEY_MODE=aut
 - Issued keys are encrypted with `master.key` and stored in `gateway.db`, then injected as `NIWARI_LLM_API_KEY` only into that user's containers
 - Disabling a user also disables the Otari key; enabling resumes it
 - Changing the configured budget syncs the Otari-side budget on next access (without rotating the key)
+- Administrators (`user.manage`) can override the budget per user on the admin user detail page. Leave the field blank to inherit the configured default, or enter `0` for no cap; the change is pushed to Otari immediately without rotating the key
 
 Place the master key only in the Niwari process environment, never in containers. If issuance fails, **startup fails** (it does not silently fall back to the shared key). Set `NIWARI_LLM_KEY_FALLBACK=shared` only when you prioritize availability.
 

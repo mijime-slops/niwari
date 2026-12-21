@@ -29,6 +29,7 @@ type otariFake struct {
 	calls          []otariCall
 	keys           []keyInfo
 	userExists     bool
+	userBudgetID   string
 	nextKey        int
 	rotateKey      string
 	budgetUSD      float64
@@ -105,21 +106,34 @@ func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/"):
 			f.mu.Lock()
 			exists := f.userExists
+			budgetID := f.userBudgetID
 			f.mu.Unlock()
 			if !exists {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": strings.TrimPrefix(r.URL.Path, "/users/")})
+			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": strings.TrimPrefix(r.URL.Path, "/users/"), "budget_id": budgetID})
 		case r.Method == http.MethodPost && r.URL.Path == "/users":
-			if body["user_id"] == "" || body["budget_id"] == "" {
+			if body["user_id"] == "" {
 				t.Errorf("user body = %v", body)
 			}
 			f.mu.Lock()
 			f.userExists = true
+			if id, ok := body["budget_id"].(string); ok {
+				f.userBudgetID = id
+			}
 			f.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": body["user_id"]})
 		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/users/"):
+			f.mu.Lock()
+			if value, ok := body["budget_id"]; ok {
+				if value == nil {
+					f.userBudgetID = ""
+				} else if id, ok := value.(string); ok {
+					f.userBudgetID = id
+				}
+			}
+			f.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{})
 		case r.Method == http.MethodGet && r.URL.Path == "/keys":
 			f.mu.Lock()
@@ -405,6 +419,103 @@ func TestKeyForUserSyncsChangedBudget(t *testing.T) {
 	}
 	if got := fake.count(http.MethodPut, "/budgets/niwari-"+userID+"-budget"); got != 2 {
 		t.Fatalf("budget PUT count = %d, want 2", got)
+	}
+}
+
+func TestKeyForUserUsesPerUserBudgetOverride(t *testing.T) {
+	provider, db, fake, userID := newFixture(t)
+	ctx := context.Background()
+	override := 12.5
+	if err := db.SetUserLLMBudget(ctx, userID, &override); err != nil {
+		t.Fatal(err)
+	}
+	fake.budgetUSD = override
+
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatalf("KeyForUser: %v", err)
+	}
+	if got := fake.lastBody(http.MethodPut, "/budgets/niwari-"+userID+"-budget"); got == nil || got["max_budget"] != override {
+		t.Fatalf("budget body = %v, want max_budget %v", got, override)
+	}
+	record, err := db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.BudgetUSD != override || record.BudgetID == "" {
+		t.Fatalf("record budget = %+v", record)
+	}
+}
+
+func TestSyncBudgetAppliesOverrideChangesAndDetachesAtZero(t *testing.T) {
+	provider, db, fake, userID := newFixture(t)
+	ctx := context.Background()
+	if _, err := provider.KeyForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	budgetID := "niwari-" + userID + "-budget"
+	if got := fake.count(http.MethodPut, "/budgets/"+budgetID); got != 1 {
+		t.Fatalf("initial budget PUT count = %d", got)
+	}
+
+	// A changed override is pushed immediately without rotating the key.
+	override := 8.0
+	if err := db.SetUserLLMBudget(ctx, userID, &override); err != nil {
+		t.Fatal(err)
+	}
+	fake.budgetUSD = override
+	if err := provider.SyncBudget(ctx, userID); err != nil {
+		t.Fatalf("SyncBudget: %v", err)
+	}
+	if got := fake.count(http.MethodPut, "/budgets/"+budgetID); got != 2 {
+		t.Fatalf("budget PUT count = %d, want 2", got)
+	}
+	record, err := db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.BudgetUSD != override {
+		t.Fatalf("record budget = %v, want %v", record.BudgetUSD, override)
+	}
+
+	// Zero detaches the user from the remote budget (uncapped).
+	zero := 0.0
+	if err := db.SetUserLLMBudget(ctx, userID, &zero); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SyncBudget(ctx, userID); err != nil {
+		t.Fatalf("SyncBudget zero: %v", err)
+	}
+	record, err = db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.BudgetID != "" || record.BudgetUSD != 0 {
+		t.Fatalf("record after zero = %+v", record)
+	}
+	fake.mu.Lock()
+	remoteBudget := fake.userBudgetID
+	fake.mu.Unlock()
+	if remoteBudget != "" {
+		t.Fatalf("remote user budget = %q, want detached", remoteBudget)
+	}
+	if got := fake.count(http.MethodPost, "/keys"); got != 1 {
+		t.Fatalf("budget sync rotated the key: POST /keys count = %d", got)
+	}
+
+	// Clearing the override falls back to the configured default ($5).
+	if err := db.SetUserLLMBudget(ctx, userID, nil); err != nil {
+		t.Fatal(err)
+	}
+	fake.budgetUSD = 0 // fake expects the fixture default, 5
+	if err := provider.SyncBudget(ctx, userID); err != nil {
+		t.Fatalf("SyncBudget default: %v", err)
+	}
+	record, err = db.GetUserLLMKey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.BudgetID != budgetID || record.BudgetUSD != 5 {
+		t.Fatalf("record after clearing override = %+v", record)
 	}
 }
 

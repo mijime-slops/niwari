@@ -194,6 +194,17 @@ func (m *Manager) EnableLLMKey(ctx context.Context, userID string) error {
 	return m.keys.EnableUser(ctx, userID)
 }
 
+// SyncLLMUserBudget applies a per-user budget change to the gateway backend
+// immediately when the provider supports it. Providers without a management
+// API no-op; Otari also retries lazily on the user's next key lookup.
+func (m *Manager) SyncLLMUserBudget(ctx context.Context, userID string) error {
+	provider, ok := m.keys.(llmkey.BudgetSyncProvider)
+	if !ok {
+		return nil
+	}
+	return provider.SyncBudget(ctx, userID)
+}
+
 // UserBudget reports what the user's own LLM credential may still spend this
 // period, when the provider supports it. Shared-mode deployments report
 // nothing and the caller omits the display.

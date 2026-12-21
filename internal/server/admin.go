@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,6 +149,20 @@ func (s *Server) fillAdminUser(r *http.Request, data *viewData, user *store.User
 			s.log.Warn("list target environment failed", "user", user.ID, "error", err)
 		} else {
 			data.AdminEnvVars = vars
+		}
+		if s.cfg.LLMBackend == "otari" {
+			data.AdminLLMBudgetEnabled = true
+			data.AdminLLMBudgetDefaultUSD = s.cfg.LLMUserBudgetUSD
+			data.AdminLLMBudgetEffectiveUSD = s.cfg.LLMUserBudgetUSD
+			data.AdminLLMBudgetResetLabel = s.tr(r, "budget.reset."+s.cfg.LLMUserBudgetReset)
+			budget, ok, err := s.store.GetUserLLMBudget(ctx, user.ID)
+			if err != nil {
+				s.log.Warn("read user LLM budget failed", "user", user.ID, "error", err)
+			} else if ok {
+				data.AdminLLMBudgetSet = true
+				data.AdminLLMBudgetUSD = budget
+				data.AdminLLMBudgetEffectiveUSD = budget
+			}
 		}
 	}
 }
@@ -370,6 +386,46 @@ func (s *Server) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderAdmin(w, r, message, "")
+}
+
+// handleUserBudget stores a per-user LLM budget override from the admin
+// account page. An empty value clears the override so the user follows the
+// gateway default; 0 disables the cap for that user. Only user.manage actors
+// reach this handler, and the route requires the usual admin CSRF token.
+func (s *Server) handleUserBudget(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("id")
+	user, err := s.store.GetUser(r.Context(), userID)
+	if err != nil {
+		s.adminError(w, r, "admin.error.user_not_found")
+		return
+	}
+	if !s.requireManageRoleTarget(w, r, user) {
+		return
+	}
+	raw := strings.TrimSpace(r.FormValue("budget_usd"))
+	var budget *float64
+	if raw != "" {
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 999999999999 {
+			s.adminError(w, r, "admin.error.invalid_budget")
+			return
+		}
+		budget = &value
+	}
+	if err := s.store.SetUserLLMBudget(r.Context(), userID, budget); err != nil {
+		s.adminError(w, r, "admin.error.save_budget", err)
+		return
+	}
+	if err := s.manager.SyncLLMUserBudget(r.Context(), userID); err != nil {
+		s.log.Warn("sync user LLM budget failed", "user", userID, "error", err)
+	}
+	detail := "budget_usd=default"
+	if budget != nil {
+		detail = "budget_usd=" + strconv.FormatFloat(*budget, 'f', -1, 64)
+	}
+	actor := sessionFrom(r)
+	_ = s.audit(r.Context(), actor.UserID, "user_budget_update", userID, user.Username, detail)
+	s.renderAdminUser(w, r, "admin.flash.budget_updated", "", userID)
 }
 
 func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
@@ -728,7 +784,7 @@ func auditTone(action string) string {
 	switch action {
 	case "user_disable", "user_delete", "instance_delete", "instance_retention_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete", "secret_delete", "secret_proxy_denied", "secret_approval_reject":
 		return "danger"
-	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update", "secret_register", "secret_overwrite", "secret_approval_approve":
+	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update", "user_budget_update", "secret_register", "secret_overwrite", "secret_approval_approve":
 		return "accent"
 	}
 	return ""

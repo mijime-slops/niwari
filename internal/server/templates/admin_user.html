@@ -31,6 +31,19 @@
   </dl>
 </section>
 
+{{if and .CanUserManage .AdminLLMBudgetEnabled}}<section class="card">
+  <div class="section-head">
+    <div><h2>{{.T "admin.user.budget.heading"}}</h2><p class="muted">{{.T "admin.user.budget.sub"}}</p></div>
+  </div>
+  <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/budget" class="create-form">
+    {{.CSRF}}
+    <label class="field"><span>{{.T "admin.user.budget.usd"}}</span><input name="budget_usd" type="number" min="0" max="999999999999" step="0.01" inputmode="decimal" value="{{if .AdminLLMBudgetSet}}{{printf "%g" .AdminLLMBudgetUSD}}{{end}}" placeholder="{{printf "%g" .AdminLLMBudgetDefaultUSD}}"></label>
+    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{.T "admin.user.budget.save"}}</span></button>
+  </form>
+  <p class="muted">{{.TF "admin.user.budget.current" (printf "%.2f" .AdminLLMBudgetEffectiveUSD) (printf "%.2f" .AdminLLMBudgetDefaultUSD) .AdminLLMBudgetResetLabel}}</p>
+  <p class="muted">{{.T "admin.user.budget.note"}}</p>
+</section>{{end}}
+
 {{if .CanUserRead}}<section class="card">
   <div class="section-head">
     <div><h2>{{.T "admin.user.instances.heading"}}</h2></div>
