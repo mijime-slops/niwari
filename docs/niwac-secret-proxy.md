@@ -24,7 +24,7 @@ No new third-party dependency was added: TOML uses the existing `github.com/pell
 5. After approval, the current secret ciphertext is loaded from the database, decrypted in memory, injected into the configured header using `format`, and forwarded upstream over a verified TLS connection using the system root store.
 6. Every proxied request writes a `secret_request` audit row; every denial writes `secret_proxy_denied`. Details contain the secret **name**, method, path, status and reason, never the value or injected header.
 
-Only HTTPS `CONNECT` is supported. Plain HTTP requests other than the reserved control API are denied. Host routes omit a port to match any port, or include `host:port` to require one; IPv6 literals must be bracketed.
+Only HTTPS `CONNECT` is supported. Plain HTTP requests other than the reserved control API are denied. Host routes omit a port to match any port, or include `host:port` to require one; IPv6 literals must be bracketed. Path patterns without a leading `/` are normalized to absolute paths.
 
 ### Inject format templates
 

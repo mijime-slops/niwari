@@ -133,6 +133,27 @@ methods = ["GET"]
 	}
 }
 
+func TestParseConfigNormalizesPathsWithoutLeadingSlash(t *testing.T) {
+	cfg, err := ParseConfig([]byte(`
+[[secrets]]
+name = "tok"
+[[routes]]
+secret = "tok"
+host = "api.example.test"
+paths = ["ok", "v1/*"]
+methods = ["GET"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Routes[0].Paths; got[0] != "/ok" || got[1] != "/v1/*" {
+		t.Fatalf("normalized paths = %v", got)
+	}
+	if !cfg.Routes[0].MatchPath("/ok") || !cfg.Routes[0].MatchPath("/v1/items") || cfg.Routes[0].MatchPath("/other") {
+		t.Fatal("normalized path matching is wrong")
+	}
+}
+
 func TestParseConfigRejectsInvalidInput(t *testing.T) {
 	base := `
 [[secrets]]
@@ -146,7 +167,7 @@ methods = ["GET"]
 	cases := map[string]string{
 		"unknown secret":    strings.Replace(base, `secret = "tok"`, `secret = "missing"`, 1),
 		"no paths":          strings.Replace(base, `paths = ["/ok"]`, `paths = []`, 1),
-		"relative path":     strings.Replace(base, `paths = ["/ok"]`, `paths = ["ok"]`, 1),
+		"empty path":        strings.Replace(base, `paths = ["/ok"]`, `paths = [""]`, 1),
 		"no methods":        strings.Replace(base, `methods = ["GET"]`, `methods = []`, 1),
 		"bad method":        strings.Replace(base, `methods = ["GET"]`, `methods = ["G3T"]`, 1),
 		"bad approval":      base + "approval = \"sometimes\"\n",

@@ -280,7 +280,7 @@ kind = "bearer"            # only "bearer" is currently supported
 name = "example-api"
 secret = "api_token"
 host = "api.example.test"  # host[:port]; port omitted matches any port
-paths = ["/v1/*"]          # "*" wildcard; absolute path per pattern
+paths = ["/v1/*"]          # "*" wildcard; absolute path per pattern (leading "/" is added if omitted)
 methods = ["GET", "POST"]
 inject = { header = "Authorization", format = "Bearer {secret}" }  # text/template; legacy {secret} still works
 approval = "none"          # "none", "once", or "always"
@@ -290,7 +290,7 @@ audit = true               # accepted for clarity; auditing is mandatory
 - A missing config file is valid and denies all requests.
 - Unknown TOML fields, unknown secrets, invalid hosts/paths/methods and `audit = false` are rejected at startup.
 - `inject.format` is a `text/template` evaluated with only `.Secret` as data and only two custom helpers: `basic USERNAME SECRET` (`base64(username:secret)`) and `b64 VALUE` (Base64). Legacy `{secret}` is converted to `{{ .Secret }}`. For GitHub git smart-HTTP, use one PAT secret with `format = 'Basic {{ basic "x-access-token" .Secret }}'`. Parse errors, unknown functions, formats without `.Secret`, and raw or rendered CR/LF/NUL are rejected; runtime evaluation failures return `403` and are audited without values.
-- Path matching rejects dot segments and backslashes before matching, so `/v1/../other` cannot slip past a `/v1/*` allow-list.
+- Path patterns use the absolute request path; a pattern without a leading `/` is normalized by adding one. Path matching rejects dot segments and backslashes before matching, so `/v1/../other` cannot slip past a `/v1/*` allow-list.
 - Only HTTPS `CONNECT` tunnels are proxied. Plain HTTP requests (except the reserved control API) and unmatched hosts, paths or methods receive `403`.
 - Each allowed host gets a short-lived leaf certificate signed by `niwac`'s dedicated CA in the state directory, and the upstream connection is verified against the system root store.
 

@@ -207,8 +207,11 @@ func normalizeRoute(entry fileRoute, declared map[string]string) (Route, error) 
 	patterns := make([]*regexp.Regexp, 0, len(entry.Paths))
 	for _, raw := range entry.Paths {
 		pattern := strings.TrimSpace(raw)
-		if pattern == "" || (pattern != "*" && !strings.HasPrefix(pattern, "/")) {
-			return Route{}, fmt.Errorf("path pattern %q must be \"*\" or start with \"/\"", raw)
+		if pattern == "" {
+			return Route{}, fmt.Errorf("path pattern %q must be \"*\" or a path", raw)
+		}
+		if pattern != "*" && !strings.HasPrefix(pattern, "/") {
+			pattern = "/" + pattern
 		}
 		re, err := compilePathPattern(pattern)
 		if err != nil {
