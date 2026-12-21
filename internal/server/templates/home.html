@@ -18,46 +18,21 @@
 
 <section class="service-section">
   <div class="grid">
-    {{range .Services}}<article class="card service-card">
-      <h2>{{.Title}}{{if .IsDefault}} <span class="badge active">{{$.T "home.default"}}</span>{{end}}</h2>
-      {{if .Description}}<p>{{.Description}}</p>{{end}}
-      <p class="card-actions"><a class="button ghost" href="{{.Path}}">{{$.TF "home.open" .Title}}</a></p>
-    </article>{{else}}<div class="empty">{{.T "home.empty"}}</div>{{end}}
-    {{if .CanTransfer}}<article class="card service-card">
-      <h2>{{.T "home.transfer.heading"}}</h2>
-      <p class="card-actions"><a class="button ghost" href="/niwari/home/files">{{.T "home.transfer.open"}}</a></p>
-    </article>{{end}}
+    {{range .Services}}<a class="card service-card tappable-card" href="{{.Path}}">
+      <span class="card-copy">
+        <h2>{{.Title}}</h2>
+        {{if .Description}}<p>{{.Description}}</p>{{end}}
+      </span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{else}}<div class="empty">{{.T "home.empty"}}</div>{{end}}
+    {{if .CanTransfer}}<a class="card service-card tappable-card" href="/niwari/home/files">
+      <span class="card-copy"><h2>{{.T "home.transfer.heading"}}</h2></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
+    {{if .NavAdmin}}<a class="card service-card tappable-card admin-entry" href="/niwari/admin">
+      <span class="card-copy"><h2>{{.T "admin.heading"}}</h2></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
   </div>
 </section>
-
-{{if .PasskeyEnabled}}
-<section class="card" id="passkey-home" data-working="{{.T "home.passkey.working"}}" data-unsupported="{{.T "home.passkey.unsupported"}}" data-failed="{{.T "error.passkey_generic"}}">
-  <div class="section-head">
-    <div><h2>{{.T "home.passkey.heading"}}</h2></div>
-  </div>
-  {{if .Passkeys}}
-  <div class="table-wrap">
-    <table class="passkey-table">
-      <thead><tr><th>{{.T "home.passkey.name"}}</th><th>{{.T "home.passkey.created"}}</th><th>{{.T "home.passkey.last_used"}}</th><th></th></tr></thead>
-      <tbody>
-        {{range .Passkeys}}<tr>
-          <td><span class="identity"><span class="passkey-mark" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-passkey"/></svg></span><span class="identity-name">{{.DisplayName}}</span></span></td>
-          <td><span class="ts">{{time .CreatedAt}}</span></td>
-          <td><span class="ts">{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "home.passkey.never"}}{{end}}</span></td>
-          <td class="actions"><form method="post" action="/niwari/passkey/{{.ID}}/delete" class="passkey-delete" data-confirm="{{$.T "home.passkey.delete_confirm"}}">{{$.CSRF}}<input name="password" type="password" autocomplete="current-password" placeholder="{{$.T "home.passkey.password"}}" aria-label="{{$.T "home.passkey.password"}}" required><button type="submit" class="act danger" title="{{$.T "home.passkey.delete"}}" aria-label="{{$.T "home.passkey.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "home.passkey.delete"}}</span></button></form></td>
-        </tr>{{end}}
-      </tbody>
-    </table>
-  </div>
-  {{else}}<div class="empty">{{.T "home.passkey.empty"}}</div>{{end}}
-  <form id="passkey-register-form" class="create-form passkey-form" method="post" action="/niwari/passkey/register/begin">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "home.passkey.name"}}</span><input name="name" maxlength="64" autocomplete="off" placeholder="{{.T "home.passkey.name_placeholder"}}"></label>
-    <label class="field"><span>{{.T "home.passkey.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit" id="passkey-register-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "home.passkey.add"}}</span></button>
-  </form>
-  <p class="muted" id="passkey-home-status" role="status" hidden></p>
-</section>
-<script src="/niwari/static/passkey.js" defer></script>
-{{end}}
 {{end}}

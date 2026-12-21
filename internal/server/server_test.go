@@ -336,11 +336,15 @@ func TestSetupLoginAndProxy(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "管理画面") {
 		t.Fatalf("admin page status=%d body=%s", resp.StatusCode, body)
 	}
+	resp, usersPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin users page status=%d body=%s", resp.StatusCode, usersPage)
+	}
 	createFormCSRF := regexp.MustCompile(`(?s)<form[^>]*action="/niwari/admin/users"[^>]*>.*?name="csrf"`)
-	if !createFormCSRF.MatchString(body) {
+	if !createFormCSRF.MatchString(usersPage) {
 		t.Fatal("user creation form is missing its CSRF field")
 	}
-	csrf := csrfFrom(t, body)
+	csrf := csrfFrom(t, usersPage)
 	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/users", url.Values{"username": {"alice"}, "role": {"member"}, "csrf": {csrf}})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "/niwari/setup?token=") {
 		t.Fatalf("create user status=%d body=%s", resp.StatusCode, body)
@@ -420,21 +424,38 @@ func TestAdminCSRFAndAuthorization(t *testing.T) {
 func TestAdminUserCentricLayout(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
 	client := login(t, e, "admin", e.password)
-	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	resp, console := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if strings.Contains(body, `class="tabs"`) {
-		t.Fatal("admin page still has a tab bar")
+	if strings.Contains(console, `class="tabs"`) {
+		t.Fatal("admin console still has a tab bar")
 	}
-	if !strings.Contains(body, `class="pill"`) {
-		t.Fatal("admin page has no summary pill")
+	for _, want := range []string{
+		`href="/niwari/admin/users"`,
+		`href="/niwari/admin/roles"`,
+		`href="/niwari/admin/audit"`,
+		`class="card list-card"`,
+	} {
+		if !strings.Contains(console, want) {
+			t.Fatalf("admin console is missing %q: %s", want, console)
+		}
+	}
+	if strings.Contains(console, `class="summary-row user-row"`) || strings.Contains(console, `class="list-row user-row"`) {
+		t.Fatal("admin console should be a destination list, not the account list")
 	}
 
-	// The list stays lean: one summary row per account. Per-user operations
-	// live on the detail page only.
-	if !strings.Contains(body, `class="summary-row user-row"`) {
-		t.Fatal("admin page has no user summary row")
+	// The account list stays lean: one summary row per account. Per-user
+	// operations live on the detail page only.
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("users status = %d", resp.StatusCode)
+	}
+	if !strings.Contains(body, `class="count-chip"`) {
+		t.Fatal("admin users page has no count chip")
+	}
+	if !strings.Contains(body, `class="list-row user-row"`) {
+		t.Fatal("admin users page has no user summary row")
 	}
 	for _, unwanted := range []string{
 		`/users/` + e.admin + `/delete"`,
@@ -463,7 +484,7 @@ func TestAdminUserCentricLayout(t *testing.T) {
 		`action="/niwari/admin/users/` + e.admin + `/setup"`,
 		`name="view" value="user"`,
 		"このユーザーの監査ログ",
-		`href="/niwari/admin"`,
+		`href="/niwari/admin/users"`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("detail page is missing %q", want)
@@ -480,12 +501,13 @@ func TestAdminUserCentricLayout(t *testing.T) {
 func TestAdminAuditShowsResolvedNames(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
 	client := login(t, e, "admin", e.password)
-	_, page := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, page := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, page)
-	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/users", url.Values{"username": {"alice"}, "role": {"member"}, "csrf": {csrf}})
+	resp, _ := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/users", url.Values{"username": {"alice"}, "role": {"member"}, "csrf": {csrf}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
+	_, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/audit", nil)
 	start := strings.Index(body, `id="audit"`)
 	if start < 0 {
 		t.Fatal("audit panel is missing")
@@ -513,7 +535,7 @@ func TestAdminAuditRendersDeletedInstanceTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := login(t, e, "admin", e.password)
-	_, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/audit", nil)
 	start := strings.Index(body, `id="audit"`)
 	if start < 0 {
 		t.Fatal("audit panel is missing")
@@ -567,7 +589,7 @@ func TestAdminCanViewAnotherUsersContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, adminPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, adminPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, adminPage)
 	resp, _ := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/instances/"+instance.ID+"/access", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
@@ -622,7 +644,7 @@ func TestDisableRevokesSessionAndSetupToken(t *testing.T) {
 	_ = e.db.CreateSetupToken(context.Background(), store.SetupToken{ID: tokenID, UserID: memberID, TokenHash: auth.HashToken("member-token"), ExpiresAt: time.Now().Add(time.Hour).Unix()})
 	member := login(t, e, "member", "member password 123")
 	admin := login(t, e, "admin", e.password)
-	_, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, body)
 	resp, _ := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/disable", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusOK {
@@ -642,7 +664,7 @@ func TestDisabledUserCannotReceiveSetupURL(t *testing.T) {
 	memberID, _ := ids.New("usr")
 	_, _ = e.db.CreateUser(context.Background(), store.User{ID: memberID, Username: "member", Role: auth.RoleMember, Status: auth.StatusDisabled})
 	admin := login(t, e, "admin", e.password)
-	_, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, body)
 	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/setup", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "有効化") {
@@ -667,7 +689,7 @@ func TestServiceSwitcherAndDSHProxy(t *testing.T) {
 	e := newTestEnv(t, backend)
 	client := login(t, e, "admin", e.password)
 	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home", nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `href="/dsh/"`) || !strings.Contains(body, `href="/opencode"`) || !strings.Contains(body, "既定") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `href="/dsh/"`) || !strings.Contains(body, `href="/opencode"`) {
 		t.Fatalf("home status=%d body=%s", resp.StatusCode, body)
 	}
 	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/dsh", nil)
@@ -989,8 +1011,8 @@ func TestPerUserDefaultRoot(t *testing.T) {
 		t.Fatalf("default root: status=%d user=%q", resp.StatusCode, gotUser)
 	}
 	homeResp, homeBody := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home", nil)
-	if homeResp.StatusCode != http.StatusOK || !strings.Contains(homeBody, "既定") {
-		t.Fatalf("home does not mark the default service: %s", homeBody)
+	if homeResp.StatusCode != http.StatusOK || !strings.Contains(homeBody, `href="/opencode"`) || !strings.Contains(homeBody, `href="/alt"`) {
+		t.Fatalf("home does not list the root services: %s", homeBody)
 	}
 
 	// A root alias switches the user's default and lands at "/".
@@ -1502,8 +1524,8 @@ func TestAdminDoesNotShowUnavailableLLMUsage(t *testing.T) {
 		}
 	}
 
-	_, list := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
-	if !strings.Contains(list, `class="summary-row user-row"`) || !strings.Contains(list, ">admin<") {
+	_, list := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
+	if !strings.Contains(list, `class="list-row user-row"`) || !strings.Contains(list, ">admin<") {
 		t.Fatalf("admin user summary row is missing: %s", list)
 	}
 }

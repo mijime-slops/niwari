@@ -1,78 +1,38 @@
 {{define "title"}}{{.T "admin.title"}}{{end}}
 {{define "content"}}
-<div class="page-head">
+<div class="page-head admin-console">
   <div>
     <h1>{{.T "admin.heading"}}</h1>
   </div>
-  <div class="page-actions">
-    <span class="pill">{{.TF "admin.summary" (len .Users) (countInstances .Instances "running") (countInstances .Instances "stopped")}}</span>
-    <a class="button ghost" href="/niwari/admin" title="{{.T "admin.reload"}}" aria-label="{{.T "admin.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "admin.reload"}}</span></a>
-  </div>
 </div>
-{{template "admin_nav" .}}
 
-{{if .SetupURL}}<section class="card secret-card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.setup.heading"}}</h2></div>
-    <span class="badge warn">{{.T "admin.setup.once"}}</span>
+<section class="card list-card">
+  <div class="row-list">
+    {{if or .CanUserRead .CanUserManage .CanRoleManage .CanSecretAdmin}}<a class="list-row" href="/niwari/admin/users">
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-users"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "admin.nav.users"}}</span></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
+    {{if .CanRoleManage}}<a class="list-row" href="/niwari/admin/roles">
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-admin"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "admin.nav.roles"}}</span></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
+    {{if .CanSecretAdmin}}<a class="list-row" href="/niwari/admin/approvals">
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-key"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "admin.nav.approvals"}}</span></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
+    {{if and .NavDeploy (or .CanDeployApprove .CanDeployExecute .CanDeployRollback .CanLogsView)}}<a class="list-row" href="/niwari/admin/deploy">
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-upload"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "admin.nav.deploy"}}</span></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
+    {{if .CanLogsView}}<a class="list-row" href="/niwari/admin/audit">
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-audit"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "admin.nav.audit"}}</span></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
   </div>
-  <div class="secret-row">
-    <input class="mono" value="{{.SetupURL}}" readonly onclick="this.select()">
-    <button type="button" class="button ghost" data-copy="{{.SetupURL}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
-  </div>
-</section>{{end}}
-
-{{if or .CanUserRead .CanRoleManage .CanUserManage .CanSecretAdmin}}<section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.users.heading"}}</h2></div>
-    <span class="count-chip">{{.TF "admin.users.count" (len .Users)}}</span>
-  </div>
-  <div class="summary-list">
-    {{range .UserRows}}<a class="summary-row user-row" href="/niwari/admin/users/{{.User.ID}}" title="{{$.T "admin.users.detail"}}">
-      <span class="summary-main">
-        <span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .User.Username}}</span><span class="identity-name">{{.User.Username}}</span></span>
-        <span class="role role-{{.User.Role}}">{{$.T (printf "role.%s" .User.Role)}}</span>
-        <span class="badge {{.User.Status}}">{{$.T (printf "status.%s" .User.Status)}}</span>
-      </span>
-      <span class="summary-meta">
-        <span class="mini-instances">{{range .Instances}}<span class="usage-instance"><span class="mono-sm">{{.Service}}</span> <span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></span>{{else}}<span class="muted">—</span>{{end}}</span>
-        <span><span class="muted">{{$.T "admin.col.last_login"}}</span> {{if .User.LastLoginAt}}<span class="ts">{{time .User.LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</span>
-      </span>
-      <span class="summary-chevron" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{else}}<div class="empty">{{$.T "admin.users.empty"}}</div>{{end}}
-  </div>
-</section>{{end}}
-
-{{if .CanUserManage}}<details class="card create-panel">
-  <summary class="create-summary">
-    <span>{{.T "admin.create.heading"}}</span>
-    <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg>
-  </summary>
-  <form method="post" action="/niwari/admin/users" class="create-form">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
-    <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "admin.create.submit"}}</span></button>
-  </form>
-</details>{{end}}
-
-{{if .CanLogsView}}<section class="card" id="audit">
-  <div class="section-head">
-    <div><h2>{{.T "admin.audit.heading"}}</h2></div>
-    <span class="count-chip">{{.TF "admin.audit.count" (len .Audit)}}</span>
-  </div>
-  <div class="table-wrap scroll-y"><table class="data-table audit-table">
-    <thead><tr><th>{{.T "admin.col.time"}}</th><th>{{.T "admin.col.actor"}}</th><th>{{.T "admin.col.action"}}</th><th>{{.T "admin.col.target"}}</th></tr></thead>
-    <tbody>{{range .Audit}}<tr>
-      <td><span class="ts">{{time .CreatedAt}}</span></td>
-      <td>{{if .ActorName}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .ActorName}}</span><span class="identity-name">{{.ActorName}}</span></span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td><span class="tag audit-action{{if .Tone}} audit-{{.Tone}}{{end}}" title="{{.Action}}">{{.ActionLabel}}</span></td>
-      <td>
-        {{if .TargetName}}{{if eq .TargetKind "user"}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .TargetName}}</span><span class="identity-name">{{.TargetName}}</span></span>{{else if eq .TargetKind "instance"}}<span class="audit-target"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-instances"/></svg>{{.TargetName}}</span>{{else}}<span class="mono-sm">{{.TargetName}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}
-        {{if .Detail}}<span class="audit-detail">{{.Detail}}</span>{{end}}
-      </td>
-    </tr>{{else}}<tr><td colspan="4"><div class="empty">{{$.T "admin.audit.empty"}}</div></td></tr>{{end}}</tbody>
-  </table></div>
 </section>
-{{end}}
 {{end}}

@@ -106,7 +106,7 @@ func TestAdminDeleteUserCleansUpInOrder(t *testing.T) {
 	}
 
 	admin := login(t, e, "admin", e.password)
-	_, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, page)
 	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/delete", urlValues(csrf))
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "ユーザーを削除しました") {
@@ -172,7 +172,7 @@ func TestAdminCannotDeleteOwnAccount(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	})
 	admin := login(t, e, "admin", e.password)
-	_, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, page)
 	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+e.admin+"/delete", urlValues(csrf))
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "自分自身") {

@@ -245,8 +245,8 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		"hasPrefix": strings.HasPrefix,
 	}
 	templates := make(map[string]*template.Template)
-	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
-		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/admin_nav.html", "templates/perm.html", "templates/"+name)
+	for _, name := range []string{"login.html", "setup.html", "home.html", "settings.html", "admin.html", "admin_users.html", "admin_audit.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
+		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/perm.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}
@@ -301,6 +301,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/login", s.handleLogin)
 	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
 	mux.HandleFunc("GET /niwari/home", s.requireUser(s.handleHome))
+	mux.HandleFunc("GET /niwari/home/settings", s.requireUser(s.handleSettings))
 	mux.HandleFunc("GET /niwari/home/env", s.requireUser(s.handleEnvPage))
 	mux.HandleFunc("POST /niwari/home/env", s.requireUser(s.requireCSRF(s.handleEnvSaveSelf)))
 	mux.HandleFunc("POST /niwari/home/env/{key}/delete", s.requireUser(s.requireCSRF(s.handleEnvDeleteSelf)))
@@ -356,6 +357,8 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
 	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView, perms.SecretAdmin, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleAdmin))
+	mux.HandleFunc("GET /niwari/admin/users", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin}, s.handleAdminUsers))
+	mux.HandleFunc("GET /niwari/admin/audit", s.requirePagePermission(perms.LogsView, s.handleAdminAudit))
 	mux.HandleFunc("GET /niwari/admin/approvals", s.requirePagePermission(perms.SecretAdmin, s.handleAdminApprovals))
 	mux.HandleFunc("POST /niwari/admin/approvals/{id}/approve", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminApprovalApprove))
 	mux.HandleFunc("POST /niwari/admin/approvals/{id}/reject", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminApprovalReject))
@@ -989,10 +992,19 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		data.Services = append(data.Services, serviceLink{Title: def.Title, Description: def.Description, Path: entry, IsDefault: isDefault})
 	}
 	data.Budget = s.budgetViewFor(r.Context(), user.ID)
+	s.render(w, r, http.StatusOK, "home.html", data)
+}
+
+// handleSettings renders the account settings page: environment variables,
+// secrets shortcuts, passkeys, language and logout.
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	data := s.viewDataFor(r, session)
+	data.Flash = s.translatedMessage(r, "flash")
 	if s.webauthn != nil {
 		data.Passkeys, _ = s.store.ListWebAuthnCredentialsByUser(r.Context(), session.UserID)
 	}
-	s.render(w, r, http.StatusOK, "home.html", data)
+	s.render(w, r, http.StatusOK, "settings.html", data)
 }
 
 // budgetViewFor reads the user's own spend ceiling and flattens the

@@ -2,14 +2,13 @@
 {{define "content"}}
 <div class="page-head">
   <div>
+    <a class="back-link" href="/niwari/admin/users">{{.T "admin.user.back"}}</a>
     <h1 class="detail-title"><span class="avatar lg" aria-hidden="true">{{initial .AdminUser.Username}}</span><span class="identity-name">{{.AdminUser.Username}}</span> <span class="role role-{{.AdminUser.Role}}">{{.T (printf "role.%s" .AdminUser.Role)}}</span> <span class="badge {{.AdminUser.Status}}">{{.T (printf "status.%s" .AdminUser.Status)}}</span></h1>
   </div>
   <div class="page-actions">
     <a class="button ghost" href="/niwari/admin/users/{{.AdminUser.ID}}" title="{{.T "admin.reload"}}" aria-label="{{.T "admin.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "admin.reload"}}</span></a>
   </div>
 </div>
-{{template "admin_nav" .}}
-
 {{if .SetupURL}}<section class="card secret-card">
   <div class="section-head">
     <div><h2>{{.T "admin.setup.heading"}}</h2></div>

@@ -149,7 +149,7 @@ func TestControlPanelShowsViewAsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, adminPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, adminPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, adminPage)
 	resp, _ := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/instances/"+instance.ID+"/access", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther {

@@ -35,27 +35,43 @@ func TestAdminPageSwitchesToEnglish(t *testing.T) {
 		t.Fatalf("language switch status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 
-	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", resp.StatusCode)
+	pages := []struct {
+		path string
+		want []string
+	}{
+		{"/niwari/admin", []string{"Admin", "Users", "Roles", "Approvals", "Audit log"}},
+		{"/niwari/admin/users", []string{"Create user", "Details", "Users"}},
+		{"/niwari/admin/users/" + e.admin, []string{"Last login", "Delete user", "Account"}},
+		{"/niwari/admin/audit", []string{"Audit log", "Actor", "Target"}},
+		{"/niwari/home/settings", []string{"Settings", "Log out", "Language"}},
 	}
-	if got := resp.Header.Get("Content-Language"); got != "en" {
-		t.Fatalf("content-language = %q", got)
-	}
-	if !strings.Contains(body, `<html lang="en">`) {
-		t.Fatalf("html lang is not English: %s", body)
-	}
-	for _, want := range []string{"Create user", "Audit log", "Last login", "Details", "Log out"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("English admin page is missing %q: %s", want, body)
+	var bodies []string
+	for _, page := range pages {
+		resp, body := doRequest(t, client, http.MethodGet, e.server.URL+page.path, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d", page.path, resp.StatusCode)
 		}
+		if got := resp.Header.Get("Content-Language"); got != "en" {
+			t.Fatalf("%s content-language = %q", page.path, got)
+		}
+		if !strings.Contains(body, `<html lang="en">`) {
+			t.Fatalf("%s html lang is not English: %s", page.path, body)
+		}
+		for _, want := range page.want {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s English page is missing %q: %s", page.path, want, body)
+			}
+		}
+		bodies = append(bodies, body)
 	}
-	if !strings.Contains(body, `/niwari/lang?lang=ja&amp;next=%2Fniwari%2Fadmin`) || !strings.Contains(body, `class="active" aria-current="true">English`) {
-		t.Fatalf("language switch is missing or does not point back to the admin page: %s", body)
+	settings := bodies[len(bodies)-1]
+	if !strings.Contains(settings, `/niwari/lang?lang=ja&amp;next=%2Fniwari%2Fhome%2Fsettings`) || !strings.Contains(settings, `class="list-row active" href="/niwari/lang?lang=en`) {
+		t.Fatalf("language switch is missing or does not point back to settings: %s", settings)
 	}
+	all := strings.Join(bodies, "\n")
 	for _, unwanted := range []string{"ユーザー作成", "監査ログ", "最終ログイン", "ログアウト"} {
-		if strings.Contains(body, unwanted) {
-			t.Fatalf("English admin page still contains %q", unwanted)
+		if strings.Contains(all, unwanted) {
+			t.Fatalf("English pages still contain %q", unwanted)
 		}
 	}
 }
@@ -65,8 +81,8 @@ func TestAdminFlashAndErrorsUseSelectedLanguage(t *testing.T) {
 	client := login(t, e, "admin", e.password)
 	_, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/lang?lang=en&next="+url.QueryEscape("/niwari/admin"), nil)
 
-	_, adminPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
-	csrf := csrfFrom(t, adminPage)
+	_, usersPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
+	csrf := csrfFrom(t, usersPage)
 	resp, body := doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/admin/users", url.Values{"username": {"alice"}, "role": {"member"}, "csrf": {csrf}})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "User created.") {
 		t.Fatalf("English flash missing: status=%d body=%s", resp.StatusCode, body)
@@ -207,7 +223,7 @@ func TestTranslationCatalogsAndTemplateKeys(t *testing.T) {
 	}
 
 	templateKey := regexp.MustCompile(`\.T[F]? "([^"]+)"`)
-	for _, name := range []string{"base.html", "login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "admin_nav.html", "perm.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
+	for _, name := range []string{"base.html", "login.html", "setup.html", "home.html", "settings.html", "admin.html", "admin_users.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "admin_audit.html", "perm.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
 		raw, err := assets.ReadFile("templates/" + name)
 		if err != nil {
 			t.Fatal(err)

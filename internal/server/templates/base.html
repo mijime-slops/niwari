@@ -14,6 +14,9 @@
 <body>
   <svg class="icon-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
     <symbol id="i-admin" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
@@ -44,24 +47,7 @@
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-8"/><path d="M12 13c0-3.31-2.69-6-6-6 0 3.31 2.69 6 6 6Z"/><path d="M12 11c0-3.86 3.14-7 7-7 0 3.86-3.14 7-7 7Z"/></svg></span>
         <span class="brand-name">Niwari</span>
       </a>
-      <div class="topbar-nav">
-        {{if .User}}<nav class="nav" aria-label="{{.T "base.nav.label"}}">
-          <a class="nav-link{{if eq .CurrentPath "/niwari/home"}} active{{end}}" href="/niwari/home"{{if eq .CurrentPath "/niwari/home"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-home"/></svg><span class="nav-label">{{.T "base.nav.home"}}</span></a>
-          <a class="nav-link{{if eq .CurrentPath "/niwari/home/env"}} active{{end}}" href="/niwari/home/env"{{if eq .CurrentPath "/niwari/home/env"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-instances"/></svg><span class="nav-label">{{.T "base.nav.env"}}</span></a>
-          {{if .NavSecrets}}<a class="nav-link{{if hasPrefix .CurrentPath "/niwari/home/secrets"}} active{{end}}" href="/niwari/home/secrets"{{if hasPrefix .CurrentPath "/niwari/home/secrets"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="nav-label">{{.T "base.nav.secrets"}}</span></a>{{end}}
-          {{if .CanTransfer}}<a class="nav-link{{if eq .CurrentPath "/niwari/home/files"}} active{{end}}" href="/niwari/home/files"{{if eq .CurrentPath "/niwari/home/files"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-file"/></svg><span class="nav-label">{{.T "base.nav.files"}}</span></a>{{end}}
-          {{if .NavDeploy}}<a class="nav-link{{if hasPrefix .CurrentPath "/niwari/home/deploy"}} active{{end}}" href="/niwari/home/deploy"{{if hasPrefix .CurrentPath "/niwari/home/deploy"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg><span class="nav-label">{{.T "base.nav.deploy"}}</span></a>{{end}}
-          {{if .NavAdmin}}<a class="nav-link{{if hasPrefix .CurrentPath "/niwari/admin"}} active{{end}}" href="/niwari/admin"{{if hasPrefix .CurrentPath "/niwari/admin"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-admin"/></svg><span class="nav-label">{{.T "base.nav.admin"}}</span></a>{{end}}
-        </nav>{{end}}
-      </div>
-      <div class="topbar-meta">
-        {{if .User}}<span class="user-chip" title="{{.User.Username}}"><span class="avatar sm" aria-hidden="true">{{initial .User.Username}}</span><span class="user-name">{{.User.Username}}</span></span>
-        <form method="post" action="/niwari/logout" class="inline">{{.CSRF}}<button class="link nav-logout" type="submit" title="{{.T "base.nav.logout"}}" aria-label="{{.T "base.nav.logout"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-logout"/></svg><span class="nav-label">{{.T "base.nav.logout"}}</span></button></form>{{end}}
-        <div class="lang-switch" role="group" aria-label="{{.T "base.language"}}">
-          <a href="/niwari/lang?lang=ja&amp;next={{.LangNext | urlquery}}" lang="ja" hreflang="ja"{{if eq .Lang "ja"}} class="active" aria-current="true"{{end}}>{{.T "base.lang.ja"}}</a>
-          <a href="/niwari/lang?lang=en&amp;next={{.LangNext | urlquery}}" lang="en" hreflang="en"{{if eq .Lang "en"}} class="active" aria-current="true"{{end}}>{{.T "base.lang.en"}}</a>
-        </div>
-      </div>
+      {{if .User}}<a class="account-link" href="/niwari/home/settings" title="{{.User.Username}}" aria-label="{{.T "base.account"}}"><span class="avatar" aria-hidden="true">{{initial .User.Username}}</span></a>{{end}}
     </div>
   </header>
   <main class="container">
@@ -70,5 +56,13 @@
     {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
     {{block "content" .}}{{end}}
   </main>
+  {{if .User}}<nav class="bottom-nav" aria-label="{{.T "base.nav.label"}}">
+    <div class="bottom-nav-inner">
+      <a class="bottom-link{{if eq .CurrentPath "/niwari/home"}} active{{end}}" href="/niwari/home"{{if eq .CurrentPath "/niwari/home"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-home"/></svg></span><span class="nav-text">{{.T "base.nav.home"}}</span></a>
+      {{if .CanTransfer}}<a class="bottom-link{{if eq .CurrentPath "/niwari/home/files"}} active{{end}}" href="/niwari/home/files"{{if eq .CurrentPath "/niwari/home/files"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-file"/></svg></span><span class="nav-text">{{.T "base.nav.files"}}</span></a>{{end}}
+      {{if .NavDeploy}}<a class="bottom-link{{if hasPrefix .CurrentPath "/niwari/home/deploy"}} active{{end}}" href="/niwari/home/deploy"{{if hasPrefix .CurrentPath "/niwari/home/deploy"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-upload"/></svg></span><span class="nav-text">{{.T "base.nav.deploy"}}</span></a>{{end}}
+      <a class="bottom-link{{if hasPrefix .CurrentPath "/niwari/home/settings"}} active{{end}}" href="/niwari/home/settings"{{if hasPrefix .CurrentPath "/niwari/home/settings"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-settings"/></svg></span><span class="nav-text">{{.T "base.nav.settings"}}</span></a>
+    </div>
+  </nav>{{end}}
 </body>
 </html>{{end}}

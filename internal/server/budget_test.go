@@ -119,8 +119,7 @@ func TestAdminSetsPerUserLLMBudget(t *testing.T) {
 
 	// Members cannot change budgets, even with a valid CSRF token.
 	member := login(t, e, "alice", memberPassword)
-	_, memberPage := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/home", nil)
-	memberCSRF := csrfFrom(t, memberPage)
+	memberCSRF := metaCSRF(t, member, e.server.URL)
 	resp, _ = doRequest(t, member, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/budget",
 		url.Values{"budget_usd": {"1"}, "csrf": {memberCSRF}})
 	if resp.StatusCode != http.StatusForbidden {

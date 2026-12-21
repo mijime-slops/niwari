@@ -3,6 +3,7 @@
 {{$root := .}}
 <div class="page-head">
   <div>
+    {{if .DeployIsAdmin}}<a class="back-link" href="/niwari/admin">{{.T "roles.back_admin"}}</a>{{end}}
     <h1>{{.T "deploy.heading"}}</h1>
   </div>
   <div class="page-actions">

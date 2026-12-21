@@ -1,0 +1,54 @@
+{{define "title"}}{{.T "admin.users.heading"}} - Niwari{{end}}
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/niwari/admin">{{.T "admin.back"}}</a>
+    <h1>{{.T "admin.users.heading"}}</h1>
+  </div>
+  <div class="page-actions">
+    <span class="count-chip">{{.TF "admin.users.count" (len .Users)}}</span>
+    <a class="button ghost" href="/niwari/admin/users" title="{{.T "admin.reload"}}" aria-label="{{.T "admin.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "admin.reload"}}</span></a>
+  </div>
+</div>
+
+{{if .SetupURL}}<section class="card secret-card">
+  <div class="section-head">
+    <div><h2>{{.T "admin.setup.heading"}}</h2></div>
+    <span class="badge warn">{{.T "admin.setup.once"}}</span>
+  </div>
+  <div class="secret-row">
+    <input class="mono" value="{{.SetupURL}}" readonly onclick="this.select()">
+    <button type="button" class="button ghost" data-copy="{{.SetupURL}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
+  </div>
+</section>{{end}}
+
+<section class="card list-card">
+  {{if .UserRows}}<div class="row-list">
+    {{range .UserRows}}<a class="list-row user-row" href="/niwari/admin/users/{{.User.ID}}" title="{{$.T "admin.users.detail"}}">
+      <span class="row-icon" aria-hidden="true">{{initial .User.Username}}</span>
+      <span class="row-main">
+        <span class="row-title">{{.User.Username}}</span>
+        <span class="row-sub">
+          <span class="badge {{.User.Status}}">{{$.T (printf "status.%s" .User.Status)}}</span>
+          <span class="row-sep" aria-hidden="true">·</span>
+          <span>{{$.T (printf "role.%s" .User.Role)}}</span>
+        </span>
+      </span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
+  </div>{{else}}<div class="empty">{{.T "admin.users.empty"}}</div>{{end}}
+</section>
+
+{{if .CanUserManage}}<details class="card create-panel">
+  <summary class="create-summary">
+    <span>{{.T "admin.create.heading"}}</span>
+    <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg>
+  </summary>
+  <form method="post" action="/niwari/admin/users" class="create-form">
+    {{.CSRF}}
+    <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
+    <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
+    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "admin.create.submit"}}</span></button>
+  </form>
+</details>{{end}}
+{{end}}

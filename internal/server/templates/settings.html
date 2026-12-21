@@ -1,0 +1,87 @@
+{{define "title"}}{{.T "settings.title"}}{{end}}
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>{{.T "settings.heading"}}</h1>
+  </div>
+</div>
+
+<section class="card list-card">
+  <div class="row-list">
+    <a class="list-row" href="/niwari/home/env">
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-instances"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "env.heading"}}</span></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>
+    {{if .NavSecrets}}<a class="list-row" href="/niwari/home/secrets">
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-key"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "secrets.heading"}}</span></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>{{end}}
+  </div>
+</section>
+
+{{if .PasskeyEnabled}}
+<section class="card" id="passkey-home" data-working="{{.T "home.passkey.working"}}" data-unsupported="{{.T "home.passkey.unsupported"}}" data-failed="{{.T "error.passkey_generic"}}">
+  <div class="section-head">
+    <div><h2>{{.T "home.passkey.heading"}}</h2></div>
+    <span class="count-chip">{{len .Passkeys}}</span>
+  </div>
+  {{if .Passkeys}}
+  <div class="passkey-list">
+    {{range .Passkeys}}<div class="passkey-row">
+      <span class="passkey-mark" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-passkey"/></svg></span>
+      <span class="row-main">
+        <span class="row-title">{{.DisplayName}}</span>
+        <span class="row-sub">{{time .CreatedAt}} · {{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "home.passkey.never"}}{{end}}</span>
+      </span>
+      <form method="post" action="/niwari/passkey/{{.ID}}/delete" class="passkey-delete" data-confirm="{{$.T "home.passkey.delete_confirm"}}">
+        {{$.CSRF}}
+        <input name="password" type="password" autocomplete="current-password" placeholder="{{$.T "home.passkey.password"}}" aria-label="{{$.T "home.passkey.password"}}" required>
+        <button type="submit" class="act danger" title="{{$.T "home.passkey.delete"}}" aria-label="{{$.T "home.passkey.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "home.passkey.delete"}}</span></button>
+      </form>
+    </div>{{end}}
+  </div>
+  {{else}}<div class="empty">{{.T "home.passkey.empty"}}</div>{{end}}
+  <form id="passkey-register-form" class="create-form passkey-form" method="post" action="/niwari/passkey/register/begin">
+    {{.CSRF}}
+    <label class="field"><span>{{.T "home.passkey.name"}}</span><input name="name" maxlength="64" autocomplete="off" placeholder="{{.T "home.passkey.name_placeholder"}}"></label>
+    <label class="field"><span>{{.T "home.passkey.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit" id="passkey-register-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "home.passkey.add"}}</span></button>
+  </form>
+  <p class="muted" id="passkey-home-status" role="status" hidden></p>
+</section>
+<script src="/niwari/static/passkey.js" defer></script>
+{{end}}
+
+<section class="card list-card">
+  <div class="section-head list-head">
+    <div><h2>{{.T "base.language"}}</h2></div>
+  </div>
+  <div class="row-list">
+    <a class="list-row{{if eq .Lang "ja"}} active{{end}}" href="/niwari/lang?lang=ja&amp;next={{.LangNext | urlquery}}" lang="ja" hreflang="ja"{{if eq .Lang "ja"}} aria-current="true"{{end}}>
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-globe"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "base.lang.ja"}}</span></span>
+      {{if eq .Lang "ja"}}<span class="row-state" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-check"/></svg></span>{{end}}
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>
+    <a class="list-row{{if eq .Lang "en"}} active{{end}}" href="/niwari/lang?lang=en&amp;next={{.LangNext | urlquery}}" lang="en" hreflang="en"{{if eq .Lang "en"}} aria-current="true"{{end}}>
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-globe"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "base.lang.en"}}</span></span>
+      {{if eq .Lang "en"}}<span class="row-state" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-check"/></svg></span>{{end}}
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </a>
+  </div>
+</section>
+
+<section class="card list-card">
+  <form method="post" action="/niwari/logout" class="row-form">
+    {{.CSRF}}
+    <button type="submit" class="list-row row-button danger-row">
+      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-logout"/></svg></span>
+      <span class="row-main"><span class="row-title">{{.T "base.nav.logout"}}</span></span>
+      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
+    </button>
+  </form>
+</section>
+{{end}}

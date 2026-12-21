@@ -134,8 +134,8 @@ func TestRoleGrantAndDenyOverridePrecedence(t *testing.T) {
 	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("role grant did not open the console: %d", resp.StatusCode)
 	}
-	if _, body := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin", nil); !strings.Contains(body, `id="audit"`) {
-		t.Fatal("logs.view did not render the audit section")
+	if _, body := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin/audit", nil); !strings.Contains(body, `id="audit"`) {
+		t.Fatal("logs.view did not render the audit page")
 	}
 
 	// A per-user deny beats the role grant.
@@ -143,11 +143,17 @@ func TestRoleGrantAndDenyOverridePrecedence(t *testing.T) {
 	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("deny did not win over role: %d", resp.StatusCode)
 	}
+	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin/audit", nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("deny did not close the audit page: %d", resp.StatusCode)
+	}
 
 	// A per-user allow works without any role.
 	setAccess(t, e, memberID, auth.RoleMember, nil, map[string]string{perms.LogsView: "allow"})
 	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("per-user allow did not open the console: %d", resp.StatusCode)
+	}
+	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin/audit", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("per-user allow did not open the audit page: %d", resp.StatusCode)
 	}
 }
 
@@ -202,7 +208,6 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(page, `href="/niwari/admin/roles"`) {
 		t.Fatalf("admin page has no role link: %d %s", resp.StatusCode, page)
 	}
-	csrf := csrfFrom(t, page)
 	resp, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "admin") || !strings.Contains(body, "member") {
 		t.Fatalf("role list = %d %s", resp.StatusCode, body)
@@ -227,6 +232,7 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if !strings.Contains(body, `name="perm" value="`+perms.ShellExec+`"`) {
 		t.Fatal("create page has no permission checkboxes")
 	}
+	csrf := csrfFrom(t, body)
 
 	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles", url.Values{
 		"name": {"ops"}, "description": {"operations"}, "csrf": {csrf},
@@ -689,7 +695,7 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 func TestBuiltinRolesAreProtected(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
 	admin := login(t, e, "admin", e.password)
-	_, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles", nil)
+	_, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/new", nil)
 	csrf := csrfFrom(t, page)
 	roles, _ := e.db.ListRoles(context.Background())
 	byName := map[string]store.Role{}
@@ -790,7 +796,7 @@ func TestUserManagerCannotAdministerRoleManagers(t *testing.T) {
 	memberID, password := makeMember(t, e, "alice")
 	setAccess(t, e, memberID, auth.RoleMember, []string{userAdmin.ID}, nil)
 	alice := login(t, e, "alice", password)
-	_, page := doRequest(t, alice, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	_, page := doRequest(t, alice, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, page)
 
 	for _, action := range []string{"setup", "disable", "enable", "delete"} {
@@ -957,7 +963,11 @@ func TestUserManagerWithoutRoleManageCanAdministerOrdinaryUsers(t *testing.T) {
 	if strings.Contains(page, `href="/niwari/admin/roles"`) {
 		t.Fatal("user manager without role.manage sees the role console")
 	}
-	csrf := csrfFrom(t, page)
+	resp, usersPage := doRequest(t, actor, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(usersPage, `href="/niwari/admin/roles"`) {
+		t.Fatalf("user manager users page = %d %s", resp.StatusCode, usersPage)
+	}
+	csrf := csrfFrom(t, usersPage)
 	resp, body := doRequest(t, actor, http.MethodPost, e.server.URL+"/niwari/admin/users/"+targetID+"/disable", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("disable ordinary user = %d %s", resp.StatusCode, body)

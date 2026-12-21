@@ -22,30 +22,55 @@ import (
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	data := s.viewDataFor(r, session)
-	data.Flash = r.URL.Query().Get("flash")
-	s.fillAdmin(r, &data)
+	data.Flash = s.translatedMessage(r, "flash")
 	s.render(w, r, http.StatusOK, "admin.html", data)
 }
 
-// fillAdmin loads the admin page's lists and resolves the audit log's stored
-// IDs to the names shown in the audit section. Each section is loaded only
-// when the actor's permissions can see it.
-func (s *Server) fillAdmin(r *http.Request, data *viewData) {
+func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	data := s.viewDataFor(r, session)
+	data.Flash = s.translatedMessage(r, "flash")
+	s.fillAdminUsers(r, &data)
+	s.render(w, r, http.StatusOK, "admin_users.html", data)
+}
+
+func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	data := s.viewDataFor(r, session)
+	data.Flash = s.translatedMessage(r, "flash")
+	s.fillAdminAudit(r, &data)
+	s.render(w, r, http.StatusOK, "admin_audit.html", data)
+}
+
+// fillAdminUsers loads the admin user list rows. The caller's permissions
+// decide whether the list is loaded at all.
+func (s *Server) fillAdminUsers(r *http.Request, data *viewData) {
 	ctx := r.Context()
 	session := sessionFrom(r)
-	canUsers := sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin)
-	if canUsers {
-		data.Users, _ = s.store.ListUsers(ctx)
-		data.Instances, _ = s.store.ListInstanceViews(ctx)
-		data.UserRows = adminUserRows(data.Users, data.Instances)
+	if !sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin) {
+		return
 	}
-	if sessionCan(session, perms.LogsView) {
-		logs, _ := s.store.ListAudit(ctx, 50)
-		data.Audit = s.auditEntries(r, logs, data.Users, data.Instances)
+	data.Users, _ = s.store.ListUsers(ctx)
+	data.Instances, _ = s.store.ListInstanceViews(ctx)
+	data.UserRows = adminUserRows(data.Users, data.Instances)
+}
+
+// fillAdminAudit loads the global audit log and resolves stored IDs to the
+// names shown in its rows.
+func (s *Server) fillAdminAudit(r *http.Request, data *viewData) {
+	ctx := r.Context()
+	session := sessionFrom(r)
+	if !sessionCan(session, perms.LogsView) {
+		return
 	}
-	if sessionCan(session, perms.RoleManage) {
-		data.Roles = s.roleSummaries(ctx)
+	var users []store.User
+	var instances []store.InstanceView
+	if sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin) {
+		users, _ = s.store.ListUsers(ctx)
+		instances, _ = s.store.ListInstanceViews(ctx)
 	}
+	logs, _ := s.store.ListAudit(ctx, 50)
+	data.Audit = s.auditEntries(r, logs, users, instances)
 }
 
 // adminUserRow is one account summary row on the admin list page. Instances
@@ -672,8 +697,8 @@ func (s *Server) renderAdmin(w http.ResponseWriter, r *http.Request, flashKey, s
 	data := s.viewDataFor(r, session)
 	data.Flash = s.tr(r, flashKey)
 	data.SetupURL = setupURL
-	s.fillAdmin(r, &data)
-	s.render(w, r, http.StatusOK, "admin.html", data)
+	s.fillAdminUsers(r, &data)
+	s.render(w, r, http.StatusOK, "admin_users.html", data)
 }
 
 // renderAdminUser re-renders the account detail page after an action taken

@@ -3,13 +3,10 @@
 {{if .RoleNew}}
 <div class="page-head">
   <div>
+    <a class="back-link" href="/niwari/admin/roles">{{.T "roles.back"}}</a>
     <h1>{{.T "roles.create.heading"}}</h1>
   </div>
-  <div class="page-actions">
-    <a class="button ghost" href="/niwari/admin/roles"><span class="btn-label">{{.T "roles.back"}}</span></a>
-  </div>
 </div>
-{{template "admin_nav" .}}
 
 <form method="post" action="/niwari/admin/roles" class="role-form">
   {{.CSRF}}
@@ -33,6 +30,7 @@
 {{else if .Role}}
 <div class="page-head">
   <div>
+    <a class="back-link" href="/niwari/admin/roles">{{.T "roles.back"}}</a>
     <h1 class="detail-title">{{.Role.Name}}
       {{if .Role.Builtin}}<span class="badge">{{.T "roles.kind.builtin"}}</span>{{else}}<span class="badge active">{{.T "roles.kind.custom"}}</span>{{end}}
       <span class="count-chip">{{.TF "roles.permission_count" .RoleEditor.Count}}</span>
@@ -42,7 +40,6 @@
     <a class="button ghost" href="/niwari/admin/roles/{{.Role.ID}}" title="{{.T "roles.reload"}}" aria-label="{{.T "roles.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "roles.reload"}}</span></a>
   </div>
 </div>
-{{template "admin_nav" .}}
 
 {{if .RoleEditor.Disabled}}
 <section class="card">
@@ -105,16 +102,16 @@
 </section>
 {{end}}
 {{else}}
-<div class="page-head">
-  <div>
-    <h1>{{.T "roles.heading"}}</h1>
-  </div>
+  <div class="page-head">
+    <div>
+      <a class="back-link" href="/niwari/admin">{{.T "roles.back_admin"}}</a>
+      <h1>{{.T "roles.heading"}}</h1>
+    </div>
   <div class="page-actions">
     <span class="pill">{{.TF "roles.count" (len .Roles)}}</span>
     <a class="button" href="/niwari/admin/roles/new"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "roles.create.heading"}}</span></a>
   </div>
 </div>
-{{template "admin_nav" .}}
 
 <section class="card">
   <div class="section-head">

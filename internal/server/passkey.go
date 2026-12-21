@@ -180,7 +180,7 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 	_ = s.audit(r.Context(), session.UserID, "passkey_registered", session.UserID, session.User.Username, displayName)
 	writeJSONValue(w, http.StatusOK, map[string]string{
 		"ok":       "true",
-		"redirect": "/niwari/home?flash=" + url.QueryEscape(s.tr(r, "home.passkey.registered")),
+		"redirect": "/niwari/home/settings?flash=" + url.QueryEscape(s.tr(r, "home.passkey.registered")),
 	})
 }
 
@@ -300,7 +300,7 @@ func (s *Server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit(r.Context(), session.UserID, "passkey_deleted", session.UserID, session.User.Username, credential.DisplayName)
-	http.Redirect(w, r, "/niwari/home?flash="+url.QueryEscape(s.tr(r, "home.passkey.deleted")), http.StatusSeeOther)
+	http.Redirect(w, r, "/niwari/home/settings?flash="+url.QueryEscape(s.tr(r, "home.passkey.deleted")), http.StatusSeeOther)
 }
 
 // storePasskeyCeremony mints a random cookie token, stores the serialized

@@ -82,7 +82,7 @@ func TestManifestServedPubliclyAndLinked(t *testing.T) {
 	}
 	if manifest.Name != "Niwari" || manifest.ShortName != "Niwari" || manifest.StartURL != "/niwari/home" ||
 		manifest.Scope != "/" || manifest.Display != "standalone" ||
-		manifest.BackgroundColor != "#fafafa" || manifest.ThemeColor != "#ffffff" {
+		manifest.BackgroundColor != "#1A1A1E" || manifest.ThemeColor != "#1A1A1E" {
 		t.Fatalf("manifest fields = %+v", manifest)
 	}
 	icons := map[string]bool{}
@@ -214,7 +214,7 @@ func TestHomeAndAdminDeployScope(t *testing.T) {
 		strings.Contains(alicePage, `href="/niwari/admin"`) {
 		t.Fatalf("alice home deploy renders admin controls/links: %s", alicePage)
 	}
-	if !strings.Contains(alicePage, `class="nav-link active" href="/niwari/home/deploy" aria-current="page"`) {
+	if !strings.Contains(alicePage, `class="bottom-link active" href="/niwari/home/deploy" aria-current="page"`) {
 		t.Fatalf("home deploy nav is not marked active: %s", alicePage)
 	}
 

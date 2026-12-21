@@ -101,10 +101,13 @@ func TestPasskeyRegisterBeginOptions(t *testing.T) {
 	env := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) {}, enablePasskeys)
 	client := login(t, env, "admin", env.password)
 
-	_, home := doRequest(t, client, http.MethodGet, env.server.URL+"/niwari/home", nil)
-	csrf := csrfFrom(t, home)
+	_, settings := doRequest(t, client, http.MethodGet, env.server.URL+"/niwari/home/settings", nil)
+	if !strings.Contains(settings, `id="passkey-register-form"`) || !strings.Contains(settings, "/niwari/static/passkey.js") {
+		t.Fatalf("settings page did not render passkey management: %s", settings)
+	}
+	csrf := csrfFrom(t, settings)
 	if csrf == "" {
-		t.Fatal("no CSRF token found on the home page")
+		t.Fatal("no CSRF token found on the settings page")
 	}
 
 	resp, body := doRequest(t, client, http.MethodPost, env.server.URL+"/niwari/passkey/register/begin", url.Values{"csrf": {csrf}})
