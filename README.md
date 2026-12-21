@@ -329,6 +329,8 @@ eval "$(niwac env)"
 
 Both commands read the control API on the reserved `niwac.internal` host through the authenticated proxy. They show route names, hosts, secret names, paths, methods, approval mode, CA status and environment keys; they never read or print secret values. `niwac status` exits non-zero when the proxy is unreachable or the CA is missing, corrupt or does not match the proxy's CA.
 
+`NIWARI_LLM_NETWORK` (for example `niwari-llm` to reach Otari at `http://otari:8000/api/v1`) can be enabled together with `niwac`. The per-instance bridge network stays first in the container's Podman `--network` list, so `host.containers.internal` continues to reach the host proxy, while only `https_proxy`/`HTTPS_PROXY` point at `niwac`; plain HTTP LLM traffic goes directly over the shared network and is not sent to the proxy.
+
 ### Initial environment variables
 
 **`/niwari/env`** manages non-secret variables injected into every container of the logged-in user (for example `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`). Values are visible and editable; they are stored unencrypted, so do not put secrets here. Keys must match `[A-Za-z_][A-Za-z0-9_]*` (max 128 characters) and values must be a single line of at most 4096 characters. Gateway-owned names (`PATH`, `HOME`, `https_proxy`, `HTTPS_PROXY`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `NIWAC_CA_FILE`, `NIWARI_LLM_API_KEY`, `OPENCODE_*`, etc.) are reserved and rejected.

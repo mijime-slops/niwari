@@ -14,6 +14,8 @@ import (
 func TestSecretProxyAndInitialEnvInjectedIntoSpec(t *testing.T) {
 	m, db, rt, _ := newTestManager(t)
 	m.cfg.NiwacBin = "/opt/niwari/bin/niwac"
+	// Coexist with the shared Podman network used to reach the LLM gateway.
+	m.cfg.LLMNetwork = "niwari-llm"
 
 	cfg, err := secretproxy.ParseConfig([]byte(`
 [[secrets]]
@@ -96,6 +98,9 @@ approval = "once"
 	}
 	if spec.NiwacBin != "/opt/niwari/bin/niwac" {
 		t.Fatalf("NiwacBin = %q", spec.NiwacBin)
+	}
+	if spec.LLMNetwork != "niwari-llm" {
+		t.Fatalf("LLMNetwork = %q, want niwari-llm", spec.LLMNetwork)
 	}
 
 	var caFileFound bool

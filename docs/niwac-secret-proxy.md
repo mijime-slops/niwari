@@ -76,7 +76,8 @@ Grants are intentionally in memory: restarting `niwari` forgets them and pending
 
 - `https_proxy` / `HTTPS_PROXY` contain the per-user proxy URL.
 - `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NIWAC_CA_FILE` all point at `/etc/niwac-ca.pem`.
-- `no_proxy` / `NO_PROXY` include `localhost,127.0.0.1,::1` so loopback services inside the container do not try to use the host proxy.
+- `no_proxy` / `NO_PROXY` include `localhost,127.0.0.1,::1`, so loopback services inside the container do not try to use the host proxy.
+- `NIWARI_LLM_NETWORK` can be enabled at the same time: `createArgs` appends the shared network *after* the per-instance bridge network, so `host.containers.internal` still resolves through the unchanged first network while containers can resolve Otari on the shared network. Only `https_proxy`/`HTTPS_PROXY` point at `niwac`; plain HTTP LLM traffic such as `http://otari:8000/api/v1` is not sent through the proxy.
 - The CA certificate is written as a host config file with mode 0644 and mounted read-only at `/etc/niwac-ca.pem`. `runtime.ConfigFile.Mode` was added; existing config files default to 0600.
 - `NiwacBin` (from `NIWARI_NIWAC_BIN`, or auto-detected as the sibling `niwac` of the `niwari` executable) is validated as an absolute path without `:`/newlines and mounted read-only at `/usr/local/bin/niwac`. It is omitted from the spec JSON when empty so existing container hashes stay stable when the feature is not deployed.
 - The proxy validates the upstream TLS certificate with system roots. Tests replace the root pool with a loopback test CA.

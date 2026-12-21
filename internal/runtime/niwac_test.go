@@ -156,6 +156,50 @@ func TestValidateSpecRejectsUnsafeNiwacBin(t *testing.T) {
 	}
 }
 
+func TestCreateArgsKeepsProxySetupWithSharedLLMNetwork(t *testing.T) {
+	configDir := t.TempDir()
+	spec := Spec{
+		InstanceID: "ins_test", UserID: "usr_test", ServiceID: "svc_test", ServiceName: "opencode",
+		ContainerName: "niwari-opencode-test", VolumeName: "niwari-opencode-test-data", NetworkName: "niwari-opencode-test-net",
+		LLMNetwork: "niwari-llm", Image: "localhost/opencode:1", Port: 4096, Memory: "1g", CPUs: "1", PIDs: 128,
+		BackendPassword: "pw", ConfigDir: configDir, NiwacBin: "/opt/niwari/bin/niwac",
+		ConfigFiles: []ConfigFile{{Target: "/etc/niwac-ca.pem", Content: "CA-PEM", Mode: 0o644}},
+		Env: map[string]string{
+			"https_proxy":    "http://niwac:token@host.containers.internal:38127",
+			"GIT_SSL_CAINFO": "/etc/niwac-ca.pem",
+		},
+	}
+	args, err := createArgs(spec, "/data/workspace", filepath.Join(t.TempDir(), "env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The per-instance bridge stays first so Podman's host gateway for
+	// host.containers.internal is unchanged; the shared LLM network is extra.
+	networks := flagValues(args, "--network")
+	if len(networks) != 2 || networks[0] != spec.NetworkName || networks[1] != "niwari-llm" {
+		t.Fatalf("networks = %v", networks)
+	}
+	volumes := flagValues(args, "--volume")
+	if !containsString(volumes, "/opt/niwari/bin/niwac:"+NiwacBinContainerPath+":ro") {
+		t.Fatalf("niwac mount missing from %v", volumes)
+	}
+	if !containsString(volumes, filepath.Join(configDir, "config-0")+":/etc/niwac-ca.pem:ro") {
+		t.Fatalf("CA mount missing from %v", volumes)
+	}
+	envData, err := buildEnvData(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"https_proxy=http://niwac:token@host.containers.internal:38127",
+		"GIT_SSL_CAINFO=/etc/niwac-ca.pem",
+	} {
+		if !strings.Contains(envData, want) {
+			t.Fatalf("env file missing %q:\n%s", want, envData)
+		}
+	}
+}
+
 func containsString(list []string, want string) bool {
 	for _, item := range list {
 		if item == want {
