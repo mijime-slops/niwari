@@ -303,6 +303,23 @@ func (s *Server) requirePermissionCSRF(permission string, next http.HandlerFunc)
 	})
 }
 
+// requireAnyPermissionCSRF gates a form POST on any one permission, checking
+// the permission before the CSRF token like requirePermissionCSRF.
+func (s *Server) requireAnyPermissionCSRF(permissions []string, next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAnyPagePermission(permissions, func(w http.ResponseWriter, r *http.Request) {
+		session := sessionFrom(r)
+		if !s.validCSRF(r, session.CSRFToken) {
+			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
+			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.csrf_invalid")
+			s.render(w, r, http.StatusForbidden, "error.html", data)
+			return
+		}
+		next(w, r)
+	})
+}
+
 // requireAPIPermission gates a JSON endpoint. It answers 403 JSON so fetch/XHR
 // clients (shell, transfer) get a machine-readable refusal.
 func (s *Server) requireAPIPermission(permission string, next http.HandlerFunc) http.HandlerFunc {

@@ -22,7 +22,7 @@
   </div>
 </section>{{end}}
 
-{{if or .CanUserRead .CanRoleManage .CanUserManage}}<section class="card">
+{{if or .CanUserRead .CanRoleManage .CanUserManage .CanSecretAdmin}}<section class="card">
   <div class="section-head">
     <div><h2>{{.T "admin.users.heading"}}</h2></div>
     <span class="count-chip">{{.TF "admin.users.count" (len .Users)}}</span>

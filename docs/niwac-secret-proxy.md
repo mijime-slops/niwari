@@ -1,0 +1,105 @@
+# niwac: secret-injecting proxy and per-user initial environment
+
+This note records the design and trade-offs for the `niwac` companion added alongside the gateway. It covers how secrets are stored and injected, how approvals work, how the container environment is assembled, and the security assumptions.
+
+## Components
+
+| Component | Location | Responsibility |
+|---|---|---|
+| Gateway daemon | `cmd/niwari` | Loads `niwac.toml`, starts the proxy, passes the per-user proxy URL and CA into every container spec, serves the UI/API |
+| Proxy service | `internal/secretproxy` | Route allow-list, proxy authentication, CA/leaf certificates, header injection, approvals, control API, mandatory auditing |
+| Container CLI | `cmd/niwac` (`bin/niwac`) | `niwac status` and `niwac env`; talks only to the control API and never reads secrets |
+| Web UI/API | `internal/server/secrets.go` | Secret registration/overwrite/disable/enable/delete, approval decisions, initial environment CRUD, RBAC and UI audit entries |
+| Storage | `internal/store` | Encrypted `user_secrets` rows and plaintext `user_env_vars` rows; metadata queries never select ciphertext |
+| Container spec | `internal/manager`, `internal/runtime` | Injects proxy/CA/initial environment variables, CA config file (0644), and the `niwac` binary mount |
+
+No new third-party dependency was added: TOML uses the existing `github.com/pelletier/go-toml/v2`, encryption uses the existing `auth.Cipher` (AES-256-GCM), and the proxy/CLI use the Go standard library.
+
+## Request path and routing
+
+1. A container process uses `https_proxy`/`HTTPS_PROXY` with the per-user URL (`http://niwac:<token>@host.containers.internal:<port>`).
+2. The proxy authenticates the Basic token. Tokens are deterministic HMACs of the user ID keyed by a persisted random 32-byte `token.key` (0600); no per-user token table needs to be stored.
+3. `CONNECT host:port` is matched against configured routes. If no route has that host, the tunnel is refused (`403`) and audited. Otherwise the proxy terminates TLS with a leaf certificate for that host signed by the dedicated CA (ECDSA P-256, 10-year CA persisted in the state directory; CA key 0600, certificate 0644).
+4. Inside the tunnel, the HTTP request is matched by path and method against the host's routes. Requests that do not match are denied and audited. Dot segments, backslashes and control characters are rejected before matching so path normalization cannot escape an allow-list.
+5. After approval, the current secret ciphertext is loaded from the database, decrypted in memory, injected into the configured header using `format`, and forwarded upstream over a verified TLS connection using the system root store.
+6. Every proxied request writes a `secret_request` audit row; every denial writes `secret_proxy_denied`. Details contain the secret **name**, method, path, status and reason, never the value or injected header.
+
+Only HTTPS `CONNECT` is supported. Plain HTTP requests other than the reserved control API are denied. Host routes omit a port to match any port, or include `host:port` to require one; IPv6 literals must be bracketed.
+
+### Control API
+
+`niwac` from inside a container calls `http://niwac.internal/status` and `/env` through the proxy using the same authenticated proxy URL. The control API is scoped to the authenticated user:
+
+- `/status`: proxy OK flag, CA SHA-256 fingerprint, route metadata (name, secret name, host, paths, methods, approval) and the user's initial environment **keys**
+- `/env`: the user's initial environment key/value pairs
+
+The CLI compares the CA file fingerprint with the proxy's `/status` fingerprint and exits non-zero on a missing, corrupt or mismatched CA. The reserved control host bypasses route matching (so it works with an empty route config) but still requires proxy authentication and only serves `GET`/`HEAD`. It never returns a secret value.
+
+## Secrets: storage, registration, RBAC
+
+- Registered secrets live in `user_secrets` with `kind = "bearer"` and an AES-256-GCM ciphertext encrypted with the gateway `master.key`.
+- `GetUserSecret` / `ListUserSecrets` select metadata only. `GetUserSecretValue` is used only by the proxy service.
+- Registration validates the name (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`) and value (non-empty, one line, <= 16 KiB). The value is never logged, audited or included in an error.
+- A user with `secret.update` registers/overwrites for themselves; `secret.delete` deletes; `secret.update` toggles disable/enable. A user with `secret.admin` can do the same for another user from the admin account page, and can see/decide all pending approvals.
+- The target user can always disable or delete a secret registered for them by an administrator. The list shows an explicit "registered by administrator" badge and the registrant name.
+- Overwriting replaces the ciphertext, re-enables the entry, updates the registrant/provenance and clears approval grants. Disabling/deleting also clears grants.
+- Audit actions (`secret_register`, `secret_overwrite`, `secret_disable`, `secret_enable`, `secret_delete`) record actor, target user and secret name in the detail, never the value. After registration no UI, API or audit path returns the stored value.
+
+### `DefaultMember()` stays unchanged
+
+The existing built-in `member` role is generated from `perms.DefaultMember()` and is covered by a test asserting it matches the pre-role member abilities. Adding `secret.read/update/delete/admin` there would widen every existing member on upgrade, violating that invariant. Therefore secret self-service requires an explicit grant (custom role or per-user allow). The built-in `admin` role uses the wildcard, so it receives `secret.admin` and the other new permissions automatically.
+
+The initial environment screen (`/niwari/env`) is self-service for any authenticated user and does not require `secret.*`, because it holds non-secret configuration only.
+
+## Approvals
+
+- `approval = "none"` forwards without prompting.
+- `approval = "once"` holds the first request until a human approves it, then permits that user + route for `approval_window` (default 15 minutes). Concurrent requests for the same user + route share one pending entry.
+- `approval = "always"` creates a pending entry for every request.
+- Pending entries expire after `approval_timeout` (default 60 seconds), returning `504`; rejected requests return `403`; a client disconnect cancels the wait.
+- Pending metadata is kept in memory and rendered on `/niwari/secrets` (own requests, plus all requests for `secret.admin`). Decisions update grants and are audited (`secret_approval_approve` / `secret_approval_reject`).
+- After a decision, the proxy reloads the secret row and refuses the request if it was deleted or disabled in the meantime; an overwrite injects the new value. This avoids injecting a stale value after a waiting request is approved.
+
+Grants are intentionally in memory: restarting `niwari` forgets them and pending requests fail (the client retries). They are invalidated by overwrite, disable, delete or enable changes.
+
+## Initial environment variables
+
+- Stored in `user_env_vars` (plaintext) keyed by `(user_id, key)`.
+- Key syntax `[A-Za-z_][A-Za-z0-9_]*`, max 128; value single line, max 4096; values are shown verbatim in the UI.
+- Gateway/proxy-owned names are reserved and rejected: `HOME`, `PATH`, `TMPDIR`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, XDG directories, proxy variables, CA variables, `NIWARI_LLM_API_KEY`, `OPENCODE_PASSWORD`, `OPENCODE_CONFIG_CONTENT`, `NIWARI_PORT`, `NIWARI_PUBLIC_URL`, `NIWARI_TRUSTED_HOST`. The manager also skips reserved or malformed rows defensively if an older database contains them.
+- `specWithKey` loads the variables and injects them into the container env file alongside service defaults, then adds proxy/CA variables last so user variables cannot override them. Per-user variables apply to all services of that user.
+- **Restart semantics:** environment variables and config files are only applied when a container is created/started. `specHash` includes the env and CA file, so once a container is stopped, the next `Ensure` sees the changed hash, removes the old container and recreates it with the new environment while keeping the `/data` volume. A currently running container is not mutated; the UI and docs tell users to stop and restart the instance.
+- RBAC: users view/edit their own variables. Admins with `user.manage` can view and delete another user's variables on the account detail page. There is deliberately no admin edit endpoint; the admin form was removed to match "admins view/delete others' via `user.manage`". A request to the old `POST /niwari/admin/users/{id}/env` path returns `404`.
+- Audit entries `user_env_update` / `user_env_delete` include the key and target, not the value.
+
+## Container setup details
+
+- `https_proxy` / `HTTPS_PROXY` contain the per-user proxy URL.
+- `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NIWAC_CA_FILE` all point at `/etc/niwac-ca.pem`.
+- `no_proxy` / `NO_PROXY` include `localhost,127.0.0.1,::1` so loopback services inside the container do not try to use the host proxy.
+- The CA certificate is written as a host config file with mode 0644 and mounted read-only at `/etc/niwac-ca.pem`. `runtime.ConfigFile.Mode` was added; existing config files default to 0600.
+- `NiwacBin` (from `NIWARI_NIWAC_BIN`, or auto-detected as the sibling `niwac` of the `niwari` executable) is validated as an absolute path without `:`/newlines and mounted read-only at `/usr/local/bin/niwac`. It is omitted from the spec JSON when empty so existing container hashes stay stable when the feature is not deployed.
+- The proxy validates the upstream TLS certificate with system roots. Tests replace the root pool with a loopback test CA.
+
+## Audit
+
+Auditing is mandatory for proxied requests, so although `audit` is accepted in `niwac.toml` for readability, `audit = false` is rejected at startup. The `Route.Audit` field is always true.
+
+Recorded for proxied requests: user, secret name, host (target), method, path, upstream status (or denial reason/timeout/client cancellation). Not recorded: secret value, `Authorization`/injected header, request body, response body. Audit writes use a short detached context so a canceled client request still leaves a record.
+
+## Security assumptions and limitations
+
+- The proxy listens on `0.0.0.0:38127` by default so rootless containers can reach it through `host.containers.internal`. It authenticates every connection with the per-user token and denies non-control plain HTTP and unmatched CONNECT hosts. Host firewalls / tailnet ACLs should still restrict who can reach the port. Set `NIWARI_NIWAC_LISTEN` to narrow the bind address if needed, or change `NIWARI_NIWAC_ADVERTISE_HOST` if the container-to-host hostname differs.
+- The proxy URL embedded in container environment variables is a bearer credential for that user's proxy identity. Anything running inside the container can read it and use the proxy, but only within the configured routes and only with that user's own registered secrets. A user cannot use another user's secrets.
+- The dedicated CA private key (`ca-key.pem`) is as sensitive as the gateway's ability to issue trusted intercepted certificates. It is stored 0600 in a 0700 directory; do not copy it into containers. Losing state causes a new CA to be generated, and existing containers must be recreated to receive the new CA file.
+- The proxy terminates container TLS for allowed hosts, so it sees request headers/bodies in plaintext on the host (in memory). It must not log them; current code does not log request bodies, query strings are reduced to `URL.Path` in audit.
+- Path allow-lists are simple glob patterns (`*` matches any characters including `/`), not full URL policy. Use specific prefixes rather than `*` where possible.
+- Only HTTPS upstreams are supported; plain HTTP upstream requests are denied.
+- Loopback addresses bypass the proxy via `no_proxy`. Host loopback services are not reachable from rootless containers through the container's own `127.0.0.1`; this is to avoid breaking local services.
+- `niwac.toml` has no secrets and is safe to commit. The database and `master.key` are not.
+
+## Verification and known gaps
+
+- Unit/integration tests cover config parsing/strict validation, route matching (including traversal and IPv6), proxy injection/default deny, per-user isolation, proxy auth, control API scoping, encryption-at-rest, overwrite/disable/delete invalidation, approval once/window/always/timeout/reject/reload-after-decision, CA/token persistence across restart, UI/RBAC/audit flows, CLI output/failure modes, manager spec injection and runtime mount/mode/env-file behavior.
+- A real Podman container smoke test was not run in this environment because `podman` is not installed. The equivalent behavior was verified with a loopback HTTPS upstream and the real proxy service plus the built `niwac` binary; see the implementation report for the smoke-test evidence.
+- No deployment was performed.

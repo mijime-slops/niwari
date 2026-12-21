@@ -109,6 +109,70 @@
   <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/delete" class="inline" data-confirm-user="{{.AdminUser.Username}}" data-confirm-message="{{.TF "admin.users.delete_confirm" .AdminUser.Username}}"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button danger" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{.T "admin.action.delete"}}</span></button></form>
 </section>{{end}}
 
+{{if .CanSecretAdmin}}<section class="card">
+  <div class="section-head">
+    <div><h2>{{.T "admin.user.secrets.heading"}}</h2><p class="muted">{{.T "admin.user.secrets.sub"}}</p></div>
+    <span class="count-chip">{{len .AdminSecrets}}</span>
+  </div>
+  {{if .AdminSecrets}}
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr>
+      <th>{{.T "secrets.col.name"}}</th>
+      <th>{{.T "secrets.col.kind"}}</th>
+      <th>{{.T "secrets.col.registered_by"}}</th>
+      <th>{{.T "secrets.col.status"}}</th>
+      <th>{{.T "secrets.col.updated"}}</th>
+      <th>{{.T "secrets.col.actions"}}</th>
+    </tr></thead>
+    <tbody>{{range .AdminSecrets}}<tr>
+      <td><span class="mono-sm">{{.Name}}</span></td>
+      <td><span class="tag">{{.Kind}}</span></td>
+      <td>{{if .RegisteredByAdmin}}<span class="badge warn">{{$.T "secrets.registered_by_admin"}}</span>{{else}}<span class="badge">{{$.T "secrets.registered_by_self"}}</span>{{end}}{{if .RegisteredByName}} <span class="muted">{{.RegisteredByName}}</span>{{end}}</td>
+      <td>{{if .Disabled}}<span class="badge">{{$.T "secrets.status.disabled"}}</span>{{else}}<span class="badge active">{{$.T "secrets.status.active"}}</span>{{end}}</td>
+      <td><span class="ts">{{time .UpdatedAt}}</span></td>
+      <td class="actions">
+        {{if .Disabled}}<form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/secrets/{{.Name}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "secrets.action.enable"}}" aria-label="{{$.T "secrets.action.enable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{$.T "secrets.action.enable"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/secrets/{{.Name}}/disable" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "secrets.action.disable"}}" aria-label="{{$.T "secrets.action.disable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{$.T "secrets.action.disable"}}</span></button></form>{{end}}
+        <form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/secrets/{{.Name}}/delete" class="inline" data-confirm="{{$.T "secrets.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "secrets.action.delete"}}" aria-label="{{$.T "secrets.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "secrets.action.delete"}}</span></button></form>
+      </td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty">{{.T "admin.user.secrets.empty"}}</div>{{end}}
+  <div class="section-head"><div><h3>{{.T "admin.user.secrets.register_heading"}}</h3><p class="muted">{{.T "secrets.note.no_value"}}</p></div></div>
+  <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/secrets" class="create-form" autocomplete="off">
+    {{.CSRF}}
+    <label class="field"><span>{{.T "secrets.form.name"}}</span><input name="name" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" maxlength="64" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label class="field"><span>{{.T "secrets.form.kind"}}</span><select name="kind"><option value="bearer">{{.T "secrets.kind.bearer"}}</option></select></label>
+    <label class="field"><span>{{.T "secrets.form.value"}}</span><input name="value" type="password" maxlength="16384" required autocomplete="new-password" spellcheck="false"></label>
+    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="btn-label">{{.T "admin.user.secrets.register_submit"}}</span></button>
+  </form>
+</section>{{end}}
+
+{{if .CanUserManage}}<section class="card">
+  <div class="section-head">
+    <div><h2>{{.T "admin.user.env.heading"}}</h2><p class="muted">{{.T "admin.user.env.sub"}}</p></div>
+    <span class="count-chip">{{len .AdminEnvVars}}</span>
+  </div>
+  {{if .AdminEnvVars}}
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr>
+      <th>{{.T "env.col.key"}}</th>
+      <th>{{.T "env.col.value"}}</th>
+      <th>{{.T "env.col.updated"}}</th>
+      <th>{{.T "env.col.actions"}}</th>
+    </tr></thead>
+    <tbody>{{range .AdminEnvVars}}<tr>
+      <td><span class="mono-sm">{{.Key}}</span></td>
+      <td><span class="mono-sm">{{.Value}}</span></td>
+      <td><span class="ts">{{time .UpdatedAt}}</span></td>
+      <td class="actions">
+        <form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/env/{{.Key}}/delete" class="inline" data-confirm="{{$.T "env.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "env.action.delete"}}" aria-label="{{$.T "env.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "env.action.delete"}}</span></button></form>
+      </td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty">{{.T "admin.user.env.empty"}}</div>{{end}}
+  <p class="muted">{{.T "env.note_restart"}}</p>
+</section>{{end}}
+
 {{if .CanLogsView}}<section class="card">
   <div class="section-head">
     <div><h2>{{.T "admin.user.audit.heading"}}</h2></div>

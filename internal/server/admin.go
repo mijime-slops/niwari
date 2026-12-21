@@ -31,7 +31,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fillAdmin(r *http.Request, data *viewData) {
 	ctx := r.Context()
 	session := sessionFrom(r)
-	canUsers := sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage)
+	canUsers := sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin)
 	if canUsers {
 		data.Users, _ = s.store.ListUsers(ctx)
 		data.Instances, _ = s.store.ListInstanceViews(ctx)
@@ -132,6 +132,22 @@ func (s *Server) fillAdminUser(r *http.Request, data *viewData, user *store.User
 	}
 	if sessionCan(session, perms.RoleManage) {
 		s.fillUserPermissionEditor(r, data, user)
+	}
+	if sessionCan(session, perms.SecretAdmin) {
+		secrets, err := s.store.ListUserSecrets(ctx, user.ID)
+		if err != nil {
+			s.log.Warn("list target secrets failed", "user", user.ID, "error", err)
+		} else {
+			data.AdminSecrets = s.secretRows(ctx, secrets)
+		}
+	}
+	if sessionCan(session, perms.UserManage) {
+		vars, err := s.store.ListUserEnvVars(ctx, user.ID)
+		if err != nil {
+			s.log.Warn("list target environment failed", "user", user.ID, "error", err)
+		} else {
+			data.AdminEnvVars = vars
+		}
 	}
 }
 
@@ -695,6 +711,9 @@ func auditTargetKind(action string) string {
 	case action == "csrf_reject":
 		return "path"
 	case strings.HasPrefix(action, "user_"),
+		strings.HasPrefix(action, "secret_register"), strings.HasPrefix(action, "secret_overwrite"),
+		action == "secret_disable", action == "secret_enable", action == "secret_delete",
+		action == "secret_approval_approve", action == "secret_approval_reject",
 		action == "login", action == "logout", action == "password_setup",
 		action == "admin_instance_access", action == "admin_instance_access_end",
 		action == "passkey_registered", action == "passkey_deleted", action == "passkey_login":
@@ -707,9 +726,9 @@ func auditTargetKind(action string) string {
 
 func auditTone(action string) string {
 	switch action {
-	case "user_disable", "user_delete", "instance_delete", "instance_retention_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete":
+	case "user_disable", "user_delete", "instance_delete", "instance_retention_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete", "secret_delete", "secret_proxy_denied", "secret_approval_reject":
 		return "danger"
-	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update":
+	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update", "secret_register", "secret_overwrite", "secret_approval_approve":
 		return "accent"
 	}
 	return ""

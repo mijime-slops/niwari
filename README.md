@@ -155,11 +155,14 @@ The examples assume the repository is checked out at `~/src/niwari`; substitute 
 
 ```bash
 cd ~/src/niwari
-make build   # builds bin/niwari and bin/unitgate
+make build   # builds bin/niwari, bin/niwac, and bin/unitgate
 # To build individually:
 # go build -o bin/niwari ./cmd/niwari
+# go build -o bin/niwac ./cmd/niwac
 # go build -o bin/unitgate ./cmd/unitgate
 ```
+
+`niwari serve` looks for `niwac` next to the `niwari` executable by default; set `NIWARI_NIWAC_BIN` to override the host path mounted into containers at `/usr/local/bin/niwac`.
 
 If Go is not installed, install it with mise as follows:
 
@@ -244,8 +247,10 @@ Niwari keeps runtime configuration, secrets, and mutable state outside the repos
 |---|---|---|
 | `~/.config/niwari/gateway.env` | 0600 | Process environment for `niwari.service`: `NIWARI_BASE_URL`, LLM/Otari endpoints and credentials, `NIWARI_OTARI_MASTER_KEY`, `NIWARI_OTARI_SIGNIN_PASSWORD`, etc. `deploy/otari-model-sync.py` also reads this file |
 | `~/.config/niwari/services.toml` | Recommended 0600 | Service definitions. Container `env` can contain secrets; keep proxy Basic-auth passwords in `gateway.env` and reference them with `password_env` instead of writing them here |
-| `~/.local/share/niwari/master.key` | Auto-created 0600 | Random 32-byte AES key used to encrypt backend credentials and per-user LLM keys stored in `gateway.db` |
-| `~/.local/share/niwari/gateway.db` | 0600 | SQLite database: users, sessions, roles, audit log, deploy requests, encrypted credentials and per-user LLM keys |
+| `~/.config/niwari/niwac.toml` | 0644 | Secret-proxy route allow-list (TOML). Holds secret **names**, hosts, paths, methods and approval mode — never secret values — so it is safe to commit |
+| `~/.local/share/niwari/master.key` | Auto-created 0600 | Random 32-byte AES key used to encrypt backend credentials, per-user LLM keys and registered secret values stored in `gateway.db` |
+| `~/.local/share/niwari/gateway.db` | 0600 | SQLite database: users, sessions, roles, audit log, deploy requests, encrypted credentials, registered secrets and per-user LLM keys |
+| `~/.local/share/niwari/niwac/` | Auto-created 0700 | Dedicated `niwac` proxy CA, per-user proxy token key, and pending/approved state (grants are in memory). `ca.pem` is 0644; `ca-key.pem` and `token.key` are 0600. Back up `ca-key.pem` if containers should keep trusting the same CA across host rebuilds |
 | `~/.config/niwari/`, `~/.local/share/niwari/` | 0700 | Configuration and data directories; keep them readable only by the gateway's Unix user |
 
 - `NIWARI_MASTER_KEY` can point to a different master-key path; the key is generated on first start if missing and must be exactly 32 bytes. Back up `master.key` together with `gateway.db`: without the key, encrypted entries in the database cannot be decrypted.
@@ -254,6 +259,83 @@ Niwari keeps runtime configuration, secrets, and mutable state outside the repos
 - If the optional `unitgate` integration is used, its caller tokens and its `master.key`/`secrets.dat` live under `~/.config/unitgate/` and `~/.local/share/unitgate/` (0600/0700). The Niwari caller deliberately has no secret-store capabilities; see [`deploy/unitgate/README.md`](deploy/unitgate/README.md).
 - Do not place secrets in `NIWARI_SHARED_DIR`; it is mounted read-only into every user's containers.
 - If you keep setup outputs (such as admin/operator notes) on disk, store them at mode 0600 outside the repository. Rotate credentials by updating `gateway.env`, restarting the service, and, for LLM keys, recreating affected containers as needed.
+
+## Secret-injecting proxy (`niwac`) and initial environment
+
+Niwari runs a host-side HTTPS-inspecting proxy, `niwac`, that adds registered secrets to allow-listed requests from containers. It is **not** a general egress proxy: only requests matching a configured route are forwarded, and everything else is denied.
+
+### Route configuration (`niwac.toml`)
+
+`~/.config/niwari/niwac.toml` (override with `NIWARI_NIWAC_CONFIG`) describes secret names and routes, never secret values, so it is safe to commit:
+
+```toml
+approval_timeout = "60s"   # how long a request waits for a human decision
+approval_window  = "15m"   # how long a "once" approval remains valid
+
+[[secrets]]
+name = "api_token"
+kind = "bearer"            # only "bearer" is currently supported
+
+[[routes]]
+name = "example-api"
+secret = "api_token"
+host = "api.example.test"  # host[:port]; port omitted matches any port
+paths = ["/v1/*"]          # "*" wildcard; absolute path per pattern
+methods = ["GET", "POST"]
+inject = { header = "Authorization", format = "Bearer {secret}" }
+approval = "none"          # "none", "once", or "always"
+audit = true               # accepted for clarity; auditing is mandatory
+```
+
+- A missing config file is valid and denies all requests.
+- Unknown TOML fields, unknown secrets, invalid hosts/paths/methods and `audit = false` are rejected at startup.
+- Path matching rejects dot segments and backslashes before matching, so `/v1/../other` cannot slip past a `/v1/*` allow-list.
+- Only HTTPS `CONNECT` tunnels are proxied. Plain HTTP requests (except the reserved control API) and unmatched hosts, paths or methods receive `403`.
+- Each allowed host gets a short-lived leaf certificate signed by `niwac`'s dedicated CA in the state directory, and the upstream connection is verified against the system root store.
+
+### Registering and managing secrets
+
+- Users with `secret.read` open **`/niwari/secrets`** to see names, kind, status, registration time, and whether each entry was registered by the user or an administrator. Values are never shown or downloadable.
+- Users with `secret.update` can register or overwrite a secret and disable/enable it; `secret.delete` can delete it. The default `member` role has no `secret.*` permission, so grant these explicitly (the built-in admin role has them via `*`).
+- An administrator with `secret.admin` can register, disable/enable, or delete a secret for another user from `/niwari/admin/users/<id>`. The target user sees the "registered by administrator" provenance and can disable or delete the entry themselves.
+- Values are encrypted at rest with AES-256-GCM using `master.key`; after registration nobody — not the owner, not an administrator — can read the value back. Overwriting replaces the ciphertext (and re-enables the entry). Registration, overwrite, enable/disable, deletion and approval decisions are audited with actor, target, secret name and time, never the value.
+- `secret.update` also lets the owner decide pending approvals for their own secret; `secret.admin` can decide all pending approvals. `secret.read` alone is metadata-only.
+
+### Approvals
+
+| `approval` | Behavior |
+|---|---|
+| `none` | The injected request is forwarded without prompting |
+| `once` | The first request waits for an approval in `/niwari/secrets`; after approval that user+route combination is allowed without prompting for `approval_window` |
+| `always` | Every request waits for its own decision |
+
+A pending request is held up to `approval_timeout`, then returns `504`. Rejection returns `403`. Overwriting, disabling or deleting the secret invalidates existing grants and pending requests reload the current secret after the decision, so a stale value is never injected. The proxy is default-deny and audits every proxied request (`secret_request`) and denial (`secret_proxy_denied`) with user, secret name, host, method, path and upstream status; secret values and injected headers are never recorded.
+
+### Container environment and the `niwac` CLI
+
+Containers receive:
+
+- `https_proxy` and `HTTPS_PROXY` pointing at the per-user proxy URL (token embedded)
+- `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `NIWAC_CA_FILE` pointing at `/etc/niwac-ca.pem`
+- `no_proxy` / `NO_PROXY` for loopback addresses so local services are not sent to the proxy
+
+`bin/niwac` is mounted read-only at `/usr/local/bin/niwac`. Inside a container:
+
+```bash
+niwac status   # proxy reachability, CA fingerprint match, visible routes and env keys
+niwac env      # shell export lines for the proxy/CA and the user's initial variables
+eval "$(niwac env)"
+```
+
+Both commands read the control API on the reserved `niwac.internal` host through the authenticated proxy. They show route names, hosts, secret names, paths, methods, approval mode, CA status and environment keys; they never read or print secret values. `niwac status` exits non-zero when the proxy is unreachable or the CA is missing, corrupt or does not match the proxy's CA.
+
+### Initial environment variables
+
+**`/niwari/env`** manages non-secret variables injected into every container of the logged-in user (for example `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`). Values are visible and editable; they are stored unencrypted, so do not put secrets here. Keys must match `[A-Za-z_][A-Za-z0-9_]*` (max 128 characters) and values must be a single line of at most 4096 characters. Gateway-owned names (`PATH`, `HOME`, `https_proxy`, `HTTPS_PROXY`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `NIWAC_CA_FILE`, `NIWARI_LLM_API_KEY`, `OPENCODE_*`, etc.) are reserved and rejected.
+
+Changes apply when a container is next created or started. A running container keeps its old environment: stop the instance and start it again (the gateway recreates it with the new values while keeping its volume). Administrators with `user.manage` can view and delete another user's initial variables on that account's detail page; only the user edits their own list. `user_env_update` / `user_env_delete` audit entries record the key and target, not the value.
+
+See [`docs/niwac-secret-proxy.md`](docs/niwac-secret-proxy.md) for design decisions, RBAC trade-offs and security assumptions.
 
 ## Creating users
 
@@ -298,12 +380,13 @@ Deny always wins. Unknown values outside the catalog are ignored, so stale rows 
 | `user.read` | View the user list and details |
 | `user.manage` | Create users, issue setup URLs, enable/disable/delete users |
 | `role.manage` | Manage roles, assign roles to users, and set per-user overrides |
-| `secret.read` | Read secrets |
-| `secret.update` | Update secrets |
-| `secret.delete` | Delete secrets |
+| `secret.read` | View registered secret names, metadata and provenance (never values) |
+| `secret.update` | Register/overwrite, disable/enable, and approve uses of your own registered secrets; with per-user grants, self-service |
+| `secret.delete` | Delete your own registered secrets |
+| `secret.admin` | Administrator capability: register, disable/enable and delete secrets for another user, and view/decide all pending proxy approvals. Never reveals values |
 | `service.open` | Use home service cards and the proxy |
 
-`deploy.*` is used by the deployment integration. `secret.*` is defined for secret management, but Niwari's current screens and APIs do not provide operations to read, update, or delete secrets. The `unitgate` secret store is not exposed to the Niwari adapter and is managed with separate capabilities and ACLs.
+`deploy.*` is used by the deployment integration. `secret.read` / `secret.update` / `secret.delete` control a user's **own** secrets in the `/niwari/secrets` screen; `secret.admin` lets an administrator manage secrets on another account's detail page. The default `member` role does not include any `secret.*` permission (keeping existing role semantics), so an administrator must grant them explicitly before a member can self-register secrets. The initial environment-variable screen `/niwari/env` is self-service for every authenticated user and needs no `secret.*` grant. The `unitgate` secret store remains separate and is not exposed to the Niwari adapter.
 
 ### Built-in roles (migration)
 
@@ -514,6 +597,11 @@ Notes:
 | `NIWARI_CPUS` | `2` | CPU limit per container |
 | `NIWARI_PIDS` | `512` | PID limit per container |
 | `NIWARI_SERVICES_FILE` | `~/.config/niwari/services.toml` | Service definition file (TOML; built-in defaults when omitted) |
+| `NIWARI_NIWAC_CONFIG` | `~/.config/niwari/niwac.toml` | `niwac` route configuration file (TOML). Missing file = deny all routes |
+| `NIWARI_NIWAC_LISTEN` | `0.0.0.0:38127` | `niwac` secret-proxy listen address (containers reach the host through `host.containers.internal`) |
+| `NIWARI_NIWAC_ADVERTISE_HOST` | `host.containers.internal` | Host name embedded in per-user `https_proxy` URLs handed to containers |
+| `NIWARI_NIWAC_STATE_DIR` | `~/.local/share/niwari/niwac` | State directory for the dedicated CA and proxy token key (0700) |
+| `NIWARI_NIWAC_BIN` | Sibling `niwac` next to the `niwari` executable | Host path of the `niwac` CLI mounted read-only at `/usr/local/bin/niwac` in every container |
 | `NIWARI_DEPLOY_SOCKET` | Unset | Unix socket of the host-side `unitgate` (generic core in the same repository). Deployment integration is completely disabled when unset |
 | `NIWARI_DEPLOY_TOKEN_FILE` | Unset | Token file for `unitgate`'s `niwari` caller (0600). Required when the socket is set |
 | `NIWARI_DEPLOY_CALLER` | `niwari` | Caller name presented to `unitgate` |

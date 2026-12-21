@@ -26,6 +26,9 @@ import (
 
 const runtimeSpecVersion = "3"
 
+// NiwacBinContainerPath is where an optional host niwac CLI is mounted.
+const NiwacBinContainerPath = "/usr/local/bin/niwac"
+
 // filePartPrefix marks the in-flight temp files of WriteFile. tee writes
 // the stream to <dir>/.niwari-part-<rand> and mv renames it over the
 // target only after a complete write, so an aborted or oversized upload
@@ -182,6 +185,9 @@ func createArgs(spec Spec, workdir, envPath string) ([]string, error) {
 	if spec.SharedDir != "" {
 		args = append(args, "--volume", spec.SharedDir+":/mnt/shared:ro")
 	}
+	if spec.NiwacBin != "" {
+		args = append(args, "--volume", spec.NiwacBin+":"+NiwacBinContainerPath+":ro")
+	}
 	for _, mount := range spec.Mounts {
 		args = append(args, "--volume", mount.Host+":"+mount.Target)
 	}
@@ -190,8 +196,15 @@ func createArgs(spec Spec, workdir, envPath string) ([]string, error) {
 		if err := os.MkdirAll(spec.ConfigDir, 0o700); err != nil {
 			return nil, fmt.Errorf("create config directory: %w", err)
 		}
-		if err := os.WriteFile(hostPath, []byte(file.Content), 0o600); err != nil {
+		mode := os.FileMode(file.Mode)
+		if file.Mode == 0 {
+			mode = 0o600
+		}
+		if err := os.WriteFile(hostPath, []byte(file.Content), mode); err != nil {
 			return nil, fmt.Errorf("write config file: %w", err)
+		}
+		if err := os.Chmod(hostPath, mode); err != nil {
+			return nil, fmt.Errorf("set config file mode: %w", err)
 		}
 		args = append(args, "--volume", hostPath+":"+file.Target+":ro")
 	}
@@ -447,6 +460,19 @@ func buildEnvData(spec Spec) (string, error) {
 		lines = append(lines, "OPENCODE_CONFIG_CONTENT="+string(inlineConfig))
 		if spec.LLMBaseURL != "" {
 			lines = append(lines, "NIWARI_LLM_API_KEY="+spec.LLMAPIKey)
+		}
+	}
+	// Extra environment (proxy settings, initial user variables, per-user
+	// credentials) applies to basic-auth services too. Sorted for a stable
+	// env file.
+	if len(spec.Env) > 0 {
+		keys := make([]string, 0, len(spec.Env))
+		for key := range spec.Env {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			lines = append(lines, key+"="+spec.Env[key])
 		}
 	}
 	return strings.Join(lines, "\n") + "\n", nil

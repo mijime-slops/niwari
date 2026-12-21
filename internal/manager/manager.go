@@ -15,6 +15,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/ids"
 	"github.com/mijime-slops/niwari/internal/llmkey"
 	"github.com/mijime-slops/niwari/internal/runtime"
+	"github.com/mijime-slops/niwari/internal/secretproxy"
 	"github.com/mijime-slops/niwari/internal/store"
 	"github.com/mijime-slops/niwari/internal/telemetry"
 )
@@ -26,6 +27,9 @@ type Manager struct {
 	cfg     config.Config
 	keys    llmkey.Provider
 	log     *slog.Logger
+	// secretProxy supplies per-user proxy URLs and the CA certificate for
+	// containers. nil keeps the secret proxy feature disconnected.
+	secretProxy *secretproxy.Service
 
 	// locks holds one lifecycle lock per instance, so a slow cold start
 	// for one instance does not stall every other user. Entries are never
@@ -100,6 +104,18 @@ func NewWithKeys(db *store.DB, rt runtime.Runtime, cipher *auth.Cipher, cfg conf
 		store: db, runtime: rt, cipher: cipher, cfg: cfg, keys: keys, log: logger,
 		locks: make(map[string]*sync.Mutex), active: make(map[string]int), endpoints: make(map[string]string), tokens: make(map[string]string), lastTouch: make(map[string]time.Time),
 	}
+}
+
+// SetSecretProxy connects the running niwac proxy so new container specs
+// receive its per-user URL, CA and justification. Call it before serving.
+func (m *Manager) SetSecretProxy(proxy *secretproxy.Service) {
+	m.secretProxy = proxy
+}
+
+// EncryptSecret seals a registered secret value with the gateway master key.
+// Only ciphertext is stored; the plaintext is never returned to a client.
+func (m *Manager) EncryptSecret(value string) (string, error) {
+	return m.cipher.Encrypt(value)
 }
 
 // instanceLock returns the lifecycle lock for one instance.
@@ -893,12 +909,43 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 	for _, mount := range def.Mounts {
 		mounts = append(mounts, runtime.Mount{Host: mount.Host, Target: mount.Target})
 	}
-	env := make(map[string]string, len(def.Env)+1)
+	env := make(map[string]string, len(def.Env)+8)
 	for key, value := range def.Env {
 		env[key] = value
 	}
+	// Per-user initial environment variables apply to every instance of the
+	// user and are injected at container create/start. Reserved gateway keys
+	// are skipped even if an older row exists.
+	if userEnv, err := m.store.ListUserEnvVars(ctx, instance.UserID); err != nil {
+		m.log.Warn("load user initial environment failed", "user", instance.UserID, "error", err)
+	} else {
+		for _, v := range userEnv {
+			if secretproxy.ReservedUserEnvKey(v.Key) || secretproxy.ValidateUserEnvVar(v.Key, v.Value) != nil {
+				continue
+			}
+			env[v.Key] = v.Value
+		}
+	}
 	if llmKey != "" {
 		env["NIWARI_LLM_API_KEY"] = llmKey
+	}
+	if m.secretProxy != nil {
+		if proxyURL := m.secretProxy.ClientURL(instance.UserID); proxyURL != "" {
+			env["https_proxy"] = proxyURL
+			env["HTTPS_PROXY"] = proxyURL
+			env["GIT_SSL_CAINFO"] = secretproxy.CAContainerPath
+			env["SSL_CERT_FILE"] = secretproxy.CAContainerPath
+			env["CURL_CA_BUNDLE"] = secretproxy.CAContainerPath
+			env["REQUESTS_CA_BUNDLE"] = secretproxy.CAContainerPath
+			env["NODE_EXTRA_CA_CERTS"] = secretproxy.CAContainerPath
+			env["NIWAC_CA_FILE"] = secretproxy.CAContainerPath
+			// Local loopback services must not be sent through the host
+			// proxy; every other destination stays subject to the route
+			// allow-list.
+			env["no_proxy"] = "localhost,127.0.0.1,::1"
+			env["NO_PROXY"] = "localhost,127.0.0.1,::1"
+			configFiles = append(configFiles, runtime.ConfigFile{Target: secretproxy.CAContainerPath, Content: string(m.secretProxy.CAPEM()), Mode: 0o644})
+		}
 	}
 	return runtime.Spec{
 		InstanceID: instance.ID, UserID: instance.UserID, ServiceID: instance.ServiceID, ServiceName: service.Name,
@@ -914,6 +961,7 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 		LLMNetwork:              m.cfg.LLMNetwork,
 		OpenCodeWorktreeDir:     m.cfg.OpenCodeWorktreeDir,
 		OpenCodeDisableTerminal: m.cfg.OpenCodeDisableTerminal,
+		NiwacBin:                m.cfg.NiwacBin,
 		BaseURL:                 m.cfg.BaseURL, ConfigDir: filepath.Join(filepath.Dir(m.cfg.DBPath), "instances", instance.ID), SharedDir: m.cfg.SharedDir,
 		Memory: m.cfg.Memory, CPUs: m.cfg.CPUs, PIDs: m.cfg.PIDs,
 	}, nil

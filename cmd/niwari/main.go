@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/llmkey"
 	"github.com/mijime-slops/niwari/internal/manager"
 	"github.com/mijime-slops/niwari/internal/runtime"
+	"github.com/mijime-slops/niwari/internal/secretproxy"
 	"github.com/mijime-slops/niwari/internal/server"
 	"github.com/mijime-slops/niwari/internal/store"
 	"github.com/mijime-slops/niwari/internal/telemetry"
@@ -63,11 +65,23 @@ func serve(cfg config.Config) error {
 	fs.DurationVar(&cfg.StoppedRetention, "stopped-retention", cfg.StoppedRetention, "time to keep stopped containers before deleting them (0 disables)")
 	fs.BoolVar(&cfg.CookieSecure, "cookie-secure", cfg.CookieSecure, "set Secure on session cookie")
 	fs.StringVar(&cfg.ServicesFile, "services", cfg.ServicesFile, "services config file (TOML)")
+	fs.StringVar(&cfg.NiwacConfigPath, "niwac-config", cfg.NiwacConfigPath, "niwac secret proxy config file (TOML)")
+	fs.StringVar(&cfg.NiwacListenAddr, "niwac-listen", cfg.NiwacListenAddr, "niwac secret proxy listen address")
+	fs.StringVar(&cfg.NiwacStateDir, "niwac-state-dir", cfg.NiwacStateDir, "niwac CA and token state directory")
+	fs.StringVar(&cfg.NiwacBin, "niwac-bin", cfg.NiwacBin, "host path of the niwac CLI mounted into containers")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
 	}
 	if err := config.LoadServices(&cfg); err != nil {
 		return err
+	}
+	if strings.TrimSpace(cfg.NiwacBin) == "" {
+		if exe, err := os.Executable(); err == nil {
+			candidate := filepath.Join(filepath.Dir(exe), "niwac")
+			if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
+				cfg.NiwacBin = candidate
+			}
+		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -127,6 +141,27 @@ func serve(cfg config.Config) error {
 		}
 	}
 	m := manager.NewWithKeys(db, rt, cipher, cfg, keys, logger)
+	secretCfg, err := secretproxy.LoadConfig(cfg.NiwacConfigPath)
+	if err != nil {
+		return err
+	}
+	proxy, err := secretproxy.NewService(secretCfg, secretproxy.Options{
+		StateDir:      cfg.NiwacStateDir,
+		ListenAddr:    cfg.NiwacListenAddr,
+		AdvertiseHost: cfg.NiwacAdvertiseHost,
+	}, db, cipher, logger)
+	if err != nil {
+		return err
+	}
+	if err := proxy.Start(context.Background()); err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = proxy.Close(shutdownCtx)
+	}()
+	m.SetSecretProxy(proxy)
 	if err := m.Reconcile(context.Background()); err != nil {
 		logger.Warn("initial reconcile failed", "error", err)
 	}
@@ -134,6 +169,7 @@ func serve(cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	srv.SetSecretProxy(proxy)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go m.RunIdleReaper(ctx)

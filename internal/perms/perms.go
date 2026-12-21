@@ -51,6 +51,7 @@ const (
 	SecretRead   = "secret.read"
 	SecretUpdate = "secret.update"
 	SecretDelete = "secret.delete"
+	SecretAdmin  = "secret.admin"
 
 	ServiceOpen = "service.open"
 )
@@ -102,6 +103,7 @@ var catalog = []Definition{
 	{ID: SecretRead, Group: GroupSecret},
 	{ID: SecretUpdate, Group: GroupSecret},
 	{ID: SecretDelete, Group: GroupSecret},
+	{ID: SecretAdmin, Group: GroupSecret},
 
 	{ID: ServiceOpen, Group: GroupService},
 }

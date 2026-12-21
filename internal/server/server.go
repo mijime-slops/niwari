@@ -27,6 +27,7 @@ import (
 	"github.com/mijime-slops/niwari/internal/llmkey"
 	"github.com/mijime-slops/niwari/internal/manager"
 	"github.com/mijime-slops/niwari/internal/perms"
+	"github.com/mijime-slops/niwari/internal/secretproxy"
 	"github.com/mijime-slops/niwari/internal/store"
 	"github.com/mijime-slops/niwari/internal/telemetry"
 )
@@ -79,6 +80,7 @@ type Server struct {
 
 	trustedProxies []netip.Prefix
 	deployClient   *deploy.Client
+	secretProxy    *secretproxy.Service
 }
 
 type rateEntry struct {
@@ -146,6 +148,16 @@ type viewData struct {
 
 	// Authorization. These mirror the session's resolved permission set so
 	// templates only decide what to draw; every endpoint checks again.
+	CanSecretRead       bool
+	CanSecretUpdate     bool
+	CanSecretDelete     bool
+	CanSecretAdmin      bool
+	NavSecrets          bool
+	Secrets             []secretRow
+	PendingApprovals    []approvalRow
+	EnvVars             []store.UserEnvVar
+	AdminSecrets        []secretRow
+	AdminEnvVars        []store.UserEnvVar
 	CanUserRead         bool
 	CanUserManage       bool
 	CanRoleManage       bool
@@ -225,7 +237,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		"hasPrefix": strings.HasPrefix,
 	}
 	templates := make(map[string]*template.Template)
-	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "admin_roles.html", "error.html", "transfer.html", "deploy.html"} {
+	for _, name := range []string{"login.html", "setup.html", "home.html", "admin.html", "admin_user.html", "admin_roles.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
 		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/admin_nav.html", "templates/perm.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -280,6 +292,16 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/login", s.handleLogin)
 	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
 	mux.HandleFunc("GET /niwari/home", s.requireUser(s.handleHome))
+	mux.HandleFunc("GET /niwari/secrets", s.requireAnyPagePermission([]string{perms.SecretRead, perms.SecretUpdate, perms.SecretDelete, perms.SecretAdmin}, s.handleSecretsPage))
+	mux.HandleFunc("POST /niwari/secrets", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretRegisterSelf))
+	mux.HandleFunc("POST /niwari/secrets/{name}/disable", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretDisableSelf))
+	mux.HandleFunc("POST /niwari/secrets/{name}/enable", s.requirePermissionCSRF(perms.SecretUpdate, s.handleSecretEnableSelf))
+	mux.HandleFunc("POST /niwari/secrets/{name}/delete", s.requirePermissionCSRF(perms.SecretDelete, s.handleSecretDeleteSelf))
+	mux.HandleFunc("POST /niwari/secrets/approvals/{id}/approve", s.requireAnyPermissionCSRF([]string{perms.SecretUpdate, perms.SecretAdmin}, s.handleApprovalApprove))
+	mux.HandleFunc("POST /niwari/secrets/approvals/{id}/reject", s.requireAnyPermissionCSRF([]string{perms.SecretUpdate, perms.SecretAdmin}, s.handleApprovalReject))
+	mux.HandleFunc("GET /niwari/env", s.requireUser(s.handleEnvPage))
+	mux.HandleFunc("POST /niwari/env", s.requireUser(s.requireCSRF(s.handleEnvSaveSelf)))
+	mux.HandleFunc("POST /niwari/env/{key}/delete", s.requireUser(s.requireCSRF(s.handleEnvDeleteSelf)))
 	mux.HandleFunc("GET "+transferPagePath, s.requirePagePermission(perms.TransferList, s.handleTransferPage))
 	if s.webauthn != nil {
 		mux.HandleFunc("POST /niwari/passkey/register/begin", s.requireUser(s.requireCSRF(s.handlePasskeyRegisterBegin)))
@@ -307,20 +329,26 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("GET /niwari/transfer", s.requireUser(s.requireAPIPermission(perms.TransferList, s.handleTransferList)))
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
-	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView}, s.handleAdmin))
+	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView, perms.SecretAdmin}, s.handleAdmin))
 	mux.HandleFunc("GET /niwari/admin/roles", s.requirePagePermission(perms.RoleManage, s.handleRoles))
 	mux.HandleFunc("GET /niwari/admin/roles/new", s.requirePagePermission(perms.RoleManage, s.handleRoleNew))
 	mux.HandleFunc("POST /niwari/admin/roles", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleCreate))
 	mux.HandleFunc("GET /niwari/admin/roles/{id}", s.requirePagePermission(perms.RoleManage, s.handleRoleEdit))
 	mux.HandleFunc("POST /niwari/admin/roles/{id}", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleUpdate))
 	mux.HandleFunc("POST /niwari/admin/roles/{id}/delete", s.requirePermissionCSRF(perms.RoleManage, s.handleRoleDelete))
-	mux.HandleFunc("GET /niwari/admin/users/{id}", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage}, s.handleAdminUser))
+	mux.HandleFunc("GET /niwari/admin/users/{id}", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin}, s.handleAdminUser))
 	mux.HandleFunc("POST /niwari/admin/users", s.requirePermissionCSRF(perms.UserManage, s.handleCreateUser))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/setup", s.requirePermissionCSRF(perms.UserManage, s.handleUserSetup))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/disable", s.requirePermissionCSRF(perms.UserManage, s.handleUserDisable))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/enable", s.requirePermissionCSRF(perms.UserManage, s.handleUserEnable))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/delete", s.requirePermissionCSRF(perms.UserManage, s.handleUserDelete))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/roles", s.requirePermissionCSRF(perms.RoleManage, s.handleUserPermissions))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/secrets", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminSecretRegister))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/secrets/{name}/disable", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminSecretDisable))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/secrets/{name}/enable", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminSecretEnable))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/secrets/{name}/delete", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminSecretDelete))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/env", http.NotFound)
+	mux.HandleFunc("POST /niwari/admin/users/{id}/env/{key}/delete", s.requirePermissionCSRF(perms.UserManage, s.handleAdminEnvDelete))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/start", s.requirePermissionCSRF(perms.InstanceStart, s.handleInstanceStart))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/stop", s.requirePermissionCSRF(perms.InstanceStop, s.handleInstanceStop))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/delete", s.requirePermissionCSRF(perms.InstanceDelete, s.handleInstanceDelete))
@@ -410,7 +438,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func isGatewayPage(path string) bool {
-	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || path == transferPagePath || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/deploy") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
+	return path == "/healthz" || path == "/niwari/healthz" || path == "/niwari/lang" || path == "/niwari/login" || path == "/niwari/setup" || path == "/niwari/logout" || path == "/niwari/home" || path == "/niwari/env" || strings.HasPrefix(path, "/niwari/env/") || strings.HasPrefix(path, "/niwari/secrets") || path == transferPagePath || strings.HasPrefix(path, "/niwari/admin") || strings.HasPrefix(path, "/niwari/deploy") || strings.HasPrefix(path, "/niwari/passkey") || strings.HasPrefix(path, "/niwari/static/")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -502,6 +530,11 @@ func (s *Server) viewDataFor(r *http.Request, session *store.Session) viewData {
 		DeployEnabled:  s.deployClient != nil,
 		Lang:           languageFrom(r),
 	}
+	data.CanSecretRead = sessionCan(session, perms.SecretRead)
+	data.CanSecretUpdate = sessionCan(session, perms.SecretUpdate)
+	data.CanSecretDelete = sessionCan(session, perms.SecretDelete)
+	data.CanSecretAdmin = sessionCan(session, perms.SecretAdmin)
+	data.NavSecrets = data.CanSecretRead || data.CanSecretUpdate || data.CanSecretDelete || data.CanSecretAdmin
 	data.CanUserRead = sessionCan(session, perms.UserRead)
 	data.CanUserManage = sessionCan(session, perms.UserManage)
 	data.CanRoleManage = sessionCan(session, perms.RoleManage)

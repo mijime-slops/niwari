@@ -82,6 +82,18 @@ type Config struct {
 	ServicesFile string
 	Services     []ServiceDef
 
+	// niwac secret proxy. ConfigPath is the TOML route definition (contains no
+	// secret values), StateDir holds the generated CA (0600 key), ListenAddr
+	// is the host loopback listener, AdvertiseHost is the host name containers
+	// use to reach it (Podman maps host.containers.internal to the host), and
+	// Bin is the optional host path of the niwac CLI mounted read-only into
+	// containers at /usr/local/bin/niwac.
+	NiwacConfigPath    string
+	NiwacStateDir      string
+	NiwacListenAddr    string
+	NiwacAdvertiseHost string
+	NiwacBin           string
+
 	// Deploy agent integration. Empty DeploySocket keeps the feature
 	// completely disabled so existing deployments need no change.
 	DeploySocket    string
@@ -159,6 +171,11 @@ func Default() Config {
 	// enabled only when an LLM base URL is configured), so build them last.
 	cfg.ServicesFile = env("NIWARI_SERVICES_FILE", filepath.Join(ConfigDir(), "services.toml"))
 	cfg.Services = DefaultServices(cfg)
+	cfg.NiwacConfigPath = env("NIWARI_NIWAC_CONFIG", filepath.Join(ConfigDir(), "niwac.toml"))
+	cfg.NiwacStateDir = env("NIWARI_NIWAC_STATE_DIR", filepath.Join(dataDir, "niwac"))
+	cfg.NiwacListenAddr = env("NIWARI_NIWAC_LISTEN", "0.0.0.0:38127")
+	cfg.NiwacAdvertiseHost = env("NIWARI_NIWAC_ADVERTISE_HOST", "host.containers.internal")
+	cfg.NiwacBin = env("NIWARI_NIWAC_BIN", "")
 	return cfg
 }
 

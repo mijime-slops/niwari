@@ -32,6 +32,7 @@ var (
 type ConfigFile struct {
 	Target  string // absolute path inside the container
 	Content string // rendered file body
+	Mode    uint32 `json:",omitempty"` // host file mode; 0 means 0600
 }
 
 type Spec struct {
@@ -77,12 +78,16 @@ type Spec struct {
 	// keeps the spec hash (and therefore existing containers) unchanged when
 	// the opt-in setting is off.
 	OpenCodeDisableTerminal bool `json:"OpenCodeDisableTerminal,omitempty"`
-	BaseURL                 string
-	ConfigDir               string
-	SharedDir               string
-	Memory                  string
-	CPUs                    string
-	PIDs                    int
+	// NiwacBin is the optional host path of the niwac CLI bind-mounted at
+	// NiwacBinContainerPath. Empty leaves containers untouched and keeps
+	// existing spec hashes stable.
+	NiwacBin  string `json:"NiwacBin,omitempty"`
+	BaseURL   string
+	ConfigDir string
+	SharedDir string
+	Memory    string
+	CPUs      string
+	PIDs      int
 }
 
 // Auth kinds mirroring the config layer.
@@ -223,6 +228,11 @@ func ValidateSpec(spec Spec) error {
 	}
 	if spec.Workdir != "" && !strings.HasPrefix(spec.Workdir, "/") {
 		return fmt.Errorf("workdir must be an absolute container path")
+	}
+	if spec.NiwacBin != "" {
+		if !strings.HasPrefix(spec.NiwacBin, "/") || strings.ContainsAny(spec.NiwacBin, "\r\n:") {
+			return fmt.Errorf("niwac binary path must be an absolute host path")
+		}
 	}
 	for i, file := range spec.ConfigFiles {
 		if !strings.HasPrefix(file.Target, "/") || strings.TrimSpace(file.Content) == "" {
