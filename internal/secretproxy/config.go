@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"text/template"
 	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -57,10 +58,13 @@ type SecretDef struct {
 	Kind string
 }
 
-// Inject describes the header added to matched upstream requests.
+// Inject describes the header added to matched upstream requests. Format is
+// a text/template (evaluated with only .Secret and the basic/b64 helpers);
+// legacy {secret} formats are accepted and normalized internally.
 type Inject struct {
 	Header string
 	Format string
+	tmpl   *template.Template
 }
 
 // Route is one validated allow-list rule.
@@ -239,11 +243,9 @@ func normalizeRoute(entry fileRoute, declared map[string]string) (Route, error) 
 	if strings.TrimSpace(format) == "" {
 		format = DefaultInjectFormat
 	}
-	if !strings.Contains(format, "{secret}") {
-		return Route{}, fmt.Errorf("inject format must contain {secret}")
-	}
-	if strings.ContainsAny(format, "\r\n\x00") {
-		return Route{}, fmt.Errorf("inject format must be one line")
+	injectTmpl, err := compileInjectTemplate(format)
+	if err != nil {
+		return Route{}, err
 	}
 	approval := strings.ToLower(strings.TrimSpace(entry.Approval))
 	if approval == "" {
@@ -269,7 +271,7 @@ func normalizeRoute(entry fileRoute, declared map[string]string) (Route, error) 
 	}
 	return Route{
 		Name: name, Secret: secret, Host: host, Paths: paths, Methods: methods,
-		Inject: Inject{Header: header, Format: format}, Approval: approval, Audit: audit,
+		Inject: Inject{Header: header, Format: format, tmpl: injectTmpl}, Approval: approval, Audit: audit,
 		pathPatterns: patterns,
 	}, nil
 }

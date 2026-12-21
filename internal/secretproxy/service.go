@@ -697,7 +697,15 @@ func (s *Service) handleTunnelRequest(ctx context.Context, w io.Writer, req *htt
 		_ = writeSimple(w, http.StatusInternalServerError, "niwac: secret unavailable")
 		return true
 	}
-	injected := strings.ReplaceAll(route.Inject.Format, "{secret}", plaintext)
+	injected, err := route.Inject.Render(plaintext)
+	if err != nil {
+		// Never audit the rendered value or the template error detail: either
+		// could contain request-specific data. The rejected request gets the
+		// same generic response as a route denial.
+		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(http.StatusForbidden, "inject_failed"))
+		_ = writeSimple(w, http.StatusForbidden, "niwac: request denied")
+		return true
+	}
 	outReq := req.Clone(ctx)
 	outReq.RequestURI = ""
 	outReq.URL.Scheme = "https"

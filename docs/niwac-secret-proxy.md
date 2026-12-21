@@ -26,6 +26,29 @@ No new third-party dependency was added: TOML uses the existing `github.com/pell
 
 Only HTTPS `CONNECT` is supported. Plain HTTP requests other than the reserved control API are denied. Host routes omit a port to match any port, or include `host:port` to require one; IPv6 literals must be bracketed.
 
+### Inject format templates
+
+`inject.format` is evaluated as a Go `text/template` for each request. The template data is only `.Secret`, and the only custom functions registered are:
+
+| Function | Result |
+|---|---|
+| `basic USERNAME SECRET` | `base64(USERNAME + ":" + SECRET)` using standard padded Base64 |
+| `b64 VALUE` | standard padded Base64 of `VALUE` |
+
+No other custom helpers are registered, so templates cannot read environment variables or files. Legacy `{secret}` placeholders are rewritten internally to `{{ .Secret }}` and remain supported; the default format is still `Bearer {secret}`.
+
+```toml
+# Bearer token (template form of the legacy default)
+inject = { header = "Authorization", format = "Bearer {{ .Secret }}" }
+
+# GitHub git smart-HTTP: Basic base64("x-access-token:<PAT>")
+inject = { header = "Authorization", format = 'Basic {{ basic "x-access-token" .Secret }}' }
+```
+
+GitHub's git smart-HTTP endpoints do not accept `Authorization: Bearer <PAT>`; register the PAT once (for example as `github_pat`) and use the `basic` helper with the fixed username `x-access-token`. The same secret can still be used by routes that need `format = "Bearer {{ .Secret }}"`.
+
+Formats are validated at startup: template parse errors, unknown functions and formats that do not actually reference `.Secret` are rejected, and the raw format cannot contain CR/LF/NUL. At request time, template evaluation errors and rendered results containing CR/LF/NUL reject the request with `403` and record a `secret_request` audit row with `status=403; reason=inject_failed`; neither the secret value nor the rendered header is recorded or returned in an error.
+
 ### Control API
 
 `niwac` from inside a container calls `http://niwac.internal/status` and `/env` through the proxy using the same authenticated proxy URL. The control API is scoped to the authenticated user:
