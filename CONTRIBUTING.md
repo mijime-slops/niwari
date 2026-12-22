@@ -44,9 +44,18 @@ Use placeholders such as `niwari.example.ts.net`, `example` usernames, and
 - Keep changes focused and explain the motivation and behavior change.
 - Add or update tests for behavior changes, especially around permissions,
   container/runtime configuration, transfer paths, and deployment approval.
-- Update README and other documentation when user-visible behavior,
-  configuration, or operational steps change. Documentation is maintained in
-  English; UI translations live in `internal/server/i18n.go` and are separate.
+- Update the documentation when user-visible behavior, configuration, or
+  operational steps change. Start at [README.md](README.md), and update the
+  focused file under [docs/](docs/) ([setup](docs/setup.md),
+  [configuration](docs/configuration.md), [operations](docs/operations.md),
+  [security](docs/security.md), [deploy](docs/deploy.md),
+  [development](docs/development.md), or
+  [niwac-secret-proxy](docs/niwac-secret-proxy.md)), plus
+  [deploy/README.md](deploy/README.md) or
+  [deploy/unitgate/README.md](deploy/unitgate/README.md) when deployment
+  assets change. Documentation is maintained in English; UI translations live
+  in `internal/server/i18n.go` and are separate. Keep development commands and
+  test instructions in sync with [docs/development.md](docs/development.md).
 - Run `make check` and the relevant tests before opening a pull request.
 - Do not include unrelated refactors or generated artifacts.
 

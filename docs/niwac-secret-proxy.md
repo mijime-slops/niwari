@@ -15,6 +15,18 @@ This document describes the design and trade-offs for the `niwac` companion to t
 
 No additional third-party dependency is required: TOML uses the existing `github.com/pelletier/go-toml/v2`, encryption uses the existing `auth.Cipher` (AES-256-GCM), and the proxy/CLI use the Go standard library.
 
+## Storage and backups
+
+The proxy state directory defaults to `~/.local/share/niwari/niwac`
+(`NIWARI_NIWAC_STATE_DIR`, mode 0700). It holds the dedicated CA certificate
+`ca.pem` (0644), the CA private key `ca-key.pem` (0600), the persisted
+32-byte proxy token key `token.key` (0600), and pending/approved approval
+state (grants are kept in memory). Back up `ca-key.pem` if containers should
+keep trusting the same CA across host rebuilds; losing the state generates a
+new CA, and existing containers must be recreated to receive the new CA file.
+Secret values themselves are stored encrypted in `gateway.db` using the
+gateway's `master.key`, never in this directory or in `niwac.toml`.
+
 ## Route configuration (`niwac.toml`)
 
 `~/.config/niwari/niwac.toml` (override with `NIWARI_NIWAC_CONFIG`) lists secret names, hosts, paths, methods, injection headers, and approval modes — never secret values — so it is safe to commit. A missing config file is valid and denies all requests.
@@ -93,7 +105,8 @@ The CLI compares the CA file fingerprint with the proxy's `/status` fingerprint 
 - Registered secrets live in `user_secrets` with `kind = "bearer"` and an AES-256-GCM ciphertext encrypted with the gateway `master.key`.
 - `GetUserSecret` / `ListUserSecrets` select metadata only. `GetUserSecretValue` is used only by the proxy service.
 - Registration validates the name (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`) and value (non-empty, one line, <= 16 KiB). The value is never logged, audited or included in an error.
-- A user with `secret.update` registers/overwrites for themselves; `secret.delete` deletes; `secret.update` toggles disable/enable on the home screen `/niwari/home/secrets`. A user with `secret.admin` can do the same for another user from the admin account page (`/niwari/admin/users/<id>`), see/decide all pending approvals on `/niwari/admin/approvals`, and see the global admin views. The home secrets screen lists only the caller's own secrets and own pending approvals, even for `secret.admin`.
+- Users with `secret.read` open `/niwari/home/secrets` to see their own secret names, kind, status, registration time, and provenance ("registered by user" or "registered by administrator"); values are never shown or downloadable. `secret.update` lets the owner register/overwrite, disable/enable, and decide pending approvals for their own secrets. `secret.delete` lets the owner delete them. A user with `secret.admin` can do the same for another user from the account detail page (`/niwari/admin/users/<id>`), see/decide all pending approvals at `/niwari/admin/approvals`, and see the global admin views. The home secrets screen lists only the caller's own secrets and own pending approvals, even for `secret.admin`.
+- The default `member` role has no `secret.*` permission, so grant them explicitly (the built-in `admin` role has them via `*`).
 - The target user can always disable or delete a secret registered for them by an administrator. The list shows an explicit "registered by administrator" badge and the registrant name.
 - Overwriting replaces the ciphertext, re-enables the entry, updates the registrant/provenance and clears approval grants. Disabling/deleting also clears grants.
 - Audit actions (`secret_register`, `secret_overwrite`, `secret_disable`, `secret_enable`, `secret_delete`) record actor, target user and secret name in the detail, never the value. After registration no UI, API or audit path returns the stored value.
@@ -117,9 +130,15 @@ Grants are intentionally in memory: restarting `niwari` forgets them and pending
 
 ## Initial environment variables
 
+`/niwari/home/env` manages non-secret variables injected into every container
+of the logged-in user (for example `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`).
+Values are visible and editable and stored unencrypted, so do not put secrets
+here. The initial environment screen is self-service for every authenticated
+user and needs no `secret.*` grant.
+
 - Stored in `user_env_vars` (plaintext) keyed by `(user_id, key)`.
 - Key syntax `[A-Za-z_][A-Za-z0-9_]*`, max 128; value single line, max 4096; values are shown verbatim in the UI.
-- Gateway/proxy-owned names are reserved and rejected: `HOME`, `PATH`, `TMPDIR`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, XDG directories, proxy variables, CA variables, `NIWARI_LLM_API_KEY`, `OPENCODE_PASSWORD`, `OPENCODE_CONFIG_CONTENT`, `NIWARI_PORT`, `NIWARI_PUBLIC_URL`, `NIWARI_TRUSTED_HOST`. The manager also skips reserved or malformed rows defensively if an older database contains them.
+- Gateway/proxy-owned names are reserved and rejected: `HOME`, `PATH`, `TMPDIR`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, XDG directories (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`), proxy variables (`http_proxy`/`HTTP_PROXY`, `https_proxy`/`HTTPS_PROXY`, `all_proxy`/`ALL_PROXY`, `no_proxy`/`NO_PROXY`), CA variables (`GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NIWAC_CA_FILE`), `NIWARI_LLM_API_KEY`, `OPENCODE_PASSWORD`, `OPENCODE_CONFIG_CONTENT`, `NIWARI_PORT`, `NIWARI_PUBLIC_URL`, and `NIWARI_TRUSTED_HOST`. The manager also skips reserved or malformed rows defensively if an older database contains them.
 - `specWithKey` loads the variables and injects them into the container env file alongside service defaults, then adds proxy/CA variables last so user variables cannot override them. Per-user variables apply to all services of that user.
 - **Restart semantics:** environment variables and config files are only applied when a container is created/started. `specHash` includes the env and CA file, so once a container is stopped, the next `Ensure` sees the changed hash, removes the old container and recreates it with the new environment while keeping the `/data` volume. A currently running container is not mutated; the UI and docs tell users to stop and restart the instance.
 - RBAC: users view/edit their own variables at `/niwari/home/env`. Admins with `user.manage` can view and delete another user's variables on the account detail page. There is deliberately no admin edit endpoint; the admin form was removed to match "admins view/delete others' via `user.manage`". Retired pre-split environment-edit and screen paths under `/niwari/` return `404` without redirects.
