@@ -1,0 +1,218 @@
+{{/*
+Shared UI components for every Niwari page.
+
+Each component is called with either a slice of positional values or a dict
+built by the template helpers in server.go. Keep new pages on these pieces
+instead of copying raw markup.
+*/}}
+
+{{/* One decorative sprite icon. */}}
+{{define "icon"}}<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-{{.}}"/></svg>{{end}}
+
+{{/* Link or button with optional icon and label. */}}
+{{define "button"}}{{if .Href}}<a class="{{if .Class}}{{.Class}}{{else}}button{{end}}" href="{{.Href}}"{{if .Title}} title="{{.Title}}" aria-label="{{.Title}}"{{end}}{{if .ID}} id="{{.ID}}"{{end}}{{if .DataCopy}} data-copy="{{.DataCopy}}"{{end}}>{{if .Icon}}{{template "icon" .Icon}}{{end}}{{if .Label}}{{if .Plain}}{{.Label}}{{else}}<span class="btn-label">{{.Label}}</span>{{end}}{{end}}</a>{{else}}<button type="{{if .Type}}{{.Type}}{{else}}submit{{end}}"{{if .Class}} class="{{.Class}}"{{end}}{{if .Title}} title="{{.Title}}" aria-label="{{.Title}}"{{end}}{{if .ID}} id="{{.ID}}"{{end}}{{if .DataCopy}} data-copy="{{.DataCopy}}"{{end}}{{if .Disabled}} disabled{{end}}>{{if .Icon}}{{template "icon" .Icon}}{{end}}{{if .Label}}{{if .Plain}}{{.Label}}{{else}}<span class="btn-label">{{.Label}}</span>{{end}}{{end}}</button>{{end}}{{end}}
+
+{{/* Inline POST action form: CSRF, optional hidden view field, icon button. */}}
+{{define "action-form"}}<form method="post" action="{{.Action}}" class="inline"{{if .Confirm}} data-confirm="{{.Confirm}}"{{end}}{{if .ConfirmUser}} data-confirm-user="{{.ConfirmUser}}" data-confirm-message="{{.ConfirmMessage}}"{{end}}{{if .Target}} target="{{.Target}}"{{end}}>{{.CSRF}}{{if .View}}<input type="hidden" name="view" value="{{.View}}">{{end}}<button{{if .Class}} class="{{.Class}}"{{end}} type="submit" title="{{.Label}}" aria-label="{{.Label}}">{{if .Icon}}{{template "icon" .Icon}}{{end}}<span class="btn-label">{{.Label}}</span></button></form>{{end}}
+
+{{/* Status dot + label. Class carries the status tone. */}}
+{{define "badge"}}<span class="badge{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>{{end}}
+
+{{define "identity"}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{.Initial}}</span><span class="identity-name">{{.Name}}</span></span>{{end}}
+
+{{define "empty"}}<div class="empty">{{.}}</div>{{end}}
+
+{{define "table-head"}}<thead><tr>{{range .}}<th>{{.}}</th>{{end}}</tr></thead>{{end}}
+
+{{/* Page title block with optional back link, detail badges, count and refresh. */}}
+{{define "page-head"}}
+<div class="page-head{{if .Class}} {{.Class}}{{end}}">
+  <div>
+    {{if .Back}}<a class="back-link" href="{{.Back}}">{{.BackLabel}}</a>{{end}}
+    {{if .Detail}}
+    <h1 class="detail-title">
+      {{if .Detail.Avatar}}<span class="avatar lg" aria-hidden="true">{{.Detail.Avatar}}</span>{{end}}
+      <span class="identity-name">{{.Detail.Title}}</span>
+      {{range .Detail.Badges}}<span class="{{.Class}}">{{.Label}}</span>{{end}}
+      {{if .Detail.HasChip}}<span class="count-chip">{{.Detail.Chip}}</span>{{end}}
+    </h1>
+    {{else}}
+    <h1>{{.Title}}</h1>
+    {{end}}
+  </div>
+  {{if or .HasChip .NewHref .RefreshHref .RefreshButtonID}}
+  <div class="page-actions">
+    {{if .HasChip}}<span class="count-chip">{{.Chip}}</span>{{end}}
+    {{if .NewHref}}{{template "button" (dict "Href" .NewHref "Class" "button" "Icon" .NewIcon "Label" .NewLabel)}}{{end}}
+    {{if .RefreshHref}}{{template "button" (dict "Href" .RefreshHref "Class" "button ghost" "Icon" "refresh" "Label" .RefreshLabel "Title" .RefreshLabel)}}{{end}}
+    {{if .RefreshButtonID}}{{template "button" (dict "Type" "button" "ID" .RefreshButtonID "Class" "button ghost" "Icon" "refresh" "Label" .RefreshLabel "Title" .RefreshLabel)}}{{end}}
+  </div>
+  {{end}}
+</div>
+{{end}}
+
+{{/* Card section heading with optional count chip, badge or small head. */}}
+{{define "section-head"}}
+<div class="section-head{{if .Class}} {{.Class}}{{end}}">
+  <div>
+    {{if .Small}}<h3>{{.Title}}</h3>{{else}}<h2>{{.Title}}</h2>{{end}}
+    {{if .Sub}}<p class="muted mono-sm">{{.Sub}}</p>{{end}}
+  </div>
+  {{if .HasChip}}<span class="count-chip"{{if .Effective}} data-effective-count data-count-template="{{.CountTemplate}}"{{end}}>{{.Chip}}</span>{{end}}
+  {{if .Badge}}<span class="badge{{if .BadgeClass}} {{.BadgeClass}}{{end}}">{{.Badge}}</span>{{end}}
+</div>
+{{end}}
+
+{{/* Tappable icon/title row. With a language, it doubles as a locale row. */}}
+{{define "list-row"}}<a class="list-row{{if .Active}} active{{end}}" href="{{.Href}}"{{if .Lang}} lang="{{.Lang}}" hreflang="{{.Lang}}"{{end}}{{if .Active}} aria-current="true"{{end}}><span class="row-icon" aria-hidden="true">{{template "icon" .Icon}}</span><span class="row-main"><span class="row-title">{{.Title}}</span></span>{{if .ShowState}}<span class="row-state" aria-hidden="true">{{template "icon" "check"}}</span>{{end}}<span class="chevron" aria-hidden="true">{{template "icon" "chevron"}}</span></a>{{end}}
+
+{{/* POST form rendered as a tappable row, e.g. logout. */}}
+{{define "list-row-form"}}<form method="post" action="{{.Action}}" class="row-form">{{.CSRF}}<button type="submit" class="list-row row-button{{if .Danger}} danger-row{{end}}"><span class="row-icon" aria-hidden="true">{{template "icon" .Icon}}</span><span class="row-main"><span class="row-title">{{.Title}}</span></span><span class="chevron" aria-hidden="true">{{template "icon" "chevron"}}</span></button></form>{{end}}
+
+{{/* Tappable home-screen service card. */}}
+{{define "service-card"}}<a class="card service-card tappable-card{{if .Class}} {{.Class}}{{end}}" href="{{.Href}}"><span class="card-copy"><h2>{{.Title}}</h2></span><span class="chevron" aria-hidden="true">{{template "icon" "chevron"}}</span></a>{{end}}
+
+{{/* One-time secret/setup URL reveal card. */}}
+{{define "secret-once"}}
+{{$title := .Title}}{{if .Name}}{{$title = printf "%s · %s" $title .Name}}{{end}}
+<section class="card secret-card">
+  {{template "section-head" (dict "Title" $title "Badge" .Badge "BadgeClass" "warn")}}
+  <div class="secret-row">
+    <input{{if .InputID}} id="{{.InputID}}"{{end}} class="mono" value="{{.Value}}" readonly onclick="this.select()">
+    {{template "button" (dict "Type" "button" "Class" "button ghost" "Icon" "copy" "Label" (.Root.T "admin.setup.copy") "DataCopy" .Value)}}
+  </div>
+</section>
+{{end}}
+
+{{/* Audit trail shared by the audit page and account detail page. */}}
+{{define "audit-table"}}
+<div class="table-wrap scroll-y"><table class="data-table audit-table">
+  {{template "table-head" (list (.Root.T "admin.col.time") (.Root.T "admin.col.actor") (.Root.T "admin.col.action") (.Root.T "admin.col.target"))}}
+  <tbody>{{range .Rows}}<tr>
+    <td><span class="ts">{{time .CreatedAt}}</span></td>
+    <td>{{if .ActorName}}{{template "identity" (dict "Initial" (initial .ActorName) "Name" .ActorName)}}{{else}}<span class="muted">—</span>{{end}}</td>
+    <td><span class="tag audit-action{{if .Tone}} audit-{{.Tone}}{{end}}" title="{{.Action}}">{{.ActionLabel}}</span></td>
+    <td>
+      {{if .TargetName}}{{if eq .TargetKind "user"}}{{template "identity" (dict "Initial" (initial .TargetName) "Name" .TargetName)}}{{else if eq .TargetKind "instance"}}<span class="audit-target">{{template "icon" "instances"}}{{.TargetName}}</span>{{else}}<span class="mono-sm">{{.TargetName}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}
+      {{if .Detail}}<span class="audit-detail">{{.Detail}}</span>{{end}}
+    </td>
+  </tr>{{else}}<tr><td colspan="4">{{template "empty" (.Root.T "admin.audit.empty")}}</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}
+
+{{/* Pending secret-proxy approvals shared by admin and home screens. */}}
+{{define "approvals-table"}}
+{{if .Rows}}
+<div class="table-wrap"><table class="data-table">
+  {{template "table-head" (list (.Root.T "secrets.approvals.col.requested") (.Root.T "secrets.approvals.col.user") (.Root.T "secrets.approvals.col.secret") (.Root.T "secrets.approvals.col.host") (.Root.T "secrets.approvals.col.request") (.Root.T "secrets.approvals.col.kind") (.Root.T "secrets.approvals.col.expires") (.Root.T "secrets.col.actions"))}}
+  <tbody>{{range .Rows}}<tr>
+    <td><span class="ts">{{time .RequestedAt}}</span></td>
+    <td>{{template "identity" (dict "Initial" (initial .Username) "Name" .Username)}}</td>
+    <td><span class="mono-sm">{{.Secret}}</span></td>
+    <td><span class="mono-sm">{{.Host}}</span></td>
+    <td><span class="mono-sm">{{.Method}} {{.Path}}</span></td>
+    <td><span class="tag">{{.Kind}}</span></td>
+    <td><span class="ts">{{time .ExpiresAt}}</span></td>
+    <td class="actions">
+      {{if $.CanAct}}
+      {{template "action-form" (dict "Action" (printf "%s/%s/approve" $.ActionBase .ID) "CSRF" $.Root.CSRF "Class" "act primary" "Icon" "check" "Label" ($.Root.T "secrets.approvals.approve"))}}
+      {{template "action-form" (dict "Action" (printf "%s/%s/reject" $.ActionBase .ID) "CSRF" $.Root.CSRF "Class" "act danger" "Icon" "x" "Label" ($.Root.T "secrets.approvals.reject"))}}
+      {{else}}<span class="muted">—</span>{{end}}
+    </td>
+  </tr>{{end}}</tbody>
+</table></div>
+{{else}}{{template "empty" (.Root.T "secrets.approvals.empty")}}{{end}}
+{{end}}
+
+{{/* Owned API tokens shared by settings and account detail. */}}
+{{define "token-table"}}
+{{if .Tokens}}
+<div class="table-wrap"><table class="data-table">
+  {{template "table-head" (list (.Root.T "settings.tokens.col.name") (.Root.T "settings.tokens.col.issuer") (.Root.T "settings.tokens.col.status") (.Root.T "settings.tokens.col.expires") (.Root.T "settings.tokens.col.created") (.Root.T "settings.tokens.col.last_used") (.Root.T "settings.tokens.col.actions"))}}
+  <tbody>{{range .Tokens}}<tr>
+    <td><span class="row-title">{{.Name}}</span></td>
+    <td>{{if .IssuedByAdmin}}{{template "badge" (dict "Class" "warn" "Label" ($.Root.T "tokens.issued_by_admin"))}}{{else}}{{template "badge" (dict "Label" ($.Root.T "tokens.issued_by_self"))}}{{end}}{{if .IssuedBy}} <span class="muted">{{.IssuedBy}}</span>{{end}}</td>
+    <td>{{if eq .Status "active"}}{{template "badge" (dict "Class" "active" "Label" ($.Root.T "settings.tokens.status.active"))}}{{else if eq .Status "expired"}}{{template "badge" (dict "Class" "warn" "Label" ($.Root.T "settings.tokens.status.expired"))}}{{else}}{{template "badge" (dict "Class" "disabled" "Label" ($.Root.T "settings.tokens.status.revoked"))}}{{end}}</td>
+    <td>{{if .ExpiresAt}}<span class="ts">{{time .ExpiresAt}}</span> · {{if .Expired}}{{template "badge" (dict "Class" "warn" "Label" ($.Root.T "tokens.expiry.expired"))}}{{else}}<span class="muted">{{$.Root.TF "tokens.expiry.remaining" .RemainingDays}}</span>{{end}}{{else}}<span class="muted">{{$.Root.T "tokens.expiry.unlimited"}}</span>{{end}}</td>
+    <td><span class="ts">{{time .CreatedAt}}</span></td>
+    <td><span class="ts">{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.Root.T "settings.tokens.never"}}{{end}}</span></td>
+    <td class="actions">{{if .Active}}
+      {{template "action-form" (dict "Action" (printf "%s/%s/revoke" $.ActionBase .ID) "CSRF" $.Root.CSRF "Confirm" ($.Root.T "settings.tokens.revoke_confirm") "Class" "act danger" "Icon" "ban" "Label" ($.Root.T "settings.tokens.revoke"))}}
+    {{else}}
+      {{template "action-form" (dict "Action" (printf "%s/%s/delete" $.ActionBase .ID) "CSRF" $.Root.CSRF "Confirm" ($.Root.T "tokens.delete_confirm") "Class" "act danger" "Icon" "trash" "Label" ($.Root.T "tokens.action.delete"))}}
+    {{end}}</td>
+  </tr>{{end}}</tbody>
+</table></div>
+{{else}}{{template "empty" .Empty}}{{end}}
+{{end}}
+
+{{define "token-form"}}
+<form method="post" action="{{.Action}}" class="create-form" autocomplete="off">
+  {{.Root.CSRF}}
+  <label class="field"><span>{{.Root.T "settings.tokens.name"}}</span><input name="name" maxlength="80" required autocomplete="off"></label>
+  <label class="field"><span>{{.Root.T "tokens.form.expiry"}}</span><select name="expiry">
+    <option value="unlimited">{{.Root.T "tokens.expiry.unlimited"}}</option>
+    <option value="30d">{{.Root.T "tokens.expiry.30d"}}</option>
+    <option value="90d">{{.Root.T "tokens.expiry.90d"}}</option>
+  </select></label>
+  {{template "button" (dict "Icon" .Icon "Label" .SubmitLabel)}}
+</form>
+{{end}}
+
+{{/* User secrets shared by the secrets screen and account detail. */}}
+{{define "secrets-table"}}
+{{if .Secrets}}
+<div class="table-wrap"><table class="data-table">
+  {{template "table-head" (list (.Root.T "secrets.col.name") (.Root.T "secrets.col.kind") (.Root.T "secrets.col.registered_by") (.Root.T "secrets.col.status") (.Root.T "secrets.col.updated") (.Root.T "secrets.col.actions"))}}
+  <tbody>{{range .Secrets}}<tr>
+    <td><span class="mono-sm">{{.Name}}</span></td>
+    <td><span class="tag">{{.Kind}}</span></td>
+    <td>{{if .RegisteredByAdmin}}{{template "badge" (dict "Class" "warn" "Label" ($.Root.T "secrets.registered_by_admin"))}}{{else}}{{template "badge" (dict "Label" ($.Root.T "secrets.registered_by_self"))}}{{end}}{{if .RegisteredByName}} <span class="muted">{{.RegisteredByName}}</span>{{end}}</td>
+    <td>{{if .Disabled}}{{template "badge" (dict "Label" ($.Root.T "secrets.status.disabled"))}}{{else}}{{template "badge" (dict "Class" "active" "Label" ($.Root.T "secrets.status.active"))}}{{end}}</td>
+    <td><span class="ts">{{time .UpdatedAt}}</span></td>
+    <td class="actions">
+      {{if or $.CanUpdate $.CanDelete}}
+      {{if $.CanUpdate}}{{if .Disabled}}
+      {{template "action-form" (dict "Action" (printf "%s/%s/enable" $.ActionBase .Name) "CSRF" $.Root.CSRF "Class" "act" "Icon" "check" "Label" ($.Root.T "secrets.action.enable"))}}
+      {{else}}
+      {{template "action-form" (dict "Action" (printf "%s/%s/disable" $.ActionBase .Name) "CSRF" $.Root.CSRF "Class" "act" "Icon" "ban" "Label" ($.Root.T "secrets.action.disable"))}}
+      {{end}}{{end}}
+      {{if $.CanDelete}}
+      {{template "action-form" (dict "Action" (printf "%s/%s/delete" $.ActionBase .Name) "CSRF" $.Root.CSRF "Confirm" ($.Root.T "secrets.delete_confirm") "Class" "act danger" "Icon" "trash" "Label" ($.Root.T "secrets.action.delete"))}}
+      {{end}}
+      {{else}}<span class="muted">—</span>{{end}}
+    </td>
+  </tr>{{end}}</tbody>
+</table></div>
+{{else}}{{template "empty" .Empty}}{{end}}
+{{end}}
+
+{{define "secret-form"}}
+<form method="post" action="{{.Action}}" class="create-form" autocomplete="off">
+  {{.Root.CSRF}}
+  <label class="field"><span>{{.Root.T "secrets.form.name"}}</span><input name="name" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" maxlength="64" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <label class="field"><span>{{.Root.T "secrets.form.kind"}}</span><select name="kind"><option value="bearer">{{.Root.T "secrets.kind.bearer"}}</option></select></label>
+  <label class="field"><span>{{.Root.T "secrets.form.value"}}</span><input name="value" type="password" maxlength="16384" required autocomplete="new-password" spellcheck="false"></label>
+  {{template "button" (dict "Icon" "key" "Label" .SubmitLabel)}}
+</form>
+{{end}}
+
+{{/* Environment variables shared by the env screen and account detail. */}}
+{{define "env-table"}}
+{{if .Vars}}
+<div class="table-wrap"><table class="data-table">
+  {{template "table-head" (list (.Root.T "env.col.key") (.Root.T "env.col.value") (.Root.T "env.col.updated") (.Root.T "env.col.actions"))}}
+  <tbody>{{range .Vars}}<tr>
+    <td><span class="mono-sm">{{.Key}}</span></td>
+    <td><span class="mono-sm">{{.Value}}</span></td>
+    <td><span class="ts">{{time .UpdatedAt}}</span></td>
+    <td class="actions">
+      {{template "action-form" (dict "Action" (printf "%s/%s/delete" $.ActionBase .Key) "CSRF" $.Root.CSRF "Confirm" ($.Root.T "env.delete_confirm") "Class" "act danger" "Icon" "trash" "Label" ($.Root.T "env.action.delete"))}}
+    </td>
+  </tr>{{end}}</tbody>
+</table></div>
+{{else}}{{template "empty" .Empty}}{{end}}
+{{end}}
+
+{{/* Bottom navigation item with active marker. */}}
+{{define "bottom-link"}}<a class="bottom-link{{if .Active}} active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">{{template "icon" .Icon}}</span><span class="nav-text">{{.Label}}</span></a>{{end}}

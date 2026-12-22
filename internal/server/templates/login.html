@@ -11,7 +11,7 @@
   {{if .PasskeyEnabled}}
   <div class="passkey-login" id="passkey-login" data-working="{{.T "login.passkey.working"}}" data-unsupported="{{.T "login.passkey.unsupported"}}" data-failed="{{.T "error.passkey_login"}}">
     <div class="divider" role="separator">{{.T "login.or"}}</div>
-    <button type="button" class="button ghost" id="passkey-login-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-passkey"/></svg><span>{{.T "login.passkey"}}</span></button>
+    {{template "button" (dict "Type" "button" "ID" "passkey-login-button" "Class" "button ghost" "Icon" "passkey" "Plain" true "Label" (.T "login.passkey"))}}
     <p class="muted" id="passkey-login-status" role="status" hidden></p>
   </div>
   <script src="/niwari/static/passkey.js" defer></script>

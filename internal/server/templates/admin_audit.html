@@ -1,28 +1,8 @@
 {{define "title"}}{{.T "admin.audit.title"}}{{end}}
 {{define "content"}}
-<div class="page-head">
-  <div>
-    <a class="back-link" href="/niwari/admin">{{.T "admin.back"}}</a>
-    <h1>{{.T "admin.audit.heading"}}</h1>
-  </div>
-  <div class="page-actions">
-    <span class="count-chip">{{.TF "admin.audit.count" (len .Audit)}}</span>
-    <a class="button ghost" href="/niwari/admin/audit" title="{{.T "admin.reload"}}" aria-label="{{.T "admin.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "admin.reload"}}</span></a>
-  </div>
-</div>
+{{template "page-head" (dict "Back" "/niwari/admin" "BackLabel" (.T "admin.back") "Title" (.T "admin.audit.heading") "HasChip" true "Chip" (.TF "admin.audit.count" (len .Audit)) "RefreshHref" "/niwari/admin/audit" "RefreshLabel" (.T "admin.reload"))}}
 
 <section class="card" id="audit">
-  <div class="table-wrap scroll-y"><table class="data-table audit-table">
-    <thead><tr><th>{{.T "admin.col.time"}}</th><th>{{.T "admin.col.actor"}}</th><th>{{.T "admin.col.action"}}</th><th>{{.T "admin.col.target"}}</th></tr></thead>
-    <tbody>{{range .Audit}}<tr>
-      <td><span class="ts">{{time .CreatedAt}}</span></td>
-      <td>{{if .ActorName}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .ActorName}}</span><span class="identity-name">{{.ActorName}}</span></span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td><span class="tag audit-action{{if .Tone}} audit-{{.Tone}}{{end}}" title="{{.Action}}">{{.ActionLabel}}</span></td>
-      <td>
-        {{if .TargetName}}{{if eq .TargetKind "user"}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .TargetName}}</span><span class="identity-name">{{.TargetName}}</span></span>{{else if eq .TargetKind "instance"}}<span class="audit-target"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-instances"/></svg>{{.TargetName}}</span>{{else}}<span class="mono-sm">{{.TargetName}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}
-        {{if .Detail}}<span class="audit-detail">{{.Detail}}</span>{{end}}
-      </td>
-    </tr>{{else}}<tr><td colspan="4"><div class="empty">{{.T "admin.audit.empty"}}</div></td></tr>{{end}}</tbody>
-  </table></div>
+  {{template "audit-table" (dict "Root" . "Rows" .Audit)}}
 </section>
 {{end}}

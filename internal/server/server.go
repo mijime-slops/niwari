@@ -248,10 +248,25 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 			return false
 		},
 		"hasPrefix": strings.HasPrefix,
+		"dict": func(values ...any) (map[string]any, error) {
+			if len(values)%2 != 0 {
+				return nil, errors.New("dict needs an even number of arguments")
+			}
+			out := make(map[string]any, len(values)/2)
+			for i := 0; i < len(values); i += 2 {
+				key, ok := values[i].(string)
+				if !ok {
+					return nil, fmt.Errorf("dict key %d is not a string", i/2)
+				}
+				out[key] = values[i+1]
+			}
+			return out, nil
+		},
+		"list": func(values ...any) []any { return values },
 	}
 	templates := make(map[string]*template.Template)
 	for _, name := range []string{"login.html", "setup.html", "home.html", "settings.html", "admin.html", "admin_users.html", "admin_audit.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
-		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/perm.html", "templates/"+name)
+		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/components.html", "templates/base.html", "templates/perm.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}

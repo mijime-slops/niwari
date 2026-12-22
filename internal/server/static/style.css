@@ -541,7 +541,6 @@ p:last-child {
   text-decoration: underline;
 }
 
-.pill,
 .count-chip {
   display: inline-flex;
   align-items: center;

@@ -1,75 +1,51 @@
 {{define "title"}}{{.T "admin.user.title"}}{{end}}
 {{define "content"}}
-<div class="page-head">
-  <div>
-    <a class="back-link" href="/niwari/admin/users">{{.T "admin.user.back"}}</a>
-    <h1 class="detail-title"><span class="avatar lg" aria-hidden="true">{{initial .AdminUser.Username}}</span><span class="identity-name">{{.AdminUser.Username}}</span> <span class="role role-{{.AdminUser.Role}}">{{.T (printf "role.%s" .AdminUser.Role)}}</span> <span class="badge {{.AdminUser.Status}}">{{.T (printf "status.%s" .AdminUser.Status)}}</span></h1>
-  </div>
-  <div class="page-actions">
-    <a class="button ghost" href="/niwari/admin/users/{{.AdminUser.ID}}" title="{{.T "admin.reload"}}" aria-label="{{.T "admin.reload"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "admin.reload"}}</span></a>
-  </div>
-</div>
-{{if .SetupURL}}<section class="card secret-card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.setup.heading"}}</h2></div>
-    <span class="badge warn">{{.T "admin.setup.once"}}</span>
-  </div>
-  <div class="secret-row">
-    <input class="mono" value="{{.SetupURL}}" readonly onclick="this.select()">
-    <button type="button" class="button ghost" data-copy="{{.SetupURL}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
-  </div>
-</section>{{end}}
+{{$badges := list (dict "Class" (printf "role role-%s" .AdminUser.Role) "Label" (.T (printf "role.%s" .AdminUser.Role))) (dict "Class" (printf "badge %s" .AdminUser.Status) "Label" (.T (printf "status.%s" .AdminUser.Status)))}}
+{{template "page-head" (dict "Back" "/niwari/admin/users" "BackLabel" (.T "admin.user.back") "Detail" (dict "Avatar" (initial .AdminUser.Username) "Title" .AdminUser.Username "Badges" $badges) "RefreshHref" (printf "/niwari/admin/users/%s" .AdminUser.ID) "RefreshLabel" (.T "admin.reload"))}}
+{{if .SetupURL}}{{template "secret-once" (dict "Root" . "Title" (.T "admin.setup.heading") "Badge" (.T "admin.setup.once") "Value" .SetupURL)}}{{end}}
 
 <section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.user.account.heading"}}</h2></div>
-  </div>
+  {{template "section-head" (dict "Title" (.T "admin.user.account.heading"))}}
   <dl class="kv">
-    <div class="kv-row"><dt>{{.T "admin.col.status"}}</dt><dd><span class="badge {{.AdminUser.Status}}">{{.T (printf "status.%s" .AdminUser.Status)}}</span></dd></div>
+    <div class="kv-row"><dt>{{.T "admin.col.status"}}</dt><dd>{{template "badge" (dict "Class" .AdminUser.Status "Label" (.T (printf "status.%s" .AdminUser.Status)))}}</dd></div>
     <div class="kv-row"><dt>{{.T "admin.col.last_login"}}</dt><dd>{{if .AdminUser.LastLoginAt}}<span class="ts">{{time .AdminUser.LastLoginAt}}</span>{{else}}<span class="muted">—</span>{{end}}</dd></div>
   </dl>
 </section>
 
 {{if and .CanUserManage .AdminLLMBudgetEnabled}}<section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.user.budget.heading"}}</h2></div>
-  </div>
+  {{template "section-head" (dict "Title" (.T "admin.user.budget.heading"))}}
   <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/budget" class="create-form">
     {{.CSRF}}
     <label class="field"><span>{{.T "admin.user.budget.usd"}}</span><input name="budget_usd" type="number" min="0" max="999999999999" step="0.01" inputmode="decimal" value="{{if .AdminLLMBudgetSet}}{{printf "%g" .AdminLLMBudgetUSD}}{{end}}"></label>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{.T "admin.user.budget.save"}}</span></button>
+    {{template "button" (dict "Icon" "check" "Label" (.T "admin.user.budget.save"))}}
   </form>
   <p class="muted">{{.TF "admin.user.budget.current" (printf "%.2f" .AdminLLMBudgetEffectiveUSD) (printf "%.2f" .AdminLLMBudgetDefaultUSD) .AdminLLMBudgetResetLabel}}</p>
 </section>{{end}}
 
 {{if .CanUserRead}}<section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.user.instances.heading"}}</h2></div>
-    <span class="count-chip">{{.TF "admin.users.count" (len .UserInstances)}}</span>
-  </div>
+  {{template "section-head" (dict "Title" (.T "admin.user.instances.heading") "HasChip" true "Chip" (.TF "admin.users.count" (len .UserInstances)))}}
+  {{if .UserInstances}}
   <div class="table-wrap"><table class="data-table">
-    <thead><tr><th>{{.T "admin.col.service"}}</th><th>{{.T "admin.col.status"}}</th><th>{{.T "admin.col.last_access"}}</th><th>{{.T "admin.col.actions"}}</th></tr></thead>
+    {{template "table-head" (list (.T "admin.col.service") (.T "admin.col.status") (.T "admin.col.last_access") (.T "admin.col.actions"))}}
     <tbody>{{range .UserInstances}}<tr>
       <td><span class="mono-sm">{{.Service}}</span></td>
-      <td><span class="badge {{.State}}">{{$.T (printf "status.%s" .State)}}</span></td>
+      <td>{{template "badge" (dict "Class" .State "Label" ($.T (printf "status.%s" .State)))}}</td>
       <td>{{if .LastActivityAt}}<span class="ts">{{time .LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
       <td class="actions">
-        {{if $.CanInstanceAccess}}<form method="post" action="/niwari/admin/instances/{{.ID}}/access" class="inline" target="_blank"><input type="hidden" name="view" value="user">{{$.CSRF}}<button class="act primary" type="submit" title="{{$.T "admin.action.open"}}" aria-label="{{$.T "admin.action.open"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-external"/></svg><span class="btn-label">{{$.T "admin.action.open"}}</span></button></form>{{end}}
-        {{if $.CanInstanceStart}}<form method="post" action="/niwari/admin/instances/{{.ID}}/start" class="inline"><input type="hidden" name="view" value="user">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.start"}}" aria-label="{{$.T "admin.action.start"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-play"/></svg><span class="btn-label">{{$.T "admin.action.start"}}</span></button></form>{{end}}
-        {{if $.CanInstanceStop}}<form method="post" action="/niwari/admin/instances/{{.ID}}/stop" class="inline"><input type="hidden" name="view" value="user">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "admin.action.stop"}}" aria-label="{{$.T "admin.action.stop"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-stop"/></svg><span class="btn-label">{{$.T "admin.action.stop"}}</span></button></form>{{end}}
-        {{if $.CanInstanceDelete}}<form method="post" action="/niwari/admin/instances/{{.ID}}/delete" class="inline action-danger" data-confirm="{{$.T "admin.instances.delete_confirm"}}"><input type="hidden" name="view" value="user">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "admin.action.delete"}}" aria-label="{{$.T "admin.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "admin.action.delete"}}</span></button></form>{{end}}
+        {{if $.CanInstanceAccess}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/access" .ID) "CSRF" $.CSRF "View" "user" "Target" "_blank" "Class" "act primary" "Icon" "external" "Label" ($.T "admin.action.open"))}}{{end}}
+        {{if $.CanInstanceStart}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/start" .ID) "CSRF" $.CSRF "View" "user" "Class" "act" "Icon" "play" "Label" ($.T "admin.action.start"))}}{{end}}
+        {{if $.CanInstanceStop}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/stop" .ID) "CSRF" $.CSRF "View" "user" "Class" "act" "Icon" "stop" "Label" ($.T "admin.action.stop"))}}{{end}}
+        {{if $.CanInstanceDelete}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/delete" .ID) "CSRF" $.CSRF "View" "user" "Confirm" ($.T "admin.instances.delete_confirm") "Class" "act danger" "Icon" "trash" "Label" ($.T "admin.action.delete"))}}{{end}}
       </td>
-    </tr>{{else}}<tr><td colspan="4"><div class="empty">{{$.T "admin.user.instances.empty"}}</div></td></tr>{{end}}</tbody>
+    </tr>{{end}}</tbody>
   </table></div>
+  {{else}}{{template "empty" (.T "admin.user.instances.empty")}}{{end}}
 </section>{{end}}
 
 {{if .CanRoleManage}}<form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/roles" class="permission-form">
   {{.CSRF}}
   <section class="card">
-    <div class="section-head">
-      <div><h2>{{.T "admin.user.permissions.heading"}}</h2></div>
-      <span class="count-chip" data-effective-count data-count-template="{{.T "admin.user.permissions.effective"}}">{{.TF "admin.user.permissions.effective" .UserEffectiveCount}}</span>
-    </div>
+    {{template "section-head" (dict "Title" (.T "admin.user.permissions.heading") "HasChip" true "Chip" (.TF "admin.user.permissions.effective" .UserEffectiveCount) "Effective" true "CountTemplate" (.T "admin.user.permissions.effective"))}}
     <div class="perm-assign">
       <label class="field"><span>{{.T "admin.user.permissions.default_role"}}</span>
         <select name="default_role">
@@ -94,163 +70,56 @@
             <span class="perm-chip-label">{{.Label}}</span>
           </button>
           <input type="hidden" name="override.{{.ID}}" value="{{if .Override}}{{.Override}}{{else}}inherit{{end}}" data-perm-override-input>
-          <button type="button" class="perm-chip-clear" data-perm-chip-clear aria-label="{{$.TF "admin.user.permissions.remove_override" .Label}}" title="{{$.T "perm.inherit"}}"{{if not .Override}} hidden{{end}}><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-x"/></svg></button>
+          <button type="button" class="perm-chip-clear" data-perm-chip-clear aria-label="{{$.TF "admin.user.permissions.remove_override" .Label}}" title="{{$.T "perm.inherit"}}"{{if not .Override}} hidden{{end}}>{{template "icon" "x"}}</button>
         </div>{{end}}
       </div>
     </div>
     <div class="form-actions">
-      <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{.T "admin.user.permissions.save"}}</span></button>
+      {{template "button" (dict "Icon" "check" "Label" (.T "admin.user.permissions.save"))}}
     </div>
   </section>
 </form>{{end}}
 
 {{if .CanUserManage}}<section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.user.actions.heading"}}</h2></div>
-  </div>
+  {{template "section-head" (dict "Title" (.T "admin.user.actions.heading"))}}
   <div class="user-actions">
-    <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/setup" class="inline"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button ghost" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="btn-label">{{.T "admin.action.setup"}}</span></button></form>
-    {{if eq .AdminUser.Status "disabled"}}<form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/enable" class="inline"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button ghost" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{.T "admin.action.enable"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/disable" class="inline"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button ghost" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{.T "admin.action.disable"}}</span></button></form>{{end}}
+    {{template "action-form" (dict "Action" (printf "/niwari/admin/users/%s/setup" .AdminUser.ID) "CSRF" .CSRF "View" "user" "Class" "button ghost" "Icon" "key" "Label" (.T "admin.action.setup"))}}
+    {{if eq .AdminUser.Status "disabled"}}
+    {{template "action-form" (dict "Action" (printf "/niwari/admin/users/%s/enable" .AdminUser.ID) "CSRF" .CSRF "View" "user" "Class" "button ghost" "Icon" "check" "Label" (.T "admin.action.enable"))}}
+    {{else}}
+    {{template "action-form" (dict "Action" (printf "/niwari/admin/users/%s/disable" .AdminUser.ID) "CSRF" .CSRF "View" "user" "Class" "button ghost" "Icon" "ban" "Label" (.T "admin.action.disable"))}}
+    {{end}}
   </div>
 </section>
 <section class="card danger-card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.users.delete_heading"}}</h2></div>
-  </div>
-  <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/delete" class="inline" data-confirm-user="{{.AdminUser.Username}}" data-confirm-message="{{.TF "admin.users.delete_confirm" .AdminUser.Username}}"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button danger" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{.T "admin.action.delete"}}</span></button></form>
+  {{template "section-head" (dict "Title" (.T "admin.users.delete_heading"))}}
+  {{template "action-form" (dict "Action" (printf "/niwari/admin/users/%s/delete" .AdminUser.ID) "CSRF" .CSRF "View" "user" "ConfirmUser" .AdminUser.Username "ConfirmMessage" (.TF "admin.users.delete_confirm" .AdminUser.Username) "Class" "button danger" "Icon" "trash" "Label" (.T "admin.action.delete"))}}
 </section>{{end}}
 
-{{if .AdminNewToken}}<section class="card secret-card">
-  <div class="section-head">
-    <div><h2>{{.T "settings.tokens.once_label"}}{{if .AdminNewTokenName}} · {{.AdminNewTokenName}}{{end}}</h2></div>
-    <span class="badge warn">{{.T "settings.tokens.once"}}</span>
-  </div>
-  <div class="secret-row">
-    <input id="new-admin-api-token" class="mono" value="{{.AdminNewToken}}" readonly onclick="this.select()">
-    <button type="button" class="button ghost" data-copy="{{.AdminNewToken}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
-  </div>
-</section>{{end}}
+{{if .AdminNewToken}}{{template "secret-once" (dict "Root" . "Title" (.T "settings.tokens.once_label") "Name" .AdminNewTokenName "Badge" (.T "settings.tokens.once") "Value" .AdminNewToken "InputID" "new-admin-api-token")}}{{end}}
 
 {{if .CanUserManage}}<section class="card" id="user-api-tokens">
-  <div class="section-head">
-    <div><h2>{{.T "admin.user.tokens.heading"}}</h2></div>
-    <span class="count-chip">{{len .AdminTokens}}</span>
-  </div>
-  {{if .AdminTokens}}
-  <div class="table-wrap"><table class="data-table">
-    <thead><tr>
-      <th>{{.T "settings.tokens.col.name"}}</th>
-      <th>{{.T "settings.tokens.col.issuer"}}</th>
-      <th>{{.T "settings.tokens.col.status"}}</th>
-      <th>{{.T "settings.tokens.col.expires"}}</th>
-      <th>{{.T "settings.tokens.col.created"}}</th>
-      <th>{{.T "settings.tokens.col.last_used"}}</th>
-      <th>{{.T "settings.tokens.col.actions"}}</th>
-    </tr></thead>
-    <tbody>{{range .AdminTokens}}<tr>
-      <td><span class="row-title">{{.Name}}</span></td>
-      <td>{{if .IssuedByAdmin}}<span class="badge warn">{{$.T "tokens.issued_by_admin"}}</span>{{else}}<span class="badge">{{$.T "tokens.issued_by_self"}}</span>{{end}}{{if .IssuedBy}} <span class="muted">{{.IssuedBy}}</span>{{end}}</td>
-      <td>{{if eq .Status "active"}}<span class="badge active">{{$.T "settings.tokens.status.active"}}</span>{{else if eq .Status "expired"}}<span class="badge warn">{{$.T "settings.tokens.status.expired"}}</span>{{else}}<span class="badge disabled">{{$.T "settings.tokens.status.revoked"}}</span>{{end}}</td>
-      <td>{{if .ExpiresAt}}<span class="ts">{{time .ExpiresAt}}</span> · {{if .Expired}}<span class="badge warn">{{$.T "tokens.expiry.expired"}}</span>{{else}}<span class="muted">{{$.TF "tokens.expiry.remaining" .RemainingDays}}</span>{{end}}{{else}}<span class="muted">{{$.T "tokens.expiry.unlimited"}}</span>{{end}}</td>
-      <td><span class="ts">{{time .CreatedAt}}</span></td>
-      <td><span class="ts">{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "settings.tokens.never"}}{{end}}</span></td>
-      <td class="actions">{{if .Active}}<form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/tokens/{{.ID}}/revoke" class="inline" data-confirm="{{$.T "settings.tokens.revoke_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "settings.tokens.revoke"}}" aria-label="{{$.T "settings.tokens.revoke"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{$.T "settings.tokens.revoke"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/tokens/{{.ID}}/delete" class="inline" data-confirm="{{$.T "tokens.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "tokens.action.delete"}}" aria-label="{{$.T "tokens.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "tokens.action.delete"}}</span></button></form>{{end}}</td>
-    </tr>{{end}}</tbody>
-  </table></div>
-  {{else}}<div class="empty">{{.T "admin.user.tokens.empty"}}</div>{{end}}
-  <div class="section-head"><div><h3>{{.T "admin.user.tokens.issue_heading"}}</h3></div></div>
-  <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/tokens" class="create-form" autocomplete="off">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "settings.tokens.name"}}</span><input name="name" maxlength="80" required autocomplete="off"></label>
-    <label class="field"><span>{{.T "tokens.form.expiry"}}</span><select name="expiry">
-      <option value="unlimited">{{.T "tokens.expiry.unlimited"}}</option>
-      <option value="30d">{{.T "tokens.expiry.30d"}}</option>
-      <option value="90d">{{.T "tokens.expiry.90d"}}</option>
-    </select></label>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="btn-label">{{.T "admin.user.tokens.issue_submit"}}</span></button>
-  </form>
+  {{template "section-head" (dict "Title" (.T "admin.user.tokens.heading") "HasChip" true "Chip" (len .AdminTokens))}}
+  {{template "token-table" (dict "Root" . "Tokens" .AdminTokens "ActionBase" (printf "/niwari/admin/users/%s/tokens" .AdminUser.ID) "Empty" (.T "admin.user.tokens.empty"))}}
+  {{template "section-head" (dict "Small" true "Title" (.T "admin.user.tokens.issue_heading"))}}
+  {{template "token-form" (dict "Root" . "Action" (printf "/niwari/admin/users/%s/tokens" .AdminUser.ID) "Icon" "key" "SubmitLabel" (.T "admin.user.tokens.issue_submit"))}}
 </section>{{end}}
 
 {{if .CanSecretAdmin}}<section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.user.secrets.heading"}}</h2></div>
-    <span class="count-chip">{{len .AdminSecrets}}</span>
-  </div>
-  {{if .AdminSecrets}}
-  <div class="table-wrap"><table class="data-table">
-    <thead><tr>
-      <th>{{.T "secrets.col.name"}}</th>
-      <th>{{.T "secrets.col.kind"}}</th>
-      <th>{{.T "secrets.col.registered_by"}}</th>
-      <th>{{.T "secrets.col.status"}}</th>
-      <th>{{.T "secrets.col.updated"}}</th>
-      <th>{{.T "secrets.col.actions"}}</th>
-    </tr></thead>
-    <tbody>{{range .AdminSecrets}}<tr>
-      <td><span class="mono-sm">{{.Name}}</span></td>
-      <td><span class="tag">{{.Kind}}</span></td>
-      <td>{{if .RegisteredByAdmin}}<span class="badge warn">{{$.T "secrets.registered_by_admin"}}</span>{{else}}<span class="badge">{{$.T "secrets.registered_by_self"}}</span>{{end}}{{if .RegisteredByName}} <span class="muted">{{.RegisteredByName}}</span>{{end}}</td>
-      <td>{{if .Disabled}}<span class="badge">{{$.T "secrets.status.disabled"}}</span>{{else}}<span class="badge active">{{$.T "secrets.status.active"}}</span>{{end}}</td>
-      <td><span class="ts">{{time .UpdatedAt}}</span></td>
-      <td class="actions">
-        {{if .Disabled}}<form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/secrets/{{.Name}}/enable" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "secrets.action.enable"}}" aria-label="{{$.T "secrets.action.enable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{$.T "secrets.action.enable"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/secrets/{{.Name}}/disable" class="inline">{{$.CSRF}}<button class="act" type="submit" title="{{$.T "secrets.action.disable"}}" aria-label="{{$.T "secrets.action.disable"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{$.T "secrets.action.disable"}}</span></button></form>{{end}}
-        <form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/secrets/{{.Name}}/delete" class="inline" data-confirm="{{$.T "secrets.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "secrets.action.delete"}}" aria-label="{{$.T "secrets.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "secrets.action.delete"}}</span></button></form>
-      </td>
-    </tr>{{end}}</tbody>
-  </table></div>
-  {{else}}<div class="empty">{{.T "admin.user.secrets.empty"}}</div>{{end}}
-  <div class="section-head"><div><h3>{{.T "admin.user.secrets.register_heading"}}</h3></div></div>
-  <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/secrets" class="create-form" autocomplete="off">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "secrets.form.name"}}</span><input name="name" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" maxlength="64" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-    <label class="field"><span>{{.T "secrets.form.kind"}}</span><select name="kind"><option value="bearer">{{.T "secrets.kind.bearer"}}</option></select></label>
-    <label class="field"><span>{{.T "secrets.form.value"}}</span><input name="value" type="password" maxlength="16384" required autocomplete="new-password" spellcheck="false"></label>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="btn-label">{{.T "admin.user.secrets.register_submit"}}</span></button>
-  </form>
+  {{template "section-head" (dict "Title" (.T "admin.user.secrets.heading") "HasChip" true "Chip" (len .AdminSecrets))}}
+  {{template "secrets-table" (dict "Root" . "Secrets" .AdminSecrets "ActionBase" (printf "/niwari/admin/users/%s/secrets" .AdminUser.ID) "CanUpdate" true "CanDelete" true "Empty" (.T "admin.user.secrets.empty"))}}
+  {{template "section-head" (dict "Small" true "Title" (.T "admin.user.secrets.register_heading"))}}
+  {{template "secret-form" (dict "Root" . "Action" (printf "/niwari/admin/users/%s/secrets" .AdminUser.ID) "SubmitLabel" (.T "admin.user.secrets.register_submit"))}}
 </section>{{end}}
 
 {{if .CanUserManage}}<section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.user.env.heading"}}</h2></div>
-    <span class="count-chip">{{len .AdminEnvVars}}</span>
-  </div>
-  {{if .AdminEnvVars}}
-  <div class="table-wrap"><table class="data-table">
-    <thead><tr>
-      <th>{{.T "env.col.key"}}</th>
-      <th>{{.T "env.col.value"}}</th>
-      <th>{{.T "env.col.updated"}}</th>
-      <th>{{.T "env.col.actions"}}</th>
-    </tr></thead>
-    <tbody>{{range .AdminEnvVars}}<tr>
-      <td><span class="mono-sm">{{.Key}}</span></td>
-      <td><span class="mono-sm">{{.Value}}</span></td>
-      <td><span class="ts">{{time .UpdatedAt}}</span></td>
-      <td class="actions">
-        <form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/env/{{.Key}}/delete" class="inline" data-confirm="{{$.T "env.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "env.action.delete"}}" aria-label="{{$.T "env.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "env.action.delete"}}</span></button></form>
-      </td>
-    </tr>{{end}}</tbody>
-  </table></div>
-  {{else}}<div class="empty">{{.T "admin.user.env.empty"}}</div>{{end}}
+  {{template "section-head" (dict "Title" (.T "admin.user.env.heading") "HasChip" true "Chip" (len .AdminEnvVars))}}
+  {{template "env-table" (dict "Root" . "Vars" .AdminEnvVars "ActionBase" (printf "/niwari/admin/users/%s/env" .AdminUser.ID) "Empty" (.T "admin.user.env.empty"))}}
 </section>{{end}}
 
 {{if .CanLogsView}}<section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "admin.user.audit.heading"}}</h2></div>
-    <span class="count-chip">{{.TF "admin.audit.count" (len .UserAudit)}}</span>
-  </div>
-  <div class="table-wrap scroll-y"><table class="data-table audit-table">
-    <thead><tr><th>{{.T "admin.col.time"}}</th><th>{{.T "admin.col.actor"}}</th><th>{{.T "admin.col.action"}}</th><th>{{.T "admin.col.target"}}</th></tr></thead>
-    <tbody>{{range .UserAudit}}<tr>
-      <td><span class="ts">{{time .CreatedAt}}</span></td>
-      <td>{{if .ActorName}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .ActorName}}</span><span class="identity-name">{{.ActorName}}</span></span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td><span class="tag audit-action{{if .Tone}} audit-{{.Tone}}{{end}}" title="{{.Action}}">{{.ActionLabel}}</span></td>
-      <td>
-        {{if .TargetName}}{{if eq .TargetKind "user"}}<span class="identity"><span class="avatar sm" aria-hidden="true">{{initial .TargetName}}</span><span class="identity-name">{{.TargetName}}</span></span>{{else if eq .TargetKind "instance"}}<span class="audit-target"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-instances"/></svg>{{.TargetName}}</span>{{else}}<span class="mono-sm">{{.TargetName}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}
-        {{if .Detail}}<span class="audit-detail">{{.Detail}}</span>{{end}}
-      </td>
-    </tr>{{else}}<tr><td colspan="4"><div class="empty">{{$.T "admin.audit.empty"}}</div></td></tr>{{end}}</tbody>
-  </table></div>
+  {{template "section-head" (dict "Title" (.T "admin.user.audit.heading") "HasChip" true "Chip" (.TF "admin.audit.count" (len .UserAudit)))}}
+  {{template "audit-table" (dict "Root" . "Rows" .UserAudit)}}
 </section>{{end}}
 
 <dialog class="confirm-dialog" id="confirm-delete-user" aria-labelledby="confirm-delete-title">

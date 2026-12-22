@@ -1,2 +1,2 @@
 {{define "title"}}{{.T "error.title"}}{{end}}
-{{define "content"}}<section class="card narrow"><h1>{{.T "error.heading"}}</h1><p>{{.Error}}</p><p><a class="button ghost" href="/niwari/home">{{.T "error.home"}}</a></p></section>{{end}}
+{{define "content"}}<section class="card narrow"><h1>{{.T "error.heading"}}</h1><p>{{.Error}}</p><p>{{template "button" (dict "Href" "/niwari/home" "Class" "button ghost" "Label" (.T "error.home"))}}</p></section>{{end}}

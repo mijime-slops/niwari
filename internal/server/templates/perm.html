@@ -1,7 +1,7 @@
 {{define "permission_checkboxes"}}
 <div class="perm-editor" data-perm-editor>
   <div class="perm-search">
-    <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>
+    {{template "icon" "search"}}
     <input type="search" data-perm-search placeholder="{{.SearchLabel}}" aria-label="{{.SearchLabel}}" autocomplete="off" spellcheck="false">
   </div>
   <div class="perm-groups">

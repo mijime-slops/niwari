@@ -58,10 +58,10 @@
   </main>
   {{if .User}}<nav class="bottom-nav" aria-label="{{.T "base.nav.label"}}">
     <div class="bottom-nav-inner">
-      <a class="bottom-link{{if eq .CurrentPath "/niwari/home"}} active{{end}}" href="/niwari/home"{{if eq .CurrentPath "/niwari/home"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-home"/></svg></span><span class="nav-text">{{.T "base.nav.home"}}</span></a>
-      {{if .CanTransfer}}<a class="bottom-link{{if eq .CurrentPath "/niwari/home/files"}} active{{end}}" href="/niwari/home/files"{{if eq .CurrentPath "/niwari/home/files"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-file"/></svg></span><span class="nav-text">{{.T "base.nav.files"}}</span></a>{{end}}
-      {{if .NavDeploy}}<a class="bottom-link{{if hasPrefix .CurrentPath "/niwari/home/deploy"}} active{{end}}" href="/niwari/home/deploy"{{if hasPrefix .CurrentPath "/niwari/home/deploy"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-upload"/></svg></span><span class="nav-text">{{.T "base.nav.deploy"}}</span></a>{{end}}
-      <a class="bottom-link{{if hasPrefix .CurrentPath "/niwari/home/settings"}} active{{end}}" href="/niwari/home/settings"{{if hasPrefix .CurrentPath "/niwari/home/settings"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-settings"/></svg></span><span class="nav-text">{{.T "base.nav.settings"}}</span></a>
+      {{template "bottom-link" (dict "Href" "/niwari/home" "Icon" "home" "Label" (.T "base.nav.home") "Active" (eq .CurrentPath "/niwari/home"))}}
+      {{if .CanTransfer}}{{template "bottom-link" (dict "Href" "/niwari/home/files" "Icon" "file" "Label" (.T "base.nav.files") "Active" (eq .CurrentPath "/niwari/home/files"))}}{{end}}
+      {{if .NavDeploy}}{{template "bottom-link" (dict "Href" "/niwari/home/deploy" "Icon" "upload" "Label" (.T "base.nav.deploy") "Active" (hasPrefix .CurrentPath "/niwari/home/deploy"))}}{{end}}
+      {{template "bottom-link" (dict "Href" "/niwari/home/settings" "Icon" "settings" "Label" (.T "base.nav.settings") "Active" (hasPrefix .CurrentPath "/niwari/home/settings"))}}
     </div>
   </nav>{{end}}
 </body>

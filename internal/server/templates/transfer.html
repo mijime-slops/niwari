@@ -19,27 +19,20 @@
   data-uploaded="{{.T "transfer.uploaded"}}"
   data-uploaded-many="{{.T "transfer.uploaded_many"}}"
   data-deleted="{{.T "transfer.deleted"}}">
-  <div class="page-head">
-    <div>
-      <h1>{{.T "transfer.heading"}}</h1>
-    </div>
-    <div class="page-actions">
-      <button type="button" class="button ghost" id="transfer-refresh" title="{{.T "transfer.refresh"}}" aria-label="{{.T "transfer.refresh"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg><span class="btn-label">{{.T "transfer.refresh"}}</span></button>
-    </div>
-  </div>
+  {{template "page-head" (dict "Title" (.T "transfer.heading") "RefreshButtonID" "transfer-refresh" "RefreshLabel" (.T "transfer.refresh"))}}
   <div class="error transfer-notice" id="transfer-error" role="alert" hidden></div>
   <div class="flash transfer-notice" id="transfer-status" role="status" hidden></div>
   {{if .CanTransferUpload}}<section class="card transfer-upload-card">
     <label class="dropzone" id="transfer-drop">
       <input type="file" id="transfer-file" multiple>
-      <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg>
+      {{template "icon" "upload"}}
       <span class="dropzone-label">{{.T "transfer.upload"}}</span>
     </label>
   </section>{{end}}
   <section class="card">
     <div class="table-wrap"><table class="data-table transfer-table">
       <thead><tr><th>{{.T "transfer.col.name"}}</th><th>{{.T "transfer.col.size"}}</th><th>{{.T "transfer.col.modified"}}</th>{{if or .CanTransferDownload .CanTransferDelete}}<th></th>{{end}}</tr></thead>
-      <tbody id="transfer-files"><tr><td colspan="{{if or .CanTransferDownload .CanTransferDelete}}4{{else}}3{{end}}"><div class="empty">{{.T "transfer.loading"}}</div></td></tr></tbody>
+      <tbody id="transfer-files"><tr><td colspan="{{if or .CanTransferDownload .CanTransferDelete}}4{{else}}3{{end}}">{{template "empty" (.T "transfer.loading")}}</td></tr></tbody>
     </table></div>
   </section>
   {{if .CanTransferDelete}}<dialog id="transfer-delete-dialog" class="confirm-dialog">
@@ -47,8 +40,8 @@
       <h2>{{.T "transfer.delete.heading"}}</h2>
       <p id="transfer-delete-message"></p>
       <div class="confirm-actions">
-        <button type="button" class="button ghost" id="transfer-delete-cancel">{{.T "transfer.delete.cancel"}}</button>
-        <button type="button" class="button danger" id="transfer-delete-submit">{{.T "transfer.delete.submit"}}</button>
+        {{template "button" (dict "Type" "button" "ID" "transfer-delete-cancel" "Class" "button ghost" "Label" (.T "transfer.delete.cancel"))}}
+        {{template "button" (dict "Type" "button" "ID" "transfer-delete-submit" "Class" "button danger" "Label" (.T "transfer.delete.submit"))}}
       </div>
     </div>
   </dialog>{{end}}

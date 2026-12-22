@@ -12,20 +12,9 @@
 
 <section class="service-section">
   <div class="grid">
-    {{range .Services}}<a class="card service-card tappable-card" href="{{.Path}}">
-      <span class="card-copy">
-        <h2>{{.Title}}</h2>
-      </span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{else}}<div class="empty">{{.T "home.empty"}}</div>{{end}}
-    {{if .CanTransfer}}<a class="card service-card tappable-card" href="/niwari/home/files">
-      <span class="card-copy"><h2>{{.T "home.transfer.heading"}}</h2></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{end}}
-    {{if .NavAdmin}}<a class="card service-card tappable-card admin-entry" href="/niwari/admin">
-      <span class="card-copy"><h2>{{.T "admin.heading"}}</h2></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{end}}
+    {{range .Services}}{{template "service-card" (dict "Href" .Path "Title" .Title)}}{{else}}{{template "empty" (.T "home.empty")}}{{end}}
+    {{if .CanTransfer}}{{template "service-card" (dict "Href" "/niwari/home/files" "Title" (.T "home.transfer.heading"))}}{{end}}
+    {{if .NavAdmin}}{{template "service-card" (dict "Href" "/niwari/admin" "Title" (.T "admin.heading") "Class" "admin-entry")}}{{end}}
   </div>
 </section>
 {{end}}

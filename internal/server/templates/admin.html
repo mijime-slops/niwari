@@ -1,38 +1,14 @@
 {{define "title"}}{{.T "admin.title"}}{{end}}
 {{define "content"}}
-<div class="page-head admin-console">
-  <div>
-    <h1>{{.T "admin.heading"}}</h1>
-  </div>
-</div>
+{{template "page-head" (dict "Class" "admin-console" "Title" (.T "admin.heading"))}}
 
 <section class="card list-card">
   <div class="row-list">
-    {{if or .CanUserRead .CanUserManage .CanRoleManage .CanSecretAdmin}}<a class="list-row" href="/niwari/admin/users">
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-users"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "admin.nav.users"}}</span></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{end}}
-    {{if .CanRoleManage}}<a class="list-row" href="/niwari/admin/roles">
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-admin"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "admin.nav.roles"}}</span></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{end}}
-    {{if .CanSecretAdmin}}<a class="list-row" href="/niwari/admin/approvals">
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-key"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "admin.nav.approvals"}}</span></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{end}}
-    {{if and .NavDeploy (or .CanDeployApprove .CanDeployExecute .CanDeployRollback .CanLogsView)}}<a class="list-row" href="/niwari/admin/deploy">
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-upload"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "admin.nav.deploy"}}</span></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{end}}
-    {{if .CanLogsView}}<a class="list-row" href="/niwari/admin/audit">
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-audit"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "admin.nav.audit"}}</span></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{end}}
+    {{if or .CanUserRead .CanUserManage .CanRoleManage .CanSecretAdmin}}{{template "list-row" (dict "Href" "/niwari/admin/users" "Icon" "users" "Title" (.T "admin.nav.users"))}}{{end}}
+    {{if .CanRoleManage}}{{template "list-row" (dict "Href" "/niwari/admin/roles" "Icon" "admin" "Title" (.T "admin.nav.roles"))}}{{end}}
+    {{if .CanSecretAdmin}}{{template "list-row" (dict "Href" "/niwari/admin/approvals" "Icon" "key" "Title" (.T "admin.nav.approvals"))}}{{end}}
+    {{if and .NavDeploy (or .CanDeployApprove .CanDeployExecute .CanDeployRollback .CanLogsView)}}{{template "list-row" (dict "Href" "/niwari/admin/deploy" "Icon" "upload" "Title" (.T "admin.nav.deploy"))}}{{end}}
+    {{if .CanLogsView}}{{template "list-row" (dict "Href" "/niwari/admin/audit" "Icon" "audit" "Title" (.T "admin.nav.audit"))}}{{end}}
   </div>
 </section>
 {{end}}

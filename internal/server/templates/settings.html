@@ -1,86 +1,29 @@
 {{define "title"}}{{.T "settings.title"}}{{end}}
 {{define "content"}}
-<div class="page-head">
-  <div>
-    <h1>{{.T "settings.heading"}}</h1>
-  </div>
-</div>
+{{template "page-head" (dict "Title" (.T "settings.heading"))}}
 
 <section class="card list-card">
   <div class="row-list">
-    <a class="list-row" href="/niwari/home/env">
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-instances"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "env.heading"}}</span></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>
-    {{if .NavSecrets}}<a class="list-row" href="/niwari/home/secrets">
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-key"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "secrets.heading"}}</span></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>{{end}}
+    {{template "list-row" (dict "Href" "/niwari/home/env" "Icon" "instances" "Title" (.T "env.heading"))}}
+    {{if .NavSecrets}}{{template "list-row" (dict "Href" "/niwari/home/secrets" "Icon" "key" "Title" (.T "secrets.heading"))}}{{end}}
   </div>
 </section>
 
-{{if .NewToken}}<section class="card secret-card">
-  <div class="section-head">
-    <div><h2>{{.T "settings.tokens.once_label"}}{{if .NewTokenName}} · {{.NewTokenName}}{{end}}</h2></div>
-    <span class="badge warn">{{.T "settings.tokens.once"}}</span>
-  </div>
-  <div class="secret-row">
-    <input id="new-api-token" class="mono" value="{{.NewToken}}" readonly onclick="this.select()">
-    <button type="button" class="button ghost" data-copy="{{.NewToken}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
-  </div>
-</section>{{end}}
+{{if .NewToken}}{{template "secret-once" (dict "Root" . "Title" (.T "settings.tokens.once_label") "Name" .NewTokenName "Badge" (.T "settings.tokens.once") "Value" .NewToken "InputID" "new-api-token")}}{{end}}
 
 <section class="card" id="api-tokens">
-  <div class="section-head">
-    <div><h2>{{.T "settings.tokens.heading"}}</h2></div>
-    <span class="count-chip">{{len .APITokens}}</span>
-  </div>
-  <form method="post" action="/niwari/home/tokens" class="create-form" autocomplete="off">
-    {{.CSRF}}
-    <label class="field"><span>{{.T "settings.tokens.name"}}</span><input name="name" maxlength="80" required autocomplete="off"></label>
-    <label class="field"><span>{{.T "tokens.form.expiry"}}</span><select name="expiry">
-      <option value="unlimited">{{.T "tokens.expiry.unlimited"}}</option>
-      <option value="30d">{{.T "tokens.expiry.30d"}}</option>
-      <option value="90d">{{.T "tokens.expiry.90d"}}</option>
-    </select></label>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "settings.tokens.create"}}</span></button>
-  </form>
-  {{if .APITokens}}
-  <div class="table-wrap"><table class="data-table">
-    <thead><tr>
-      <th>{{.T "settings.tokens.col.name"}}</th>
-      <th>{{.T "settings.tokens.col.issuer"}}</th>
-      <th>{{.T "settings.tokens.col.status"}}</th>
-      <th>{{.T "settings.tokens.col.expires"}}</th>
-      <th>{{.T "settings.tokens.col.created"}}</th>
-      <th>{{.T "settings.tokens.col.last_used"}}</th>
-      <th>{{.T "settings.tokens.col.actions"}}</th>
-    </tr></thead>
-    <tbody>{{range .APITokens}}<tr>
-      <td><span class="row-title">{{.Name}}</span></td>
-      <td>{{if .IssuedByAdmin}}<span class="badge warn">{{$.T "tokens.issued_by_admin"}}</span>{{else}}<span class="badge">{{$.T "tokens.issued_by_self"}}</span>{{end}}{{if .IssuedBy}} <span class="muted">{{.IssuedBy}}</span>{{end}}</td>
-      <td>{{if eq .Status "active"}}<span class="badge active">{{$.T "settings.tokens.status.active"}}</span>{{else if eq .Status "expired"}}<span class="badge warn">{{$.T "settings.tokens.status.expired"}}</span>{{else}}<span class="badge disabled">{{$.T "settings.tokens.status.revoked"}}</span>{{end}}</td>
-      <td>{{if .ExpiresAt}}<span class="ts">{{time .ExpiresAt}}</span> · {{if .Expired}}<span class="badge warn">{{$.T "tokens.expiry.expired"}}</span>{{else}}<span class="muted">{{$.TF "tokens.expiry.remaining" .RemainingDays}}</span>{{end}}{{else}}<span class="muted">{{$.T "tokens.expiry.unlimited"}}</span>{{end}}</td>
-      <td><span class="ts">{{time .CreatedAt}}</span></td>
-      <td><span class="ts">{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "settings.tokens.never"}}{{end}}</span></td>
-      <td class="actions">{{if .Active}}<form method="post" action="/niwari/home/tokens/{{.ID}}/revoke" class="inline" data-confirm="{{$.T "settings.tokens.revoke_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "settings.tokens.revoke"}}" aria-label="{{$.T "settings.tokens.revoke"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{$.T "settings.tokens.revoke"}}</span></button></form>{{else}}<form method="post" action="/niwari/home/tokens/{{.ID}}/delete" class="inline" data-confirm="{{$.T "tokens.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "tokens.action.delete"}}" aria-label="{{$.T "tokens.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "tokens.action.delete"}}</span></button></form>{{end}}</td>
-    </tr>{{end}}</tbody>
-  </table></div>
-  {{else}}<div class="empty">{{.T "settings.tokens.empty"}}</div>{{end}}
+  {{template "section-head" (dict "Title" (.T "settings.tokens.heading") "HasChip" true "Chip" (len .APITokens))}}
+  {{template "token-form" (dict "Root" . "Action" "/niwari/home/tokens" "Icon" "plus" "SubmitLabel" (.T "settings.tokens.create"))}}
+  {{template "token-table" (dict "Root" . "Tokens" .APITokens "ActionBase" "/niwari/home/tokens" "Empty" (.T "settings.tokens.empty"))}}
 </section>
 
 {{if .PasskeyEnabled}}
 <section class="card" id="passkey-home" data-working="{{.T "home.passkey.working"}}" data-unsupported="{{.T "home.passkey.unsupported"}}" data-failed="{{.T "error.passkey_generic"}}">
-  <div class="section-head">
-    <div><h2>{{.T "home.passkey.heading"}}</h2></div>
-    <span class="count-chip">{{len .Passkeys}}</span>
-  </div>
+  {{template "section-head" (dict "Title" (.T "home.passkey.heading") "HasChip" true "Chip" (len .Passkeys))}}
   {{if .Passkeys}}
   <div class="passkey-list">
     {{range .Passkeys}}<div class="passkey-row">
-      <span class="passkey-mark" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-passkey"/></svg></span>
+      <span class="passkey-mark" aria-hidden="true">{{template "icon" "passkey"}}</span>
       <span class="row-main">
         <span class="row-title">{{.DisplayName}}</span>
         <span class="row-sub">{{time .CreatedAt}} · {{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "home.passkey.never"}}{{end}}</span>
@@ -88,16 +31,16 @@
       <form method="post" action="/niwari/passkey/{{.ID}}/delete" class="passkey-delete" data-confirm="{{$.T "home.passkey.delete_confirm"}}">
         {{$.CSRF}}
         <input name="password" type="password" autocomplete="current-password" placeholder="{{$.T "home.passkey.password"}}" aria-label="{{$.T "home.passkey.password"}}" required>
-        <button type="submit" class="act danger" title="{{$.T "home.passkey.delete"}}" aria-label="{{$.T "home.passkey.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "home.passkey.delete"}}</span></button>
+        {{template "button" (dict "Type" "submit" "Class" "act danger" "Icon" "trash" "Label" ($.T "home.passkey.delete") "Title" ($.T "home.passkey.delete"))}}
       </form>
     </div>{{end}}
   </div>
-  {{else}}<div class="empty">{{.T "home.passkey.empty"}}</div>{{end}}
+  {{else}}{{template "empty" (.T "home.passkey.empty")}}{{end}}
   <form id="passkey-register-form" class="create-form passkey-form" method="post" action="/niwari/passkey/register/begin">
     {{.CSRF}}
     <label class="field"><span>{{.T "home.passkey.name"}}</span><input name="name" maxlength="64" autocomplete="off"></label>
     <label class="field"><span>{{.T "home.passkey.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit" id="passkey-register-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "home.passkey.add"}}</span></button>
+    {{template "button" (dict "ID" "passkey-register-button" "Icon" "plus" "Label" (.T "home.passkey.add"))}}
   </form>
   <p class="muted" id="passkey-home-status" role="status" hidden></p>
 </section>
@@ -105,33 +48,14 @@
 {{end}}
 
 <section class="card list-card">
-  <div class="section-head list-head">
-    <div><h2>{{.T "base.language"}}</h2></div>
-  </div>
+  {{template "section-head" (dict "Class" "list-head" "Title" (.T "base.language"))}}
   <div class="row-list">
-    <a class="list-row{{if eq .Lang "ja"}} active{{end}}" href="/niwari/lang?lang=ja&amp;next={{.LangNext | urlquery}}" lang="ja" hreflang="ja"{{if eq .Lang "ja"}} aria-current="true"{{end}}>
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-globe"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "base.lang.ja"}}</span></span>
-      {{if eq .Lang "ja"}}<span class="row-state" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-check"/></svg></span>{{end}}
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>
-    <a class="list-row{{if eq .Lang "en"}} active{{end}}" href="/niwari/lang?lang=en&amp;next={{.LangNext | urlquery}}" lang="en" hreflang="en"{{if eq .Lang "en"}} aria-current="true"{{end}}>
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-globe"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "base.lang.en"}}</span></span>
-      {{if eq .Lang "en"}}<span class="row-state" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-check"/></svg></span>{{end}}
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </a>
+    {{template "list-row" (dict "Href" (printf "/niwari/lang?lang=ja&next=%s" (.LangNext | urlquery)) "Icon" "globe" "Title" (.T "base.lang.ja") "Lang" "ja" "Active" (eq .Lang "ja") "ShowState" (eq .Lang "ja"))}}
+    {{template "list-row" (dict "Href" (printf "/niwari/lang?lang=en&next=%s" (.LangNext | urlquery)) "Icon" "globe" "Title" (.T "base.lang.en") "Lang" "en" "Active" (eq .Lang "en") "ShowState" (eq .Lang "en"))}}
   </div>
 </section>
 
 <section class="card list-card">
-  <form method="post" action="/niwari/logout" class="row-form">
-    {{.CSRF}}
-    <button type="submit" class="list-row row-button danger-row">
-      <span class="row-icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-logout"/></svg></span>
-      <span class="row-main"><span class="row-title">{{.T "base.nav.logout"}}</span></span>
-      <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
-    </button>
-  </form>
+  {{template "list-row-form" (dict "Action" "/niwari/logout" "CSRF" .CSRF "Icon" "logout" "Title" (.T "base.nav.logout") "Danger" true)}}
 </section>
 {{end}}
