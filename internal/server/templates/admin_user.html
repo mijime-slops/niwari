@@ -1,6 +1,7 @@
 {{define "title"}}{{.T "admin.user.title"}}{{end}}
 {{define "content"}}
-{{$badges := list (dict "Class" (printf "role role-%s" .AdminUser.Role) "Label" (.T (printf "role.%s" .AdminUser.Role))) (dict "Class" (printf "badge %s" .AdminUser.Status) "Label" (.T (printf "status.%s" .AdminUser.Status)))}}
+{{$roleClass := ""}}{{if eq .AdminUser.Role "admin"}}{{$roleClass = "admin"}}{{end}}
+{{$badges := list (dict "Class" $roleClass "Label" (.T (printf "role.%s" .AdminUser.Role))) (dict "Class" .AdminUser.Status "Label" (.T (printf "status.%s" .AdminUser.Status)))}}
 {{template "page-head" (dict "Back" "/niwari/admin/users" "BackLabel" (.T "admin.user.back") "Detail" (dict "Avatar" (initial .AdminUser.Username) "Title" .AdminUser.Username "Badges" $badges) "RefreshHref" (printf "/niwari/admin/users/%s" .AdminUser.ID) "RefreshLabel" (.T "admin.reload"))}}
 {{if .SetupURL}}{{template "secret-once" (dict "Root" . "Title" (.T "admin.setup.heading") "Badge" (.T "admin.setup.once") "Value" .SetupURL)}}{{end}}
 
@@ -16,7 +17,8 @@
   {{template "section-head" (dict "Title" (.T "admin.user.budget.heading"))}}
   <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/budget" class="create-form">
     {{.CSRF}}
-    <label class="field"><span>{{.T "admin.user.budget.usd"}}</span><input name="budget_usd" type="number" min="0" max="999999999999" step="0.01" inputmode="decimal" value="{{if .AdminLLMBudgetSet}}{{printf "%g" .AdminLLMBudgetUSD}}{{end}}"></label>
+    {{$budget := ""}}{{if .AdminLLMBudgetSet}}{{$budget = printf "%g" .AdminLLMBudgetUSD}}{{end}}
+    {{template "form-row" (dict "Label" (.T "admin.user.budget.usd") "Input" (dict "Name" "budget_usd" "Type" "number" "Min" "0" "Max" "999999999999" "Step" "0.01" "Inputmode" "decimal" "Value" $budget))}}
     {{template "button" (dict "Icon" "check" "Label" (.T "admin.user.budget.save"))}}
   </form>
   <p class="muted">{{.TF "admin.user.budget.current" (printf "%.2f" .AdminLLMBudgetEffectiveUSD) (printf "%.2f" .AdminLLMBudgetDefaultUSD) .AdminLLMBudgetResetLabel}}</p>
@@ -32,10 +34,10 @@
       <td>{{template "badge" (dict "Class" .State "Label" ($.T (printf "status.%s" .State)))}}</td>
       <td>{{if .LastActivityAt}}<span class="ts">{{time .LastActivityAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
       <td class="actions">
-        {{if $.CanInstanceAccess}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/access" .ID) "CSRF" $.CSRF "View" "user" "Target" "_blank" "Class" "act primary" "Icon" "external" "Label" ($.T "admin.action.open"))}}{{end}}
-        {{if $.CanInstanceStart}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/start" .ID) "CSRF" $.CSRF "View" "user" "Class" "act" "Icon" "play" "Label" ($.T "admin.action.start"))}}{{end}}
-        {{if $.CanInstanceStop}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/stop" .ID) "CSRF" $.CSRF "View" "user" "Class" "act" "Icon" "stop" "Label" ($.T "admin.action.stop"))}}{{end}}
-        {{if $.CanInstanceDelete}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/delete" .ID) "CSRF" $.CSRF "View" "user" "Confirm" ($.T "admin.instances.delete_confirm") "Class" "act danger" "Icon" "trash" "Label" ($.T "admin.action.delete"))}}{{end}}
+        {{if $.CanInstanceAccess}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/access" .ID) "CSRF" $.CSRF "View" "user" "Target" "_blank" "Class" "button sm" "Icon" "external" "Label" ($.T "admin.action.open"))}}{{end}}
+        {{if $.CanInstanceStart}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/start" .ID) "CSRF" $.CSRF "View" "user" "Class" "button ghost sm" "Icon" "play" "Label" ($.T "admin.action.start"))}}{{end}}
+        {{if $.CanInstanceStop}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/stop" .ID) "CSRF" $.CSRF "View" "user" "Class" "button ghost sm" "Icon" "stop" "Label" ($.T "admin.action.stop"))}}{{end}}
+        {{if $.CanInstanceDelete}}{{template "action-form" (dict "Action" (printf "/niwari/admin/instances/%s/delete" .ID) "CSRF" $.CSRF "View" "user" "Confirm" ($.T "admin.instances.delete_confirm") "Class" "button danger sm" "Icon" "trash" "Label" ($.T "admin.action.delete"))}}{{end}}
       </td>
     </tr>{{end}}</tbody>
   </table></div>
@@ -47,33 +49,16 @@
   <section class="card">
     {{template "section-head" (dict "Title" (.T "admin.user.permissions.heading") "HasChip" true "Chip" (.TF "admin.user.permissions.effective" .UserEffectiveCount) "Effective" true "CountTemplate" (.T "admin.user.permissions.effective"))}}
     <div class="perm-assign">
-      <label class="field"><span>{{.T "admin.user.permissions.default_role"}}</span>
-        <select name="default_role">
-          <option value="admin"{{if eq .AdminUser.Role "admin"}} selected{{end}}>{{.T "role.admin"}}</option>
-          <option value="member"{{if eq .AdminUser.Role "member"}} selected{{end}}>{{.T "role.member"}}</option>
-        </select>
-      </label>
-      <div class="perm-role-picker">
-        <span class="field-label">{{.T "admin.user.permissions.extra_roles"}}</span>
-        <div class="perm-role-list">
-          {{range .UserRoleChoices}}<label class="perm-role"><input type="checkbox" name="role" value="{{.ID}}"{{if contains $.UserRoleIDs .ID}} checked{{end}}><span class="perm-role-name">{{.Name}}</span><span class="mono-sm">{{$.TF "roles.permission_count" (len .Permissions)}}</span></label>{{else}}<span class="muted">{{.T "admin.user.permissions.no_roles"}}</span>{{end}}
+      {{template "form-row" (dict "Label" (.T "admin.user.permissions.default_role") "Input" (dict "Kind" "select" "Name" "default_role" "Options" (list (dict "Value" "admin" "Label" (.T "role.admin") "Selected" (eq .AdminUser.Role "admin")) (dict "Value" "member" "Label" (.T "role.member") "Selected" (eq .AdminUser.Role "member")))))}}
+      <div class="field perm-role-picker" data-role-picker data-tip-on="{{.T "perm.tip.role_on"}}" data-tip-off="{{.T "perm.tip.role_off"}}">
+        <span>{{.T "admin.user.permissions.extra_roles"}}</span>
+        <div class="perm-list perm-role-list">
+          {{range .UserRoleChoices}}{{template "toggle" (dict "Mode" "role" "Choice" true "Name" "role" "ID" .ID "Label" .Name "Checked" (contains $.UserRoleIDs .ID) "Tooltip" ($.TF "roles.permission_count" (len .Permissions)))}}{{else}}<span class="muted">{{.T "admin.user.permissions.no_roles"}}</span>{{end}}
         </div>
       </div>
     </div>
-    <div class="perm-chip-editor">
-      <div class="perm-chip-editor-head">
-        <h3 class="perm-chip-editor-title">{{.T "admin.user.permissions.effective_heading"}}</h3>
-      </div>
-      <div class="perm-chip-list" data-perm-chip-list>
-        {{range .UserEffectiveItems}}<div class="perm-chip {{if .Effective}}is-allow{{else}}is-deny{{end}} {{if .Override}}is-override{{else}}is-inherited{{end}}" data-perm-chip data-permission="{{.ID}}" data-inherited="{{if .Inherited}}true{{else}}false{{end}}" data-effective="{{if .Effective}}true{{else}}false{{end}}" data-override="{{if .Override}}{{.Override}}{{else}}inherit{{end}}">
-          <button type="button" class="perm-chip-toggle" data-perm-chip-toggle aria-pressed="{{if .Effective}}true{{else}}false{{end}}">
-            <span class="perm-chip-label">{{.Label}}</span>
-          </button>
-          <input type="hidden" name="override.{{.ID}}" value="{{if .Override}}{{.Override}}{{else}}inherit{{end}}" data-perm-override-input>
-          <button type="button" class="perm-chip-clear" data-perm-chip-clear aria-label="{{$.TF "admin.user.permissions.remove_override" .Label}}" title="{{$.T "perm.inherit"}}"{{if not .Override}} hidden{{end}}>{{template "icon" "x"}}</button>
-        </div>{{end}}
-      </div>
-    </div>
+    {{template "section-head" (dict "Small" true "Title" (.T "admin.user.permissions.effective_heading"))}}
+    {{template "permission-editor" .UserPermissionEditor}}
     <div class="form-actions">
       {{template "button" (dict "Icon" "check" "Label" (.T "admin.user.permissions.save"))}}
     </div>
@@ -126,10 +111,10 @@
   <form method="dialog" class="confirm-card">
     <h2 id="confirm-delete-title">{{.T "admin.users.delete_heading"}}</h2>
     <p id="confirm-delete-message"></p>
-    <label class="field"><span>{{.T "admin.users.delete_type"}}</span><input id="confirm-delete-username" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    {{template "form-row" (dict "Label" (.T "admin.users.delete_type") "Input" (dict "ID" "confirm-delete-username" "Class" "mono" "Autocomplete" "off" "Autocapitalize" "off" "SpellcheckFalse" true))}}
     <div class="confirm-actions">
-      <button type="submit" value="cancel" class="button ghost">{{.T "admin.users.delete_cancel"}}</button>
-      <button type="button" id="confirm-delete-submit" class="button danger" disabled>{{.T "admin.users.delete_submit"}}</button>
+      {{template "button" (dict "Type" "submit" "Value" "cancel" "Class" "button ghost" "Label" (.T "admin.users.delete_cancel"))}}
+      {{template "button" (dict "Type" "button" "ID" "confirm-delete-submit" "Class" "button danger" "Label" (.T "admin.users.delete_submit") "Disabled" true)}}
     </div>
   </form>
 </dialog>

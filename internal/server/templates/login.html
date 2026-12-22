@@ -3,9 +3,9 @@
 <section class="card narrow auth-card">
   <h1>{{.T "login.heading"}}</h1>
   <form method="post" action="/niwari/login">
-    <label class="field"><span>{{.T "login.username"}}</span><input name="username" autocomplete="username" required autofocus></label>
-    <label class="field"><span>{{.T "login.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit">{{.T "login.submit"}}</button>
+    {{template "form-row" (dict "Label" (.T "login.username") "Input" (dict "Name" "username" "Autocomplete" "username" "Required" true "Autofocus" true))}}
+    {{template "form-row" (dict "Label" (.T "login.password") "Input" (dict "Name" "password" "Type" "password" "Autocomplete" "current-password" "Required" true))}}
+    {{template "button" (dict "Label" (.T "login.submit"))}}
   </form>
   <p class="auth-alt"><a href="/niwari/setup">{{.T "login.setup_link"}}</a></p>
   {{if .PasskeyEnabled}}

@@ -8,3 +8,7 @@
 master.key
 .env
 .issues/
+# Only the Niwari application icons may be committed as PNGs.
+*.png
+!internal/server/static/niwari-icon-192.png
+!internal/server/static/niwari-icon-512.png

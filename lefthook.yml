@@ -11,6 +11,15 @@ pre-commit:
     - name: mod-tidy
       glob: "{go.mod,go.sum}"
       run: make tidy-check
+    - name: png
+      glob: "*.png"
+      run: |
+        for file in {staged_files}; do
+          case "$file" in
+            internal/server/static/niwari-icon-192.png|internal/server/static/niwari-icon-512.png) ;;
+            *) echo "Only Niwari icon PNGs may be committed: $file" >&2; exit 1 ;;
+          esac
+        done
 
 pre-push:
   jobs:

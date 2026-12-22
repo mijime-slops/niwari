@@ -51,7 +51,7 @@
     </div>
   </header>
   <main class="container">
-    {{if .ViewAs}}<div class="flash flash-viewas">{{.TF "base.viewas" .ViewAs.Username}}<form method="post" action="/niwari/admin/access/exit" class="inline">{{.CSRF}}<button type="submit" class="link">{{.T "base.viewas.exit"}}</button></form></div>{{end}}
+    {{if .ViewAs}}<div class="flash flash-viewas">{{.TF "base.viewas" .ViewAs.Username}}{{template "action-form" (dict "Action" "/niwari/admin/access/exit" "CSRF" .CSRF "Class" "link" "Label" (.T "base.viewas.exit"))}}</div>{{end}}
     {{if .Flash}}<div class="flash" role="status">{{.Flash}}</div>{{end}}
     {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
     {{block "content" .}}{{end}}

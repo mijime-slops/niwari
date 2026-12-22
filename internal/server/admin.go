@@ -230,7 +230,7 @@ func (s *Server) fillUserPermissionEditor(r *http.Request, data *viewData, user 
 
 	data.UserRoleChoices = custom
 	data.UserRoleIDs = assignedIDs
-	data.UserEffectiveItems = permissionStatusItemsFor(languageFrom(r), access, overrides)
+	data.UserPermissionEditor = permissionStatusEditorFor(languageFrom(r), access, overrides)
 	data.UserEffectiveCount = len(access.Permissions)
 }
 

@@ -4,10 +4,10 @@
   <h1>{{.T "setup.heading"}}</h1>
   {{if .Username}}<p class="setup-user">{{template "identity" (dict "Initial" (initial .Username) "Name" .Username)}}</p>{{end}}
   <form method="post" action="/niwari/setup">
-    <input type="hidden" name="token" value="{{.Token}}">
-    <label class="field"><span>{{.T "setup.new_password"}}</span><input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
-    <label class="field"><span>{{.T "setup.confirm"}}</span><input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
-    <button type="submit">{{.T "setup.submit"}}</button>
+    {{template "input" (dict "Type" "hidden" "Name" "token" "Value" .Token)}}
+    {{template "form-row" (dict "Label" (.T "setup.new_password") "Input" (dict "Name" "password" "Type" "password" "Autocomplete" "new-password" "Minlength" 10 "Required" true "Autofocus" true))}}
+    {{template "form-row" (dict "Label" (.T "setup.confirm") "Input" (dict "Name" "confirm" "Type" "password" "Autocomplete" "new-password" "Minlength" 10 "Required" true))}}
+    {{template "button" (dict "Label" (.T "setup.submit"))}}
   </form>
 </section>
 {{end}}

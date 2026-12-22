@@ -22,24 +22,24 @@
   {{template "section-head" (dict "Title" (.T "home.passkey.heading") "HasChip" true "Chip" (len .Passkeys))}}
   {{if .Passkeys}}
   <div class="passkey-list">
-    {{range .Passkeys}}<div class="passkey-row">
-      <span class="passkey-mark" aria-hidden="true">{{template "icon" "passkey"}}</span>
+    {{range .Passkeys}}<div class="list-row passkey-row">
+      <span class="row-icon" aria-hidden="true">{{template "icon" "passkey"}}</span>
       <span class="row-main">
         <span class="row-title">{{.DisplayName}}</span>
         <span class="row-sub">{{time .CreatedAt}} · {{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "home.passkey.never"}}{{end}}</span>
       </span>
       <form method="post" action="/niwari/passkey/{{.ID}}/delete" class="passkey-delete" data-confirm="{{$.T "home.passkey.delete_confirm"}}">
         {{$.CSRF}}
-        <input name="password" type="password" autocomplete="current-password" placeholder="{{$.T "home.passkey.password"}}" aria-label="{{$.T "home.passkey.password"}}" required>
-        {{template "button" (dict "Type" "submit" "Class" "act danger" "Icon" "trash" "Label" ($.T "home.passkey.delete") "Title" ($.T "home.passkey.delete"))}}
+        {{template "input" (dict "Name" "password" "Type" "password" "Autocomplete" "current-password" "Placeholder" ($.T "home.passkey.password") "AriaLabel" ($.T "home.passkey.password") "Required" true)}}
+        {{template "button" (dict "Type" "submit" "Class" "button danger sm" "Icon" "trash" "Label" ($.T "home.passkey.delete") "Title" ($.T "home.passkey.delete"))}}
       </form>
     </div>{{end}}
   </div>
   {{else}}{{template "empty" (.T "home.passkey.empty")}}{{end}}
   <form id="passkey-register-form" class="create-form passkey-form" method="post" action="/niwari/passkey/register/begin">
     {{.CSRF}}
-    <label class="field"><span>{{.T "home.passkey.name"}}</span><input name="name" maxlength="64" autocomplete="off"></label>
-    <label class="field"><span>{{.T "home.passkey.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
+    {{template "form-row" (dict "Label" (.T "home.passkey.name") "Input" (dict "Name" "name" "Maxlength" 64 "Autocomplete" "off"))}}
+    {{template "form-row" (dict "Label" (.T "home.passkey.password") "Input" (dict "Name" "password" "Type" "password" "Autocomplete" "current-password" "Required" true))}}
     {{template "button" (dict "ID" "passkey-register-button" "Icon" "plus" "Label" (.T "home.passkey.add"))}}
   </form>
   <p class="muted" id="passkey-home-status" role="status" hidden></p>

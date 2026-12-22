@@ -6,18 +6,7 @@
 
 <section class="card list-card">
   {{if .UserRows}}<div class="row-list">
-    {{range .UserRows}}<a class="list-row user-row" href="/niwari/admin/users/{{.User.ID}}" title="{{$.T "admin.users.detail"}}">
-      <span class="row-icon" aria-hidden="true">{{initial .User.Username}}</span>
-      <span class="row-main">
-        <span class="row-title">{{.User.Username}}</span>
-        <span class="row-sub">
-          {{template "badge" (dict "Class" .User.Status "Label" ($.T (printf "status.%s" .User.Status)))}}
-          <span class="row-sep" aria-hidden="true">·</span>
-          <span>{{$.T (printf "role.%s" .User.Role)}}</span>
-        </span>
-      </span>
-      <span class="chevron" aria-hidden="true">{{template "icon" "chevron"}}</span>
-    </a>{{end}}
+    {{range .UserRows}}{{template "list-row" (dict "Class" "user-row" "Href" (printf "/niwari/admin/users/%s" .User.ID) "Icon" "users" "Title" .User.Username "TitleAttr" ($.T "admin.users.detail") "BadgeLabel" ($.T (printf "status.%s" .User.Status)) "BadgeClass" .User.Status "Sub" ($.T (printf "role.%s" .User.Role)))}}{{end}}
   </div>{{else}}{{template "empty" (.T "admin.users.empty")}}{{end}}
 </section>
 
@@ -28,8 +17,8 @@
   </summary>
   <form method="post" action="/niwari/admin/users" class="create-form">
     {{.CSRF}}
-    <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
-    <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
+    {{template "form-row" (dict "Label" (.T "admin.create.username") "Input" (dict "Name" "username" "Pattern" "[a-zA-Z0-9_.\\-]{3,32}" "Required" true))}}
+    {{template "form-row" (dict "Label" (.T "admin.create.role") "Input" (dict "Kind" "select" "Name" "role" "Options" (list (dict "Value" "member" "Label" (.T "role.member")) (dict "Value" "admin" "Label" (.T "role.admin")))))}}
     {{template "button" (dict "Icon" "plus" "Label" (.T "admin.create.submit"))}}
   </form>
 </details>{{end}}

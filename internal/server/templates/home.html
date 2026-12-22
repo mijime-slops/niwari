@@ -10,11 +10,5 @@
   {{if .Budget.ResetAt}}<p class="budget-reset ts">{{.TF "home.budget.reset" .Budget.ResetAt}}</p>{{end}}
 </section>{{end}}
 
-<section class="service-section">
-  <div class="grid">
-    {{range .Services}}{{template "service-card" (dict "Href" .Path "Title" .Title)}}{{else}}{{template "empty" (.T "home.empty")}}{{end}}
-    {{if .CanTransfer}}{{template "service-card" (dict "Href" "/niwari/home/files" "Title" (.T "home.transfer.heading"))}}{{end}}
-    {{if .NavAdmin}}{{template "service-card" (dict "Href" "/niwari/admin" "Title" (.T "admin.heading") "Class" "admin-entry")}}{{end}}
-  </div>
-</section>
+{{template "service-grid" (dict "Services" .Services "Empty" (.T "home.empty") "CanTransfer" .CanTransfer "TransferTitle" (.T "home.transfer.heading") "NavAdmin" .NavAdmin "AdminTitle" (.T "admin.heading"))}}
 {{end}}

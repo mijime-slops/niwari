@@ -7,33 +7,31 @@
   {{.CSRF}}
   <section class="card">
     <div class="role-meta">
-      <label class="field"><span>{{.T "roles.col.name"}}</span><input name="name" pattern="[a-z][a-z0-9_\-]{1,31}" required></label>
-      <label class="field"><span>{{.T "roles.col.description"}}</span><input name="description" maxlength="200"></label>
+      {{template "form-row" (dict "Label" (.T "roles.col.name") "Input" (dict "Name" "name" "Pattern" "[a-z][a-z0-9_\\-]{1,31}" "Required" true))}}
+      {{template "form-row" (dict "Label" (.T "roles.col.description") "Input" (dict "Name" "description" "Maxlength" 200))}}
     </div>
   </section>
   <section class="card">
     {{template "section-head" (dict "Title" (.T "roles.permissions.heading") "HasChip" true "Chip" (.TF "roles.permission_count" .RoleEditor.Count))}}
-    {{template "permission_checkboxes" .RoleEditor}}
-    <div class="form-actions">
-      {{template "button" (dict "Icon" "plus" "Label" (.T "roles.create.submit"))}}
-    </div>
+    {{template "permission-editor" .RoleEditor}}
+    <div class="form-actions">{{template "button" (dict "Icon" "plus" "Label" (.T "roles.create.submit"))}}</div>
   </section>
 </form>
 {{else if .Role}}
-{{$kindClass := "badge active"}}{{$kindLabel := .T "roles.kind.custom"}}{{if .Role.Builtin}}{{$kindClass = "badge"}}{{$kindLabel = .T "roles.kind.builtin"}}{{end}}
-{{$kindBadge := ""}}{{if .Role.Builtin}}{{$kindBadge = .T "roles.kind.builtin"}}{{end}}
-{{template "page-head" (dict "Back" "/niwari/admin/roles" "BackLabel" (.T "roles.back") "Detail" (dict "Title" .Role.Name "Badges" (list (dict "Class" $kindClass "Label" $kindLabel)) "HasChip" true "Chip" (.TF "roles.permission_count" .RoleEditor.Count)) "RefreshHref" (printf "/niwari/admin/roles/%s" .Role.ID) "RefreshLabel" (.T "roles.reload"))}}
+{{$kindClass := "active"}}{{$kindLabel := .T "roles.kind.custom"}}{{if .Role.Builtin}}{{$kindClass = ""}}{{$kindLabel = .T "roles.kind.builtin"}}{{end}}
+{{$badges := list (dict "Class" $kindClass "Label" $kindLabel)}}
+{{template "page-head" (dict "Back" "/niwari/admin/roles" "BackLabel" (.T "roles.back") "Detail" (dict "Title" .Role.Name "Badges" $badges "HasChip" true "Chip" (.TF "roles.permission_count" .RoleEditor.Count)) "RefreshHref" (printf "/niwari/admin/roles/%s" .Role.ID) "RefreshLabel" (.T "roles.reload"))}}
 
 {{if .RoleEditor.Disabled}}
 <section class="card">
   {{template "section-head" (dict "Title" (.T "roles.builtin.admin.heading") "Badge" (.T "roles.immutable") "BadgeClass" "warn")}}
-  {{template "permission_checkboxes" .RoleEditor}}
+  {{template "permission-editor" .RoleEditor}}
 </section>
 {{else}}
 <form method="post" action="/niwari/admin/roles/{{.Role.ID}}" class="role-form">
   {{.CSRF}}
   <section class="card">
-    {{template "section-head" (dict "Title" (.T "roles.detail.heading") "Badge" $kindBadge)}}
+    {{template "section-head" (dict "Title" (.T "roles.detail.heading"))}}
     {{if .Role.Builtin}}
     <dl class="kv">
       <div class="kv-row"><dt>{{.T "roles.col.name"}}</dt><dd class="mono-sm">{{.Role.Name}}</dd></div>
@@ -41,17 +39,15 @@
     </dl>
     {{else}}
     <div class="role-meta">
-      <label class="field"><span>{{.T "roles.col.name"}}</span><input name="name" value="{{.Role.Name}}" pattern="[a-z][a-z0-9_\-]{1,31}" required></label>
-      <label class="field"><span>{{.T "roles.col.description"}}</span><input name="description" value="{{.Role.Description}}" maxlength="200"></label>
+      {{template "form-row" (dict "Label" (.T "roles.col.name") "Input" (dict "Name" "name" "Value" .Role.Name "Pattern" "[a-z][a-z0-9_\\-]{1,31}" "Required" true))}}
+      {{template "form-row" (dict "Label" (.T "roles.col.description") "Input" (dict "Name" "description" "Value" .Role.Description "Maxlength" 200))}}
     </div>
     {{end}}
   </section>
   <section class="card">
     {{template "section-head" (dict "Title" (.T "roles.permissions.heading") "HasChip" true "Chip" (.TF "roles.permission_count" .RoleEditor.Count))}}
-    {{template "permission_checkboxes" .RoleEditor}}
-    <div class="form-actions">
-      {{template "button" (dict "Icon" "check" "Label" (.T "roles.save"))}}
-    </div>
+    {{template "permission-editor" .RoleEditor}}
+    <div class="form-actions">{{template "button" (dict "Icon" "check" "Label" (.T "roles.save"))}}</div>
   </section>
 </form>
 {{end}}
@@ -70,19 +66,10 @@
 {{else}}
 {{template "page-head" (dict "Back" "/niwari/admin" "BackLabel" (.T "roles.back_admin") "Title" (.T "roles.heading") "HasChip" true "Chip" (.TF "roles.count" (len .Roles)) "NewHref" "/niwari/admin/roles/new" "NewIcon" "plus" "NewLabel" (.T "roles.create.heading"))}}
 
-<section class="card">
-  <div class="summary-list">
-    {{range .Roles}}<a class="summary-row" href="/niwari/admin/roles/{{.ID}}">
-      <span class="summary-main">
-        {{template "identity" (dict "Initial" (initial .Name) "Name" .Name)}}
-        {{if .Builtin}}{{template "badge" (dict "Label" ($.T "roles.kind.builtin"))}}{{else}}{{template "badge" (dict "Class" "active" "Label" ($.T "roles.kind.custom"))}}{{end}}
-      </span>
-      <span class="summary-meta">
-        <span class="mono-sm">{{$.TF "roles.permission_count" .PermissionCount}}</span>
-        <span class="mono-sm">{{$.TF "roles.member_count" .MemberCount}}</span>
-      </span>
-      <span class="summary-chevron" aria-hidden="true">{{template "icon" "chevron"}}</span>
-    </a>{{else}}{{template "empty" (.T "roles.empty")}}{{end}}
+<section class="card list-card">
+  <div class="row-list">
+    {{range .Roles}}{{$builtin := .Builtin}}{{$kind := $.T "roles.kind.custom"}}{{$kindClass := "active"}}{{if $builtin}}{{$kind = $.T "roles.kind.builtin"}}{{$kindClass = ""}}{{end}}{{template "list-row" (dict "Class" "role-row" "Href" (printf "/niwari/admin/roles/%s" .ID) "Icon" "admin" "Title" .Name "BadgeLabel" $kind "BadgeClass" $kindClass "Sub" (printf "%s · %s" ($.TF "roles.permission_count" .PermissionCount) ($.TF "roles.member_count" .MemberCount)))}}
+    {{else}}{{template "empty" (.T "roles.empty")}}{{end}}
   </div>
 </section>
 {{end}}

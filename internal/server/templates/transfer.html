@@ -24,14 +24,14 @@
   <div class="flash transfer-notice" id="transfer-status" role="status" hidden></div>
   {{if .CanTransferUpload}}<section class="card transfer-upload-card">
     <label class="dropzone" id="transfer-drop">
-      <input type="file" id="transfer-file" multiple>
+      {{template "input" (dict "Type" "file" "ID" "transfer-file" "Multiple" true)}}
       {{template "icon" "upload"}}
       <span class="dropzone-label">{{.T "transfer.upload"}}</span>
     </label>
   </section>{{end}}
   <section class="card">
     <div class="table-wrap"><table class="data-table transfer-table">
-      <thead><tr><th>{{.T "transfer.col.name"}}</th><th>{{.T "transfer.col.size"}}</th><th>{{.T "transfer.col.modified"}}</th>{{if or .CanTransferDownload .CanTransferDelete}}<th></th>{{end}}</tr></thead>
+      {{if or .CanTransferDownload .CanTransferDelete}}{{template "table-head" (list (.T "transfer.col.name") (.T "transfer.col.size") (.T "transfer.col.modified") "")}}{{else}}{{template "table-head" (list (.T "transfer.col.name") (.T "transfer.col.size") (.T "transfer.col.modified"))}}{{end}}
       <tbody id="transfer-files"><tr><td colspan="{{if or .CanTransferDownload .CanTransferDelete}}4{{else}}3{{end}}">{{template "empty" (.T "transfer.loading")}}</td></tr></tbody>
     </table></div>
   </section>

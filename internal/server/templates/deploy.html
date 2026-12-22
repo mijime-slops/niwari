@@ -19,15 +19,15 @@
       <tr><th>{{$root.T "deploy.col.branch"}}</th><td class="mono-sm">{{if .Branch}}{{.Branch}}{{else}}—{{end}}</td></tr>
       <tr><th>{{$root.T "deploy.col.actor"}}</th><td>{{.Actor}} ({{.Caller}})</td></tr>
       <tr><th>{{$root.T "deploy.col.step"}}</th><td class="mono-sm">{{if .Step}}{{.Step}}{{else}}—{{end}}</td></tr>
-      <tr><th>{{$root.T "deploy.col.created"}}</th><td>{{time .CreatedAt}}</td></tr>
-      <tr><th>{{$root.T "deploy.col.finished"}}</th><td>{{if .FinishedAt}}{{time .FinishedAt}}{{else}}—{{end}}</td></tr>
+      <tr><th>{{$root.T "deploy.col.created"}}</th><td><span class="ts">{{time .CreatedAt}}</span></td></tr>
+      <tr><th>{{$root.T "deploy.col.finished"}}</th><td>{{if .FinishedAt}}<span class="ts">{{time .FinishedAt}}</span>{{else}}<span class="muted">—</span>{{end}}</td></tr>
       <tr><th>{{$root.T "deploy.job.commit_before"}}</th><td class="mono-sm">{{if .CommitBefore}}{{.CommitBefore}}{{else}}—{{end}}</td></tr>
       <tr><th>{{$root.T "deploy.job.commit_after"}}</th><td class="mono-sm">{{if .CommitAfter}}{{.CommitAfter}}{{else}}—{{end}}</td></tr>
       {{if .RollbackCommit}}<tr><th>{{$root.T "deploy.job.rollback_commit"}}</th><td class="mono-sm">{{.RollbackCommit}}</td></tr>{{end}}
       {{if .Error}}<tr><th>{{$root.T "deploy.job.error"}}</th><td>{{.Error}}</td></tr>{{end}}
     </tbody>
   </table></div>
-  <h3 class="subhead">{{$root.T "deploy.job.logs"}}</h3>
+  {{template "section-head" (dict "Small" true "Title" ($root.T "deploy.job.logs"))}}
   <pre class="log-view">{{$root.DeployLogs}}</pre>
   <p class="section-foot">{{template "button" (dict "Href" $deployBase "Class" "button ghost" "Label" ($root.T "deploy.job.back"))}}</p>
 </section>
@@ -39,12 +39,8 @@
     {{template "section-head" (dict "Title" (.T "deploy.admin.heading"))}}
     <form method="post" action="/niwari/admin/deploy" class="create-form">
       {{.CSRF}}
-      <label class="field"><span>{{.T "deploy.col.service"}}</span>
-        <select name="service" required>
-          {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
-        </select>
-      </label>
-      <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" required></label>
+      {{template "form-row" (dict "Label" (.T "deploy.col.service") "Input" (dict "Kind" "select" "Name" "service" "Required" true "Options" (serviceOptions .DeployServices)))}}
+      {{template "form-row" (dict "Label" (.T "deploy.col.branch") "Input" (dict "Name" "branch" "Required" true))}}
       {{template "button" (dict "Type" "submit" "Icon" "play" "Label" (.T "deploy.start"))}}
     </form>
   </section>{{end}}
@@ -53,12 +49,8 @@
     {{template "section-head" (dict "Title" (.T "deploy.rollback.heading"))}}
     <form method="post" action="/niwari/admin/deploy/rollback" class="create-form" data-confirm="{{.T "deploy.rollback.confirm"}}">
       {{.CSRF}}
-      <label class="field"><span>{{.T "deploy.col.service"}}</span>
-        <select name="service" required>
-          {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
-        </select>
-      </label>
-      {{template "button" (dict "Type" "submit" "Class" "ghost" "Icon" "audit" "Label" (.T "deploy.rollback"))}}
+      {{template "form-row" (dict "Label" (.T "deploy.col.service") "Input" (dict "Kind" "select" "Name" "service" "Required" true "Options" (serviceOptions .DeployServices)))}}
+      {{template "button" (dict "Type" "submit" "Class" "button ghost" "Icon" "audit" "Label" (.T "deploy.rollback"))}}
     </form>
   </section>{{end}}
 </div>
@@ -67,17 +59,9 @@
   {{template "section-head" (dict "Title" (.T "deploy.request.heading"))}}
   <form method="post" action="/niwari/home/deploy/requests" class="create-form">
     {{.CSRF}}
-    <label class="field"><span>{{.T "deploy.col.service"}}</span>
-      {{if .DeployServices}}
-      <select name="service" required>
-        {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
-      </select>
-      {{else}}
-      <input name="service" required>
-      {{end}}
-    </label>
-    <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" required></label>
-    <label class="field"><span>{{.T "deploy.request.reason"}}</span><input name="reason" maxlength="500"></label>
+    {{if .DeployServices}}{{template "form-row" (dict "Label" (.T "deploy.col.service") "Input" (dict "Kind" "select" "Name" "service" "Required" true "Options" (serviceOptions .DeployServices)))}}{{else}}{{template "form-row" (dict "Label" (.T "deploy.col.service") "Input" (dict "Name" "service" "Required" true))}}{{end}}
+    {{template "form-row" (dict "Label" (.T "deploy.col.branch") "Input" (dict "Name" "branch" "Required" true))}}
+    {{template "form-row" (dict "Label" (.T "deploy.request.reason") "Input" (dict "Name" "reason" "Maxlength" 500))}}
     {{template "button" (dict "Type" "submit" "Icon" "upload" "Label" (.T "deploy.request.submit"))}}
   </form>
 </section>
@@ -86,7 +70,7 @@
 <section class="card">
   {{template "section-head" (dict "Title" (.T "deploy.requests.heading") "HasChip" true "Chip" (.TF "deploy.requests.count" (len .DeployRequests)))}}
   <div class="table-wrap"><table class="data-table">
-    <thead><tr><th>{{.T "deploy.col.requester"}}</th><th>{{.T "deploy.col.service"}}</th><th>{{.T "deploy.col.branch"}}</th><th>{{.T "deploy.col.status"}}</th><th>{{.T "deploy.col.job"}}</th><th>{{.T "deploy.col.created"}}</th>{{if and .DeployIsAdmin .CanDeployApprove}}<th>{{.T "deploy.col.actions"}}</th>{{end}}</tr></thead>
+    {{if and .DeployIsAdmin .CanDeployApprove}}{{template "table-head" (list (.T "deploy.col.requester") (.T "deploy.col.service") (.T "deploy.col.branch") (.T "deploy.col.status") (.T "deploy.col.job") (.T "deploy.col.created") (.T "deploy.col.actions"))}}{{else}}{{template "table-head" (list (.T "deploy.col.requester") (.T "deploy.col.service") (.T "deploy.col.branch") (.T "deploy.col.status") (.T "deploy.col.job") (.T "deploy.col.created"))}}{{end}}
     <tbody>{{range .DeployRequests}}<tr>
       <td>{{if .RequesterName}}{{.RequesterName}}{{else}}{{.RequesterID}}{{end}}</td>
       <td class="mono-sm">{{.Service}}</td>
@@ -96,8 +80,8 @@
       <td><span class="ts">{{time .CreatedAt}}</span></td>
       {{if and $root.DeployIsAdmin $root.CanDeployApprove}}<td class="actions">
         {{if eq .Status "pending"}}
-        {{template "action-form" (dict "Action" (printf "/niwari/admin/deploy/requests/%s/approve" .ID) "CSRF" $root.CSRF "Class" "act primary" "Icon" "check" "Label" ($root.T "deploy.approve"))}}
-        {{template "action-form" (dict "Action" (printf "/niwari/admin/deploy/requests/%s/reject" .ID) "CSRF" $root.CSRF "Class" "act ghost" "Icon" "x" "Label" ($root.T "deploy.reject"))}}
+        {{template "action-form" (dict "Action" (printf "/niwari/admin/deploy/requests/%s/approve" .ID) "CSRF" $root.CSRF "Class" "button sm" "Icon" "check" "Label" ($root.T "deploy.approve"))}}
+        {{template "action-form" (dict "Action" (printf "/niwari/admin/deploy/requests/%s/reject" .ID) "CSRF" $root.CSRF "Class" "button danger sm" "Icon" "x" "Label" ($root.T "deploy.reject"))}}
         {{else}}<span class="muted">—</span>{{end}}
       </td>{{end}}
     </tr>{{else}}<tr><td colspan="{{if and .DeployIsAdmin .CanDeployApprove}}7{{else}}6{{end}}">{{template "empty" ($.T "deploy.requests.empty")}}</td></tr>{{end}}</tbody>

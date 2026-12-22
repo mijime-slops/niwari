@@ -156,7 +156,7 @@
     const identity = document.createElement("span");
     identity.className = "identity transfer-file";
     const mark = document.createElement("span");
-    mark.className = "transfer-file-mark";
+    mark.className = "row-icon";
     mark.setAttribute("aria-hidden", "true");
     mark.appendChild(icon("i-file"));
     const name = document.createElement("span");
@@ -188,7 +188,7 @@
 
       if (canDownload) {
         const download = document.createElement("a");
-        download.className = "act primary";
+        download.className = "button sm";
         download.href = api + "/" + encodeURIComponent(file.name);
         download.download = file.name;
         download.title = t.download;
@@ -204,7 +204,7 @@
       if (canDelete) {
         const remove = document.createElement("button");
         remove.type = "button";
-        remove.className = "act danger";
+        remove.className = "button danger sm";
         remove.title = t.deleteLabel;
         remove.setAttribute("aria-label", format(t.deleteNamed, file.name));
         remove.appendChild(icon("i-trash"));

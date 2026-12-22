@@ -459,9 +459,14 @@ func rolePermissionDiff(before, after []string) string {
 // ---------- Template helpers ----------
 
 type permissionItem struct {
-	ID      string
-	Label   string
-	Checked bool
+	ID         string
+	Label      string
+	Checked    bool
+	Effective  bool
+	Inherited  bool
+	Override   string
+	Tooltip    string
+	ClearLabel string
 }
 
 type permissionGroup struct {
@@ -472,11 +477,22 @@ type permissionGroup struct {
 	Total    int
 }
 
+// permissionEditor backs both the role and user permission screens so they
+// render the same chips, groups and search behavior. Mode is "role" or "user".
 type permissionEditor struct {
-	Groups      []permissionGroup
-	Disabled    bool
-	Count       int
-	SearchLabel string
+	Mode             string
+	Groups           []permissionGroup
+	Disabled         bool
+	Count            int
+	SearchLabel      string
+	DisabledTooltip  string
+	InheritLabel     string
+	RoleOnTip        string
+	RoleOffTip       string
+	AllowInheritTip  string
+	DenyInheritTip   string
+	AllowOverrideTip string
+	DenyOverrideTip  string
 }
 
 // roleSummary is one row of the role list: the stored role plus the counts the
@@ -487,7 +503,7 @@ type roleSummary struct {
 	MemberCount     int
 }
 
-// permissionEditorFor builds the grouped checkbox list used by role create and
+// permissionEditorFor builds the grouped chip editor used by role create and
 // edit pages.
 func permissionEditorFor(lang string, selected []string) *permissionEditor {
 	chosen := make(map[string]bool, len(selected))
@@ -496,14 +512,25 @@ func permissionEditorFor(lang string, selected []string) *permissionEditor {
 	}
 	all := chosen[perms.All]
 	editor := &permissionEditor{
-		Groups:      make([]permissionGroup, 0, len(perms.Groups)),
-		SearchLabel: translate(lang, "perm.search"),
+		Mode:            "role",
+		Groups:          make([]permissionGroup, 0, len(perms.Groups)),
+		SearchLabel:     translate(lang, "perm.search"),
+		DisabledTooltip: translate(lang, "perm.tip.disabled"),
+		RoleOnTip:       translate(lang, "perm.tip.role_on"),
+		RoleOffTip:      translate(lang, "perm.tip.role_off"),
 	}
 	for _, group := range perms.Groups {
 		entry := permissionGroup{Key: group, Label: translate(lang, "perm.group."+group)}
 		for _, id := range perms.IDsByGroup(group) {
 			checked := all || chosen[id]
-			entry.Items = append(entry.Items, permissionItem{ID: id, Label: translate(lang, "perm."+id), Checked: checked})
+			tip := editor.RoleOffTip
+			if checked {
+				tip = editor.RoleOnTip
+			}
+			entry.Items = append(entry.Items, permissionItem{
+				ID: id, Label: translate(lang, "perm."+id), Checked: checked,
+				Effective: checked, Inherited: true, Tooltip: tip,
+			})
 			entry.Total++
 			if checked {
 				entry.Selected++
@@ -515,36 +542,52 @@ func permissionEditorFor(lang string, selected []string) *permissionEditor {
 	return editor
 }
 
-// permissionStatusItem is one tappable effective-permission chip on the user
-// detail page. Effective is the resolved outcome, Inherited is the role-only
-// outcome used when an override is cleared, and Override is the explicit
-// per-user effect ("", "allow" or "deny").
-type permissionStatusItem struct {
-	ID        string
-	Label     string
-	Effective bool
-	Inherited bool
-	Override  string
-}
-
-// permissionStatusItemsFor builds the full effective-permission chip list.
-// Every permission is represented so any of them can be toggled without a
-// separate picker.
-func permissionStatusItemsFor(lang string, access userAccess, overrides map[string]string) []permissionStatusItem {
-	status := make([]permissionStatusItem, 0, len(perms.Catalog()))
-	for _, def := range perms.Catalog() {
-		id := def.ID
-		effect := overrides[id]
-		if effect != "allow" && effect != "deny" {
-			effect = ""
-		}
-		status = append(status, permissionStatusItem{
-			ID:        id,
-			Label:     translate(lang, "perm."+id),
-			Effective: access.Permissions[id],
-			Inherited: access.Inherited[id],
-			Override:  effect,
-		})
+// permissionStatusEditorFor builds the same grouped chip editor for one user's
+// effective permissions. Effective is the resolved outcome, Inherited is the
+// role-only outcome used when an override is cleared, and Override is the
+// explicit per-user effect ("", "allow" or "deny").
+func permissionStatusEditorFor(lang string, access userAccess, overrides map[string]string) *permissionEditor {
+	editor := &permissionEditor{
+		Mode:             "user",
+		Groups:           make([]permissionGroup, 0, len(perms.Groups)),
+		SearchLabel:      translate(lang, "perm.search"),
+		DisabledTooltip:  translate(lang, "perm.tip.disabled"),
+		InheritLabel:     translate(lang, "perm.inherit"),
+		AllowInheritTip:  translate(lang, "perm.tip.allow_inherit"),
+		DenyInheritTip:   translate(lang, "perm.tip.deny_inherit"),
+		AllowOverrideTip: translate(lang, "perm.tip.allow_override"),
+		DenyOverrideTip:  translate(lang, "perm.tip.deny_override"),
 	}
-	return status
+	for _, group := range perms.Groups {
+		entry := permissionGroup{Key: group, Label: translate(lang, "perm.group."+group)}
+		for _, id := range perms.IDsByGroup(group) {
+			effect := overrides[id]
+			if effect != "allow" && effect != "deny" {
+				effect = ""
+			}
+			effective := access.Permissions[id]
+			label := translate(lang, "perm."+id)
+			tip := editor.DenyInheritTip
+			switch {
+			case effect == "allow":
+				tip = editor.AllowOverrideTip
+			case effect == "deny":
+				tip = editor.DenyOverrideTip
+			case effective:
+				tip = editor.AllowInheritTip
+			}
+			entry.Items = append(entry.Items, permissionItem{
+				ID: id, Label: label, Checked: effective,
+				Effective: effective, Inherited: access.Inherited[id], Override: effect,
+				Tooltip: tip, ClearLabel: translate(lang, "admin.user.permissions.remove_override", label),
+			})
+			entry.Total++
+			if effective {
+				entry.Selected++
+				editor.Count++
+			}
+		}
+		editor.Groups = append(editor.Groups, entry)
+	}
+	return editor
 }

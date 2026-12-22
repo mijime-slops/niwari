@@ -94,6 +94,13 @@ type serviceLink struct {
 	IsDefault bool
 }
 
+// formOption is one option of the shared select input atom.
+type formOption struct {
+	Value    string
+	Label    string
+	Selected bool
+}
+
 // budgetView is the per-user spend summary shown on the home page, fed by
 // the user's own Otari key through the manager.
 type budgetView struct {
@@ -199,12 +206,12 @@ type viewData struct {
 	RoleDeletable bool
 
 	// Per-user permission editor on the account detail page.
-	UserDefaultRoles   []string
-	UserRoleChoices    []store.Role
-	UserRoleIDs        []string
-	UserEffectiveItems []permissionStatusItem
-	UserEffectiveCount int
-	RoleNew            bool
+	UserDefaultRoles     []string
+	UserRoleChoices      []store.Role
+	UserRoleIDs          []string
+	UserPermissionEditor *permissionEditor
+	UserEffectiveCount   int
+	RoleNew              bool
 }
 
 func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logger) (*Server, error) {
@@ -248,6 +255,13 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 			return false
 		},
 		"hasPrefix": strings.HasPrefix,
+		"serviceOptions": func(services []deploy.ServiceInfo) []formOption {
+			out := make([]formOption, len(services))
+			for i, service := range services {
+				out[i] = formOption{Value: service.Name, Label: service.Name + " (" + service.TargetBranch + ")"}
+			}
+			return out
+		},
 		"dict": func(values ...any) (map[string]any, error) {
 			if len(values)%2 != 0 {
 				return nil, errors.New("dict needs an even number of arguments")
@@ -266,7 +280,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	}
 	templates := make(map[string]*template.Template)
 	for _, name := range []string{"login.html", "setup.html", "home.html", "settings.html", "admin.html", "admin_users.html", "admin_audit.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
-		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/components.html", "templates/base.html", "templates/perm.html", "templates/"+name)
+		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/components.html", "templates/base.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}
