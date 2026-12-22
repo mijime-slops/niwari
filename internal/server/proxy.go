@@ -141,16 +141,27 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	def, trimmed, matchedMount, reason := s.resolveService(r, session)
 	if reason != "" {
+		if session.AuthViaBasic {
+			s.auditBasicAccess(r, session, def, "rejected")
+		}
 		writeJSONError(w, http.StatusBadRequest, reason)
 		return
 	}
 	if def.Name == "" {
+		if session.AuthViaBasic {
+			s.auditBasicAccess(r, session, def, "no_default_service")
+			s.writeNoDefaultService(w, r, session)
+			return
+		}
 		writeJSONError(w, http.StatusNotFound, "no service is mounted here")
 		return
 	}
 	if !s.allowsService(session, def) {
+		if session.AuthViaBasic {
+			s.auditBasicAccess(r, session, def, "forbidden")
+		}
 		s.log.Warn("service permission denied", "user", session.User.Username, "user_id", session.UserID, "service", def.Name, "actor_roles", actorRoles(session), "method", r.Method, "path", r.URL.Path)
-		if isNavigation(r) {
+		if isNavigation(r) && !session.AuthViaBasic {
 			data := s.viewDataFor(r, session)
 			data.Error = s.tr(r, "error.service_forbidden", def.Title)
 			s.render(w, r, http.StatusForbidden, "error.html", data)
@@ -158,6 +169,13 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSONError(w, http.StatusForbidden, s.tr(r, "error.service_forbidden", def.Title))
 		return
+	}
+	if session.AuthViaBasic {
+		result := "allowed"
+		if !def.Enabled {
+			result = "service_disabled"
+		}
+		s.auditBasicAccess(r, session, def, result)
 	}
 	// Proxy services own no container; everything below is the per-instance
 	// container flow.
@@ -171,6 +189,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	lease, err := s.manager.Acquire(r.Context(), proxyUser.ID, def.Name, trackActive)
 	if err != nil {
 		s.log.Warn("acquire instance failed", "user", proxyUser.ID, "actor", session.UserID, "service", def.Name, "error", err)
+		if session.AuthViaBasic {
+			writeJSONError(w, http.StatusServiceUnavailable, s.tr(r, "error.service_start", def.Title))
+			return
+		}
 		data := s.viewDataFor(r, session)
 		data.Error = s.tr(r, "error.service_start", def.Title)
 		s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
@@ -188,6 +210,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		token, tokenErr := lease.EnsureToken(r.Context())
 		if tokenErr != nil {
 			s.log.Warn("get launch token failed", "user", proxyUser.ID, "actor", session.UserID, "instance", lease.Instance.ID, "error", tokenErr)
+			if session.AuthViaBasic {
+				writeJSONError(w, http.StatusServiceUnavailable, s.tr(r, "error.service_start", def.Title))
+				return
+			}
 			data := s.viewDataFor(r, session)
 			data.Error = s.tr(r, "error.service_start", def.Title)
 			s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
@@ -198,6 +224,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, def.Path+"?token="+url.QueryEscape(token), http.StatusSeeOther)
 		return
 	}
+	injectPanel := s.cfg.ControlPanel && !session.AuthViaBasic && r.Method == http.MethodGet && isNavigation(r)
 	target := &url.URL{Scheme: "http", Host: lease.Endpoint}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -220,7 +247,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			// connection, which is the local TLS terminator; keep
 			// honoring the forwarded scheme it reports, as before.
 			pr.Out.Header.Set("X-Forwarded-Proto", forwardedProto(pr.In))
-			if s.cfg.ControlPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
+			if injectPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
 				// The panel is injected into HTML navigations, which needs
 				// the body uncompressed.
 				pr.Out.Header.Set("Accept-Encoding", "identity")
@@ -243,7 +270,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			resp.Header.Add("Vary", "Cookie")
 		}
 		filterSetCookie(resp.Header, def, s.cfg.CookieSecure || forwardedProto(r) == "https")
-		if resp.StatusCode == http.StatusSwitchingProtocols {
+		if resp.StatusCode == http.StatusSwitchingProtocols && session.ExpiresAt > 0 {
 			tracker.setDeadline(time.Unix(session.ExpiresAt, 0))
 		}
 		if def.Auth == config.ServiceAuthToken && resp.StatusCode == http.StatusUnauthorized && r.Method == http.MethodGet && r.URL.Path == def.Path {
@@ -263,7 +290,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			resp.Header.Set("Referrer-Policy", "no-referrer")
 		}
 		scrubSecrets(resp, secrets)
-		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
+		if injectPanel {
 			injectControlPanel(resp, s.controlPanel(session, languageFrom(r)))
 		}
 		return nil
@@ -289,6 +316,10 @@ func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def 
 	session := sessionFrom(r)
 	if !def.Enabled {
 		s.log.Warn("disabled proxy service requested", "user", session.UserID, "service", def.Name)
+		if session.AuthViaBasic {
+			writeJSONError(w, http.StatusServiceUnavailable, s.tr(r, "error.service_start", def.Title))
+			return
+		}
 		data := s.viewDataFor(r, session)
 		data.Error = s.tr(r, "error.service_start", def.Title)
 		s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
@@ -297,6 +328,7 @@ func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def 
 	if def.OtariDashboard {
 		s.ensureOtariSession(w, r, def.Upstream)
 	}
+	injectPanel := s.cfg.ControlPanel && !session.AuthViaBasic && r.Method == http.MethodGet && isNavigation(r)
 	target := &url.URL{Scheme: def.Upstream.Scheme, Host: def.Upstream.Host, Path: def.Upstream.Path}
 	user, password, injectBasic := def.BasicCredential()
 	proxy := &httputil.ReverseProxy{
@@ -308,6 +340,9 @@ func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def 
 			// the gateway's public host.
 			pr.SetURL(target)
 			proxyCookies(pr.Out.Header)
+			// Gateway credentials (session, Bearer, or Basic app token) never
+			// reach the upstream; only a service's own injected credential does.
+			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("X-CSRF-Token")
 			pr.Out.Header.Del(serviceHeader)
 			if injectBasic {
@@ -318,7 +353,7 @@ func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def 
 			// which is the local TLS terminator; keep honoring the scheme
 			// it reports, as everywhere else.
 			pr.Out.Header.Set("X-Forwarded-Proto", forwardedProto(pr.In))
-			if s.cfg.ControlPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
+			if injectPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
 				// The panel is injected into HTML navigations, which needs
 				// the body uncompressed.
 				pr.Out.Header.Set("Accept-Encoding", "identity")
@@ -344,11 +379,11 @@ func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def 
 			resp.Header.Add("Vary", serviceHeader)
 			resp.Header.Add("Vary", "Cookie")
 		}
-		if resp.StatusCode == http.StatusSwitchingProtocols {
+		if resp.StatusCode == http.StatusSwitchingProtocols && session.ExpiresAt > 0 {
 			tracker.setDeadline(time.Unix(session.ExpiresAt, 0))
 		}
 		scrubSecrets(resp, secrets)
-		if s.cfg.ControlPanel && r.Method == http.MethodGet && isNavigation(r) {
+		if injectPanel {
 			injectControlPanel(resp, s.controlPanel(session, languageFrom(r)))
 		}
 		return nil

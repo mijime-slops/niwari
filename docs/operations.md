@@ -54,10 +54,43 @@ Niwari screens live under `/niwari/*`; member screens `/niwari/home/*`, administ
 | Config file list | `GET /api/config` | JSON |
 | Project list | `GET /api/project` | JSON |
 
-- **Auth responses**: unauthenticated browser navigation redirects to `/niwari/login`; fetch/XHR/curl receives JSON `401` (not HTML).
-- **Root/per-user default**: multiple root services (`path = "/"`) may exist. Opening a root alias (e.g. `/opencode`) records it as default root (`users.default_root_service`); subsequent `/` routes there, falling back to the service with `root_default = true`. One user cannot open two root services concurrently; switching via alias is required (deep links to another app's shell after switching are a known limitation).
-- **Header routing**: `X-Niwari-Service: <name>` routes a root-service request to any enabled basic service (path forwarded unchanged, path mounts win, `Vary: X-Niwari-Service, Cookie`, header not forwarded). Browsers cannot set headers on navigation, so UI uses aliases/mounts.
+- **Auth responses**: unauthenticated browser navigation redirects to `/niwari/login`; fetch/XHR/curl receives JSON `401` (not HTML). Proxy routes additionally accept [Basic auth with a Niwari username and API token](#app-connection-with-basic-auth); account passwords are never accepted.
+- **Root/per-user default**: multiple root services (`path = "/"`) may exist. Opening a root alias (e.g. `/opencode`) records it as default root (`users.default_root_service`); subsequent `/` routes there, falling back to the service with `root_default = true`. One user cannot open two root services concurrently; switching via alias is required (deep links to another app's shell after switching are a known limitation). For Basic-auth clients, a root alias proxies directly to that service without changing the saved default; `user@service`/`user+service` selects explicitly.
+- **Header routing**: `X-Niwari-Service: <name>` routes a root-service request to any enabled basic service (path forwarded unchanged, path mounts win, `Vary: X-Niwari-Service, Cookie`, header not forwarded). Browsers cannot set headers on navigation, so UI uses aliases/mounts. Basic-auth clients can use the header as well; an explicit Basic username suffix is used when the header is absent.
 - **Isolation**: OpenCode, dsh, and Hermes use separate containers, volumes, and networks; one user's data is invisible to other users/services. dsh uses its own launch token/cookie in addition to Niwari auth (token reused while process lives, Niwari exchanges on user's behalf, cookie Path isolated to `/dsh/`). Hermes is a root service; nginx validates Niwari Basic auth and forwards to loopback dashboard, so Hermes' login screen is hidden; data is isolated per user/service volume.
+
+## App connection with Basic auth
+
+OpenCode mobile/desktop apps and other API clients can connect directly to a user's default service without a browser login or cookie. Send HTTP Basic on the normal proxy routes (`/`, root aliases like `/opencode`, path mounts like `/dsh/`):
+
+- **Username**: the Niwari username (case-insensitive), optionally suffixed with a root service name (`alice@opencode` or `alice+opencode`) to select it explicitly without changing the saved default.
+- **Password**: an API token from **Settings → API tokens** (the same token used by `niwari-cli`). Account passwords are rejected, as are other users' tokens, revoked/expired tokens, and disabled accounts.
+- **Server URL**: the gateway URL. For an explicit service, use a root alias (e.g. `https://niwari.example.ts.net:8443/opencode`) or path mount (e.g. `.../dsh/`), or the username suffix above.
+
+App-side server/custom-connection example:
+
+```text
+Server URL: https://niwari.example.ts.net:8443
+Username:   alice                # or alice@opencode / alice+opencode
+Password:   <api-token>
+```
+
+Equivalent JSON profile for clients that take a configuration object:
+
+```json
+{
+  "url": "https://niwari.example.ts.net:8443",
+  "auth": {
+    "type": "basic",
+    "username": "alice",
+    "password": "<api-token>"
+  }
+}
+```
+
+- **Routing**: path mounts win as usual. Otherwise an explicit `X-Niwari-Service` header, then a username service suffix, selects an enabled `root_capable` root service; suffix errors (unknown, disabled, or non-root) return `400`. Without an explicit service, the user's saved default root is used, falling back to the global `root_default` service. Basic requests through root aliases (`/opencode/...`) strip the alias and proxy straight to that service without changing the saved default.
+- **No usable default**: authentication succeeds even when no default is configured/usable, so the response is **`404` JSON** (not `401`): `{"error":"no default service is configured","services":[...]}`. `services` uses the same `service.open` + role + enabled filters as the home service cards and lists `name`, `title`, entry `path`, `root`, and `aliases`; choose one with a username suffix, alias, or path. Wrong/malformed credentials return `401` JSON; role/permission denial returns `403`; an unknown/disabled/non-root username suffix returns `400`; a disabled or unavailable proxy service returns `503`.
+- **Streaming, headers, and UI**: SSE (`/api/event`) and WebSocket upgrades pass through unchanged. The client `Authorization` header is removed before forwarding; the gateway injects only the service's own backend credential. Basic requests never receive the injected Niwari control panel and never get HTML login/error redirects. They skip CSRF/cookies, and every authenticated Basic proxy request (including rejected/forbidden/no-default resolutions) is audited as `basic_auth_access` with method, path, remote address, result, and resolved service, never the token; failed authentication writes a warning without credentials.
 
 ## Multilingual UI
 
@@ -95,7 +128,7 @@ In admin, open "Details" for a user row and "Open" on an instance to view that u
 
 An icon button is injected top-center of OpenCode and dsh screens (HTML navigations). It opens a menu with "Service selection", "Admin" (administrators), and "Logout" for all users, plus "Exit `<user>`" in view-as. The icon can be dragged; position stored in `localStorage` (shared across services via same origin).
 
-- Targets only `200` responses with `Content-Type: text/html` navigations; API/JSON/SSE/WebSocket pass untouched.
+- Targets only `200` responses with `Content-Type: text/html` navigations; API/JSON/SSE/WebSocket pass untouched. Basic-auth proxy requests never get the panel, even for HTML navigations.
 - HTML over 4MiB and compressed responses pass without injection.
 - Injected pages get `Cache-Control: no-store` because the panel contains the session CSRF token.
 - Disable with `NIWARI_CONTROL_PANEL=false`; if a service's CSP forbids inline styles, the panel appears unstyled (links/buttons still work).

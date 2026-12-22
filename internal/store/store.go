@@ -107,6 +107,12 @@ type Session struct {
 	// than the browser session cookie. Such requests have no CSRF token and
 	// skip CSRF checks; the permission set is still the issuing user's.
 	AuthViaToken bool
+
+	// AuthViaBasic marks a proxy request authenticated with HTTP Basic using
+	// an API token as the password (username = user, optional @service suffix).
+	// It is resolved per request and never stored; the injected control panel
+	// is suppressed on this route so mobile/desktop app screens stay intact.
+	AuthViaBasic bool
 }
 
 // APIToken is one long-lived credential issued from the settings page for
