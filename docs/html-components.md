@@ -55,16 +55,6 @@ charcoal colour/design tokens are unchanged.
 `permission_checkboxes` remains in `perm.html` and is shared by role and user
 permission screens.
 
-## 360px screenshots
-
-Viewport captures at 360px width, before (`main`) and after
-(`feat/html-components`): [before](screenshots/360/before/) and
-[after](screenshots/360/after/).
-
-- `home-admin.png`, `home-member.png`, `admin.png`
-- `users.png`, `user-detail.png`
-- `roles.png`, `role-edit.png`
-
 ## Verification
 
 - `go test ./...`
