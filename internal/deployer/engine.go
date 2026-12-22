@@ -49,6 +49,7 @@ type Engine struct {
 	mu          sync.Mutex
 	active      map[string]string
 	activeRepos map[string]string
+	idleNotify  chan struct{}
 	wg          sync.WaitGroup
 
 	jobsDir string
@@ -71,6 +72,7 @@ func NewEngine(cfg Config, manifests map[string]*Manifest, secrets *SecretStore,
 		logger:      logger,
 		active:      make(map[string]string),
 		activeRepos: make(map[string]string),
+		idleNotify:  make(chan struct{}, 1),
 		jobsDir:     filepath.Join(cfg.StateDir, "jobs"),
 		gensDir:     filepath.Join(cfg.StateDir, "generations"),
 	}
@@ -167,7 +169,6 @@ func (e *Engine) acquireLock(service string, repo string) (string, error) {
 func (e *Engine) releaseLock(job Job) {
 	m, ok := e.manifests[job.Service]
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.active[job.Service] == job.ID {
 		delete(e.active, job.Service)
 	}
@@ -177,6 +178,37 @@ func (e *Engine) releaseLock(job Job) {
 			delete(e.activeRepos, cleanRepo)
 		}
 	}
+	idle := len(e.active) == 0 && len(e.activeRepos) == 0
+	e.mu.Unlock()
+	if idle {
+		select {
+		case e.idleNotify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// IdleNotify receives a coalesced signal whenever the last active job
+// finishes and the engine becomes idle.
+func (e *Engine) IdleNotify() <-chan struct{} {
+	return e.idleNotify
+}
+
+// WithIdle runs fn while no jobs are active and prevents new jobs from
+// starting until fn returns. It returns false without calling fn when a job is
+// active. fn must not call back into Engine or invoke code that waits on an
+// HTTP handler, because Engine locks block job starts while fn runs.
+func (e *Engine) WithIdle(fn func()) bool {
+	if fn == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.active) != 0 || len(e.activeRepos) != 0 {
+		return false
+	}
+	fn()
+	return true
 }
 
 func (e *Engine) jobPath(id string) (string, error) {

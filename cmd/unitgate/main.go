@@ -74,6 +74,14 @@ func serve(args []string) error {
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	execPath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve unitgate executable: %w", err)
+	}
+	updater, err := deployer.NewSelfUpdater(execPath, logger)
+	if err != nil {
+		return err
+	}
 	engine, err := deployer.NewEngine(cfg, manifests, secrets, audit, logger)
 	if err != nil {
 		return err
@@ -91,6 +99,7 @@ func serve(args []string) error {
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
+	go deployer.RunSelfUpdateLoop(ctx, engine, updater, os.Args, os.Environ(), logger)
 	return srv.Serve()
 }
 

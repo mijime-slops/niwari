@@ -162,7 +162,7 @@ match. It cannot be changed through the API.
 | `name` | ✓ | `^[a-z][a-z0-9-]{0,31}$` |
 | `repo` | ✓ | Absolute path to the target git repository (`~/` is expanded) |
 | `target_branch` | ✓ | Merge target (usually `main`) |
-| `build` | ✓ | Fixed argv array (for example `["env","CGO_ENABLED=0","go","build","-o","bin/niwari","./cmd/niwari"]`). Not a shell. It bypasses the Makefile, so set `CGO_ENABLED=0` explicitly for static builds |
+| `build` | ✓ | Fixed argv array (for example `["env","CGO_ENABLED=0","go","build","-o","bin/","./cmd/niwari","./cmd/unitgate","./cmd/niwac"]`). Not a shell. It bypasses the Makefile, so set `CGO_ENABLED=0` explicitly for static builds. A Niwari manifest should build `bin/unitgate` too so unitgate can self-update after an idle deploy |
 | `test` | | Optional fixed argv array (same format as `build`, for example `["go","test","./..."]`). Runs after the merge and before `build`; a failure restores the previous commit and aborts without restarting the unit. Uses `build_timeout` and the same allow-listed environment |
 | `unit` | ✓ | Primary unit restarted on deploy (any systemd **user** `.service` unit) |
 | `units` | | Additional units allowed for direct operations (combined with `unit` into the effective unit list) |
@@ -229,6 +229,26 @@ A manual `rollback(service)` follows the same procedure to the saved
 `previous` generation. If rollback fails, it attempts to restore the original
 generation.
 
+### Self-update after an idle job
+
+`unitgate serve` hashes its executable at startup. When the last active job
+finishes and the engine becomes idle (after success, failure, rollback, or a
+unit operation), it hashes the executable path again. If the binary changed
+(for example because the deploy's `build` command rebuilt `bin/unitgate`), it
+persists job state as usual and calls `exec` on itself with the same arguments
+and environment. From systemd's perspective the process and PID stay the
+same. The manifest's `build` command must therefore include `bin/unitgate`.
+
+The update never runs while a deploy, rollback, or unit job is active: the
+engine gate rejects new job starts until the check finishes, and a job that
+starts before the check causes it to skip. Waiting for human approval exists
+only in Niwari before a request is sent to unitgate, so it does not hold a
+unitgate job lock. The Unix listener is close-on-exec; after a successful
+exec the old socket fd is closed and the new process removes the stale socket
+file and re-binds it during startup. If exec or the hash check fails, unitgate
+logs the error and keeps running the old process and listener; a later idle
+transition retries.
+
 ## Permission model
 
 ### Generic core (Unix socket callers)
@@ -285,6 +305,7 @@ or real secrets (they use temporary git repositories, a fake `systemctl`,
 - Generic core (`internal/deployer` / `internal/deployer/client` / `cmd/unitgate`):
   - manifest validation (including unit/units/operations allow-lists), branch validation, env parse/render/0600
   - successful ff merge, non-ff merge commit with job/generation history and rollback to the previous commit, conflict rejection with unchanged clean HEAD and conflicted file names, test gate ordering/failure restore, restore after build failure, automatic rollback on restart failure, automatic rollback on health-check failure
+  - idle self-update: executable hash change re-execs only after a job finishes, active jobs block replacement, exec failure keeps the old process serving, manifest example builds all three binaries
   - concurrent deploy exclusion (service/repository locks), jobs continuing across HTTP server restart, job persistence, manual rollback and generation history
   - fixed unit operations: `restart`/`start`/`stop`/`status`, rejection of disallowed unit/action, rejection without `unit.control`, status exit 3 treated as normal, auditing
   - secret-store encryption, ACLs (read/update/delete), auditing, redaction, injection, socket/authentication/capabilities, client Unix protocol
@@ -303,7 +324,7 @@ or real secrets (they use temporary git repositories, a fake `systemctl`,
 - **Secret exposure paths**: A host CLI with the `read` ACL can display values. `rendered/*.env` at deploy time is 0600 but readable by the service/host user. Updating or deleting secrets does not automatically rewrite existing rendered files (that happens on the next deploy). There is no secret history, versioning, or automatic rotation.
 - **Secret log redaction is line-level replacement of current SecretStore values**: Unknown secrets, old values during rotation, or other sensitive output from builds/services are not protected.
 - **Rollback only restores the previous successful git generation**: History holds up to 10 generations. Build artifacts, external images, DB migrations, and old injected secret values cannot be restored. Otari's `latest` image cannot be rolled back to an old digest by `podman pull`; pin tag/digest if needed.
-- **Restarting Niwari vs. restarting unitgate**: Restarting Niwari does not affect jobs, but if unitgate itself restarts during execution, the job becomes `interrupted` (no automatic resume or rollback).
+- **Restarting Niwari vs. restarting unitgate**: Restarting Niwari does not affect jobs, but if unitgate itself restarts during execution, the job becomes `interrupted` (no automatic resume or rollback). The built-in idle self-update avoids restarting unitgate while a job is active; it cannot see Niwari-side requests that are still waiting for human approval.
 - **Job logs have no size limit**, and audit logs have no rotation or signing.
 - **Approval UI uses polling/reload**: There is no automatic update or notification (email, etc.).
 - **Full migration of `gateway.env` requires updating `otari-model-sync.py`** to write to the unitgate secret store (or change its target). Container environment in `services.toml` and secrets inside Otari's volume are outside unitgate's secret store.

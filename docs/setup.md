@@ -63,7 +63,9 @@ The `build` command in a unitgate service manifest
 (`deploy/unitgate/services/niwari.toml.example`) runs directly on the host
 and bypasses the Makefile, so it does not inherit `CGO_ENABLED=0`. Use a
 static build there too, for example
-`["env", "CGO_ENABLED=0", "go", "build", "-o", "bin/niwari", "./cmd/niwari"]`.
+`["env", "CGO_ENABLED=0", "go", "build", "-o", "bin/", "./cmd/niwari", "./cmd/unitgate", "./cmd/niwac"]`.
+Including `./cmd/unitgate` in the manifest build is what lets unitgate
+self-update after an idle deploy finishes.
 Static (`CGO_ENABLED=0`) binaries avoid the host C library dependency when
 services are built/rebuilt or run across environments.
 

@@ -93,9 +93,11 @@ CGO_ENABLED=0 go build -o bin/niwac ./cmd/niwac
 ```
 
 The `build =` command in `deploy/unitgate/services/niwari.toml.example` runs
-`go build` directly through unitgate and bypasses the Makefile, so it must
-set `CGO_ENABLED=0` itself (the example uses
-`["env","CGO_ENABLED=0","go","build",...]`).
+`go build` directly through unitgate and bypasses the Makefile, so it must set
+`CGO_ENABLED=0` itself. The example builds all three commands into `bin/`
+using `["env","CGO_ENABLED=0","go","build","-o","bin/","./cmd/niwari","./cmd/unitgate","./cmd/niwac"]`
+so that `bin/unitgate` is refreshed and can self-update after the idle deploy
+candidate completes.
 
 The example also sets `test = ["go", "test", "./..."]`. `test` is optional and
 uses the same fixed argv format as `build`; it runs after the branch merge and
