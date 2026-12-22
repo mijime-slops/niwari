@@ -5,6 +5,10 @@ name = "niwari"
 description = "Niwari gateway (self deploy)"
 repo = "~/src/niwari"
 target_branch = "main"
+# Optional test command (same fixed argv format as build). It runs after the
+# merge and before build; a failure restores target_branch and aborts the
+# deploy without restarting the unit. Remove this line to skip tests.
+test = ["go", "test", "./..."]
 # Fixed argv, never supplied by API callers. Keep this a direct toolchain
 # command rather than a repository script. This bypasses the Makefile, so set
 # CGO_ENABLED=0 explicitly for a static binary.

@@ -30,6 +30,8 @@ func TestManifestValidation(t *testing.T) {
 		{"relative repo", func(m *rawManifest) { m.Repo = "repo" }},
 		{"bad target branch", func(m *rawManifest) { m.TargetBranch = "bad..branch" }},
 		{"empty build", func(m *rawManifest) { m.Build = nil }},
+		{"empty test arg", func(m *rawManifest) { m.Test = []string{""} }},
+		{"test arg with nul", func(m *rawManifest) { m.Test = []string{"go\x00test"} }},
 		{"bad unit", func(m *rawManifest) { m.Unit = "app" }},
 		{"bad extra unit", func(m *rawManifest) { m.Units = []string{"bad unit"} }},
 		{"bad operation", func(m *rawManifest) { m.Operations = []string{"enable"} }},

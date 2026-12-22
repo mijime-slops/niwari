@@ -570,7 +570,7 @@ func (e *Engine) runDeploy(job Job, m *Manifest) {
 	_ = e.saveJob(&job)
 	e.logf(job.ID, "deploy %s: validating repository and branch", m.Name)
 
-	prev, source, err := e.prepareDeploy(&job, m)
+	prev, merged, err := e.prepareDeploy(&job, m)
 	if err != nil {
 		e.logf(job.ID, "validation/merge failed: %v", err)
 		job.CommitAfter = e.gitHead(m.Repo)
@@ -578,8 +578,25 @@ func (e *Engine) runDeploy(job Job, m *Manifest) {
 		return
 	}
 	job.CommitBefore = prev
-	job.CommitAfter = source
-	e.logf(job.ID, "merge complete: %s -> %s", shortCommit(prev), shortCommit(source))
+	job.CommitAfter = merged
+	e.logf(job.ID, "merge complete: %s -> %s", shortCommit(prev), shortCommit(merged))
+
+	job.Step = "test"
+	_ = e.saveJob(&job)
+	if len(m.Test) > 0 {
+		e.logf(job.ID, "test started")
+	}
+	if err := e.test(&job, m); err != nil {
+		e.logf(job.ID, "test failed: %v", err)
+		restoreErr := e.restoreRepo(&job, m, prev)
+		cause := fmt.Sprintf("test failed: %v", err)
+		if restoreErr != nil {
+			cause += fmt.Sprintf("; repository restore failed: %v", restoreErr)
+		}
+		job.CommitAfter = e.gitHead(m.Repo)
+		e.finishJob(&job, JobFailed, cause)
+		return
+	}
 
 	job.Step = "build"
 	_ = e.saveJob(&job)
@@ -888,25 +905,97 @@ func (e *Engine) prepareDeploy(job *Job, m *Manifest) (string, string, error) {
 		return "", "", fmt.Errorf("branch %q does not exist", job.Branch)
 	}
 	_, code, err = e.gitCapture(m.Repo, 30*time.Second, "merge-base", "--is-ancestor", prev, source)
-	if code == 1 {
-		return "", "", fmt.Errorf("branch %q is not a fast-forward of %s", job.Branch, m.TargetBranch)
+	if code != 0 && code != 1 {
+		return "", "", fmt.Errorf("cannot check merge ancestry: %w", err)
 	}
-	if err != nil || code != 0 {
-		return "", "", fmt.Errorf("cannot check fast-forward ancestry: %w", err)
-	}
-	e.logf(job.ID, "fast-forward merge %s (%s) into %s", job.Branch, shortCommit(source), m.TargetBranch)
+	fastForward := code == 0
 	timeout := 60 * time.Second
-	if _, err := e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--ff-only", "--no-edit", source}, "git merge"); err != nil {
-		if head := e.gitHead(m.Repo); head != prev && commitPattern.MatchString(prev) {
-			_ = e.performGitReset(job.ID, m.Repo, prev)
+	if fastForward {
+		e.logf(job.ID, "fast-forward merge %s (%s) into %s", job.Branch, shortCommit(source), m.TargetBranch)
+		if _, err := e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--ff-only", "--no-edit", source}, "git merge"); err != nil {
+			if e.mergeInProgress(m.Repo) {
+				_, _ = e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--abort"}, "git merge --abort")
+			}
+			if head := e.gitHead(m.Repo); head != prev && commitPattern.MatchString(prev) {
+				_ = e.performGitReset(job.ID, m.Repo, prev)
+			}
+			return "", "", err
 		}
-		return "", "", err
+		head := e.gitHead(m.Repo)
+		if head != source {
+			return "", "", fmt.Errorf("merge produced unexpected commit %s (wanted %s)", shortCommit(head), shortCommit(source))
+		}
+		return prev, head, nil
+	}
+
+	e.logf(job.ID, "merge %s (%s) into %s", job.Branch, shortCommit(source), m.TargetBranch)
+	if _, err := e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--no-edit", source}, "git merge"); err != nil {
+		return "", "", e.handleMergeFailure(job, m.Repo, prev, err)
 	}
 	head := e.gitHead(m.Repo)
-	if head != source {
-		return "", "", fmt.Errorf("merge produced unexpected commit %s (wanted %s)", shortCommit(head), shortCommit(source))
+	if head == prev {
+		return "", "", fmt.Errorf("branch %q does not advance %s", job.Branch, m.TargetBranch)
 	}
-	return prev, source, nil
+	return prev, head, nil
+}
+
+func (e *Engine) handleMergeFailure(job *Job, repo, prev string, mergeErr error) error {
+	conflicted := e.conflictedFiles(repo)
+	var abortErr error
+	if e.mergeInProgress(repo) {
+		e.logf(job.ID, "aborting failed merge")
+		if _, abortErr = e.runCommand(job.ID, repo, e.gitEnv(), 60*time.Second, []string{"git", "merge", "--abort"}, "git merge --abort"); abortErr != nil {
+			e.logf(job.ID, "git merge --abort failed: %v", abortErr)
+		}
+	}
+	if head := e.gitHead(repo); head != prev && commitPattern.MatchString(prev) {
+		if resetErr := e.performGitReset(job.ID, repo, prev); resetErr != nil {
+			e.logf(job.ID, "repository restore after failed merge failed: %v", resetErr)
+			if abortErr == nil {
+				abortErr = resetErr
+			}
+		}
+	}
+	if e.mergeInProgress(repo) && commitPattern.MatchString(prev) {
+		if resetErr := e.performGitReset(job.ID, repo, prev); resetErr != nil {
+			e.logf(job.ID, "repository restore after failed merge failed: %v", resetErr)
+			if abortErr == nil {
+				abortErr = resetErr
+			}
+		}
+	}
+	if len(conflicted) > 0 {
+		names := strings.Join(conflicted, ", ")
+		e.logf(job.ID, "merge conflict in %s", names)
+		if abortErr != nil {
+			return fmt.Errorf("merge conflict in %s; abort failed: %w", names, abortErr)
+		}
+		return fmt.Errorf("merge conflict in %s; merge aborted", names)
+	}
+	if abortErr != nil {
+		return fmt.Errorf("git merge failed: %w; abort failed: %w", mergeErr, abortErr)
+	}
+	return mergeErr
+}
+
+func (e *Engine) conflictedFiles(repo string) []string {
+	out, code, err := e.gitCapture(repo, 10*time.Second, "diff", "--name-only", "--diff-filter=U")
+	if err != nil || code != 0 {
+		return nil
+	}
+	var files []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			files = append(files, line)
+		}
+	}
+	return files
+}
+
+func (e *Engine) mergeInProgress(repo string) bool {
+	_, code, err := e.gitCapture(repo, 10*time.Second, "rev-parse", "--quiet", "--verify", "MERGE_HEAD")
+	return err == nil && code == 0
 }
 
 func (e *Engine) checkRepoCleanOnBranch(m *Manifest) error {
@@ -925,6 +1014,14 @@ func (e *Engine) checkRepoCleanOnBranch(m *Manifest) error {
 		return fmt.Errorf("repository working tree is not clean")
 	}
 	return nil
+}
+
+func (e *Engine) test(job *Job, m *Manifest) error {
+	if len(m.Test) == 0 {
+		return nil
+	}
+	_, err := e.runCommand(job.ID, m.Repo, e.buildEnv(), m.BuildTimeout, m.Test, "test")
+	return err
 }
 
 func (e *Engine) build(job *Job, m *Manifest) error {

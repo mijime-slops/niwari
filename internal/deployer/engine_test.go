@@ -88,6 +88,8 @@ func newTestHarness(t *testing.T, opt harnessOptions) *testHarness {
 		t.Fatal(err)
 	}
 	runGit(t, h.repo, "init", "-q", "-b", "main")
+	runGit(t, h.repo, "config", "user.name", "test")
+	runGit(t, h.repo, "config", "user.email", "test@example.invalid")
 	writeFile(t, filepath.Join(h.repo, "README.md"), "initial\n", 0o600)
 	runGit(t, h.repo, "add", ".")
 	runGit(t, h.repo, "commit", "-q", "-m", "initial")
@@ -333,10 +335,171 @@ func TestDeployFastForwardAndStatusLogs(t *testing.T) {
 	}
 }
 
-func TestDeployRejectsNonFastForward(t *testing.T) {
+func TestDeployMergesNonFastForwardAndRollback(t *testing.T) {
 	h := newTestHarness(t, harnessOptions{})
-	// Diverge feature from main and also advance main independently.
 	runGit(t, h.repo, "checkout", "-q", "-b", "feature/diverge")
+	writeFile(t, filepath.Join(h.repo, "feature.txt"), "feature\n", 0o600)
+	runGit(t, h.repo, "add", ".")
+	runGit(t, h.repo, "commit", "-q", "-m", "feature")
+	feature := h.commitOf("feature/diverge")
+	runGit(t, h.repo, "checkout", "-q", "main")
+	writeFile(t, filepath.Join(h.repo, "main.txt"), "main\n", 0o600)
+	runGit(t, h.repo, "add", ".")
+	runGit(t, h.repo, "commit", "-q", "-m", "main moves")
+	before := h.head()
+
+	job, err := h.operator.Deploy(context.Background(), "svc", "feature/diverge", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := h.waitJob(h.operator, job.ID)
+	if done.Status != JobSucceeded {
+		t.Fatalf("status = %s, job = %+v", done.Status, done)
+	}
+	merged := h.head()
+	if merged == before || merged == feature {
+		t.Fatalf("expected merge commit, HEAD = %s (before=%s feature=%s)", merged, before, feature)
+	}
+	if done.CommitBefore != before || done.CommitAfter != merged {
+		t.Fatalf("commits: %+v, want before=%s after=%s", done, before, merged)
+	}
+	parents := strings.Fields(git(t, h.repo, "rev-list", "--parents", "-n", "1", merged))
+	if len(parents) != 3 {
+		t.Fatalf("merge commit parents = %v, want merge commit", parents)
+	}
+	for _, file := range []string{"feature.txt", "main.txt"} {
+		if _, err := os.Stat(filepath.Join(h.repo, file)); err != nil {
+			t.Errorf("merged worktree missing %s: %v", file, err)
+		}
+	}
+	logs, err := h.operator.Logs(context.Background(), job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs, "merge feature/diverge") || !strings.Contains(logs, "merge complete") {
+		t.Fatalf("logs = %s", logs)
+	}
+	if log := h.restartLogContent(); !strings.Contains(log, "--user restart svc.service") {
+		t.Fatalf("systemctl log = %q", log)
+	}
+	gen, err := h.engine.LoadGeneration("svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen.Current != merged || gen.Previous != before {
+		t.Fatalf("generation = %+v, want current=%s previous=%s", gen, merged, before)
+	}
+
+	rbJob, err := h.operator.Rollback(context.Background(), "svc", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbDone := h.waitJob(h.operator, rbJob.ID)
+	if rbDone.Status != JobSucceeded {
+		t.Fatalf("rollback = %+v", rbDone)
+	}
+	if rbDone.Status != JobSucceeded || rbDone.CommitBefore != merged || rbDone.CommitAfter != before || h.head() != before {
+		t.Fatalf("rollback job=%+v HEAD=%s want=%s", rbDone, h.head(), before)
+	}
+	if info, err := os.Stat(filepath.Join(h.repo, "feature.txt")); err == nil && !info.IsDir() {
+		t.Fatal("feature file remained after rollback of merge commit")
+	}
+	gen, err = h.engine.LoadGeneration("svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen.Current != before {
+		t.Fatalf("generation after rollback = %+v", gen)
+	}
+}
+
+func TestDeployConflictRejectedAndLeavesMainIntact(t *testing.T) {
+	h := newTestHarness(t, harnessOptions{})
+	runGit(t, h.repo, "checkout", "-q", "-b", "feature/conflict")
+	writeFile(t, filepath.Join(h.repo, "README.md"), "feature\n", 0o600)
+	runGit(t, h.repo, "add", ".")
+	runGit(t, h.repo, "commit", "-q", "-m", "feature edit")
+	runGit(t, h.repo, "checkout", "-q", "main")
+	writeFile(t, filepath.Join(h.repo, "README.md"), "main\n", 0o600)
+	runGit(t, h.repo, "add", ".")
+	runGit(t, h.repo, "commit", "-q", "-m", "main edit")
+	before := h.head()
+
+	job, err := h.operator.Deploy(context.Background(), "svc", "feature/conflict", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := h.waitJob(h.operator, job.ID)
+	if done.Status != JobFailed {
+		t.Fatalf("status = %s, job = %+v", done.Status, done)
+	}
+	if !strings.Contains(done.Error, "merge conflict") || !strings.Contains(done.Error, "README.md") {
+		t.Fatalf("error = %q", done.Error)
+	}
+	if h.head() != before {
+		t.Fatalf("HEAD changed to %s, want %s", h.head(), before)
+	}
+	if branch := git(t, h.repo, "symbolic-ref", "--short", "HEAD"); branch != "main" {
+		t.Fatalf("branch = %q, want main", branch)
+	}
+	if status := git(t, h.repo, "status", "--porcelain"); status != "" {
+		t.Fatalf("worktree not clean after conflict: %q", status)
+	}
+	if _, err := os.Stat(filepath.Join(h.repo, ".git", "MERGE_HEAD")); !os.IsNotExist(err) {
+		t.Fatalf("merge state remains after conflict: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(h.repo, "README.md"))
+	if err != nil || string(content) != "main\n" {
+		t.Fatalf("README.md = %q err=%v", content, err)
+	}
+	if log := h.restartLogContent(); log != "" {
+		t.Fatalf("systemctl called on merge conflict: %q", log)
+	}
+	logs, err := h.operator.Logs(context.Background(), job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs, "merge conflict") || !strings.Contains(logs, "README.md") || !strings.Contains(logs, "merge --abort") {
+		t.Fatalf("logs missing conflict details:\n%s", logs)
+	}
+	if strings.Contains(logs, "build started") || strings.Contains(logs, "test started") {
+		t.Fatalf("post-merge steps ran despite conflict:\n%s", logs)
+	}
+}
+
+func TestDeployTestGateRunsBeforeBuild(t *testing.T) {
+	h := newTestHarness(t, harnessOptions{
+		manifestExtra: `test = ["/bin/sh", "-c", "echo test-ok"]`,
+	})
+	h.makeBranch("feature/test-ok", map[string]string{"t.txt": "t\n"}, "test ok")
+	job, err := h.operator.Deploy(context.Background(), "svc", "feature/test-ok", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := h.waitJob(h.operator, job.ID)
+	if done.Status != JobSucceeded {
+		t.Fatalf("job = %+v", done)
+	}
+	logs, err := h.operator.Logs(context.Background(), job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testAt := strings.Index(logs, "test started")
+	testOutAt := strings.Index(logs, "| test-ok")
+	buildAt := strings.Index(logs, "build started")
+	if testAt < 0 || testOutAt < 0 || buildAt < 0 {
+		t.Fatalf("missing test/build log lines:\n%s", logs)
+	}
+	if testAt >= testOutAt || testOutAt >= buildAt {
+		t.Fatalf("expected test before build:\n%s", logs)
+	}
+}
+
+func TestDeployTestFailureRestoresRepo(t *testing.T) {
+	h := newTestHarness(t, harnessOptions{
+		manifestExtra: `test = ["/bin/sh", "-c", "echo test-broken >&2; exit 1"]`,
+	})
+	runGit(t, h.repo, "checkout", "-q", "-b", "feature/test-fail")
 	writeFile(t, filepath.Join(h.repo, "feature.txt"), "feature\n", 0o600)
 	runGit(t, h.repo, "add", ".")
 	runGit(t, h.repo, "commit", "-q", "-m", "feature")
@@ -345,35 +508,42 @@ func TestDeployRejectsNonFastForward(t *testing.T) {
 	runGit(t, h.repo, "add", ".")
 	runGit(t, h.repo, "commit", "-q", "-m", "main moves")
 	before := h.head()
-	job, err := h.operator.Deploy(context.Background(), "svc", "feature/diverge", "operator")
+
+	job, err := h.operator.Deploy(context.Background(), "svc", "feature/test-fail", "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := h.waitJob(h.operator, job.ID)
-	if done.Status != JobFailed {
-		t.Fatalf("status = %s, job = %+v", done.Status, done)
-	}
-	if !strings.Contains(done.Error, "not a fast-forward") {
-		t.Fatalf("error = %q", done.Error)
+	if done.Status != JobFailed || !strings.Contains(done.Error, "test failed") {
+		t.Fatalf("job = %+v", done)
 	}
 	if h.head() != before {
-		t.Fatalf("HEAD changed to %s, want %s", h.head(), before)
+		t.Fatalf("HEAD = %s, want restored %s", h.head(), before)
+	}
+	if status := git(t, h.repo, "status", "--porcelain"); status != "" {
+		t.Fatalf("worktree not clean after test failure: %q", status)
 	}
 	if log := h.restartLogContent(); log != "" {
-		t.Fatalf("systemctl called on failed ff: %q", log)
+		t.Fatalf("service restarted after test failure: %q", log)
 	}
-	entries, err := h.operator.ListAudit(context.Background(), 20)
+	logs, err := h.operator.Logs(context.Background(), job.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, e := range entries {
-		if e.JobID == job.ID && e.Result == JobFailed {
-			found = true
+	for _, want := range []string{"test failed", "test-broken", "restoring repository"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("logs missing %q:\n%s", want, logs)
 		}
 	}
-	if !found {
-		t.Fatalf("audit missing failed job: %+v", entries)
+	if strings.Contains(logs, "build started") || strings.Contains(logs, "health check") {
+		t.Fatalf("build/health ran after test failure:\n%s", logs)
+	}
+	gen, err := h.engine.LoadGeneration("svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen.Current != "" {
+		t.Fatalf("failed deploy changed generation: %+v", gen)
 	}
 }
 

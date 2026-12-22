@@ -139,7 +139,7 @@ func clientCommand(command string, args []string) error {
 	case "deploy":
 		fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
 		service := fs.String("service", "", "service name")
-		branch := fs.String("branch", "", "source branch to fast-forward into target_branch")
+		branch := fs.String("branch", "", "source branch to merge into target_branch")
 		actor := fs.String("actor", "", "actor recorded in audit log")
 		c, _, rest, err := newClient(fs, args)
 		if err != nil {
@@ -458,7 +458,7 @@ func printHelp() {
 Commands:
   serve                              Run the daemon (unix socket only)
   services                           List configured services and allowed units/operations
-  deploy --service X --branch B      Start an async deploy (fast-forward B into target)
+  deploy --service X --branch B      Start an async deploy (merge B into target)
   rollback --service X               Roll back to the previous successful generation
   unit --service X --action A [--unit U]
                                      Run an allowed fixed systemd --user action

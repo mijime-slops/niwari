@@ -41,7 +41,7 @@ Clients (multiple expected; Niwari is one of them)
 │                                                              │
 │  SO_PEERCRED + caller token authentication / capabilities    │
 │  Manifest (services/<name>.toml)                             │
-│    - repo / target_branch / build / unit / units / operations│
+│    - repo / target_branch / test / build / unit / units / ops  │
 │    - health_url / rollback / env_file / [[secret]]           │
 │  Fixed-menu API:                                             │
 │    deploy / rollback / unit(restart|start|stop|status)       │
@@ -53,8 +53,9 @@ Clients (multiple expected; Niwari is one of them)
         │ systemctl --user             │ git / build / health
         ▼                              ▼
   only allowed units             ~/src/.../<repo>
-  restart/start/stop/status      ff-only merge → build → env injection (0600)
-                                 → restart → health → automatic rollback
+  restart/start/stop/status      merge (ff or merge commit) → test → build
+                                 → env injection (0600) → restart → health
+                                 → automatic rollback
 ```
 
 ### Directory layout (single repository)
@@ -160,8 +161,9 @@ match. It cannot be changed through the API.
 |---|---|---|
 | `name` | ✓ | `^[a-z][a-z0-9-]{0,31}$` |
 | `repo` | ✓ | Absolute path to the target git repository (`~/` is expanded) |
-| `target_branch` | ✓ | Fast-forward merge target (usually `main`) |
+| `target_branch` | ✓ | Merge target (usually `main`) |
 | `build` | ✓ | Fixed argv array (for example `["env","CGO_ENABLED=0","go","build","-o","bin/niwari","./cmd/niwari"]`). Not a shell. It bypasses the Makefile, so set `CGO_ENABLED=0` explicitly for static builds |
+| `test` | | Optional fixed argv array (same format as `build`, for example `["go","test","./..."]`). Runs after the merge and before `build`; a failure restores the previous commit and aborts without restarting the unit. Uses `build_timeout` and the same allow-listed environment |
 | `unit` | ✓ | Primary unit restarted on deploy (any systemd **user** `.service` unit) |
 | `units` | | Additional units allowed for direct operations (combined with `unit` into the effective unit list) |
 | `operations` | | Actions allowed for direct operations: a subset of `restart` / `start` / `stop` / `status`. If omitted, all direct operations are denied (restart within a deploy is still allowed) |
@@ -193,26 +195,34 @@ moving secrets into the store). Installation and migration steps are in
    `git check-ref-format --branch`), the branch is not `target_branch`, and
    referenced secrets exist
 3. Verify the working tree is clean and on `target_branch`
-4. Verify the source branch exists and that `HEAD` is its ancestor
-   (fast-forwardable) with `git merge-base --is-ancestor`
-5. Run `git merge --ff-only --no-edit <source>`. If fast-forward is not
-   possible, fail without changing the repository
-6. Run the `build` argv in a fixed current directory. The build environment is
+4. Verify the source branch exists. Check whether `HEAD` is an ancestor of
+   the source with `git merge-base --is-ancestor`
+5. Fast-forward merge when possible with `git merge --ff-only --no-edit
+   <source>`. Otherwise create a merge commit with `git merge --no-edit
+   <source>`. If the merge conflicts, abort it with `git merge --abort`, leave
+   `target_branch` unchanged and clean, and fail the job with the conflicted
+   file names in the job error and logs
+6. If `test = [...]` is configured, run its argv in the repository. The test
+   environment is allow-listed and **does not receive secrets or caller
+   tokens**
+7. Run the `build` argv in a fixed current directory. The build environment is
    allow-listed and **does not receive secrets or caller tokens**
-7. Resolve the manifest's secret references from SecretStore and atomically
+8. Resolve the manifest's secret references from SecretStore and atomically
    write `env_file` with mode 0600 (values never appear in logs, APIs, or
    audit)
-8. If `daemon_reload` is true, run `systemctl --user daemon-reload`, then
+9. If `daemon_reload` is true, run `systemctl --user daemon-reload`, then
    `systemctl --user restart <unit>`
-9. Poll `health_url` until it returns 2xx
-10. Record the generation on success. On failure:
-    - validation/merge failure: the service is unchanged and the job is `failed`
-    - build/injection failure: reset the repository to the previous commit and
-      mark `failed` (the service is not restarted)
+10. Poll `health_url` until it returns 2xx
+11. Record the generation on success (for a non-fast-forward deploy this is
+    the merge commit). On failure:
+    - validation/merge failure: the service is unchanged (a conflict is
+      aborted), and the job is `failed`
+    - test/build/injection failure: reset the repository to the previous
+      commit and mark `failed` (the service is not restarted)
     - restart/health-check failure: reset to the previous commit and rebuild,
       re-inject, restart, and re-check health. If that succeeds the job is
       `rolled_back`; if rollback also fails it is `failed`
-11. Persist job state/logs and the audit log. Execution is asynchronous, so it
+12. Persist job state/logs and the audit log. Execution is asynchronous, so it
     continues even if the HTTP client (Niwari, etc.) disconnects or restarts
 
 A manual `rollback(service)` follows the same procedure to the saved
@@ -274,7 +284,7 @@ or real secrets (they use temporary git repositories, a fake `systemctl`,
 
 - Generic core (`internal/deployer` / `internal/deployer/client` / `cmd/unitgate`):
   - manifest validation (including unit/units/operations allow-lists), branch validation, env parse/render/0600
-  - successful ff merge, non-ff rejection with unchanged HEAD, restore after build failure, automatic rollback on restart failure, automatic rollback on health-check failure
+  - successful ff merge, non-ff merge commit with job/generation history and rollback to the previous commit, conflict rejection with unchanged clean HEAD and conflicted file names, test gate ordering/failure restore, restore after build failure, automatic rollback on restart failure, automatic rollback on health-check failure
   - concurrent deploy exclusion (service/repository locks), jobs continuing across HTTP server restart, job persistence, manual rollback and generation history
   - fixed unit operations: `restart`/`start`/`stop`/`status`, rejection of disallowed unit/action, rejection without `unit.control`, status exit 3 treated as normal, auditing
   - secret-store encryption, ACLs (read/update/delete), auditing, redaction, injection, socket/authentication/capabilities, client Unix protocol
@@ -287,8 +297,8 @@ or real secrets (they use temporary git repositories, a fake `systemctl`,
 
 - **Single host, single Unix user**: Remote agents and multi-host distribution are not supported. Unix socket peer-UID checks plus token authentication split callers within the same user by application capabilities.
 - **Unit operations in the Niwari UI**: The generic core implements `restart`/`start`/`stop`/`status` and allow-lists, but the Niwari adapter's screens/APIs currently expose only deploy/rollback/approval. Generic unit operations are available from the host CLI / core API (using them from Niwari would require extending the adapter and granting `unit.control`).
-- **Builds run with host user privileges**: No sandbox. If a manifest's `build` runs repository scripts, agent-edited code executes with host user privileges. Prefer commands that invoke toolchains directly.
-- **No commit signing or review verification**: Any fast-forwardable local branch is eligible. Administrator approval and branch workflow are the review boundary.
+- **Builds and tests run with host user privileges**: No sandbox. If a manifest's `test` or `build` runs repository scripts, agent-edited code executes with host user privileges. Prefer commands that invoke toolchains directly.
+- **No commit signing or review verification**: Any local branch that merges cleanly (fast-forward or merge commit) is eligible; conflicting branches are aborted without changing `target_branch`. Administrator approval and branch workflow are the review boundary.
 - **The secret-store key lives on the same host**: `master.key` is a file (0600); there is no HSM/KMS or OS secret service. Host-user compromise can decrypt all secrets.
 - **Secret exposure paths**: A host CLI with the `read` ACL can display values. `rendered/*.env` at deploy time is 0600 but readable by the service/host user. Updating or deleting secrets does not automatically rewrite existing rendered files (that happens on the next deploy). There is no secret history, versioning, or automatic rotation.
 - **Secret log redaction is line-level replacement of current SecretStore values**: Unknown secrets, old values during rotation, or other sensitive output from builds/services are not protected.

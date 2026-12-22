@@ -24,6 +24,7 @@ type rawManifest struct {
 	Repo           string            `toml:"repo"`
 	TargetBranch   string            `toml:"target_branch"`
 	Build          []string          `toml:"build"`
+	Test           []string          `toml:"test"`
 	Unit           string            `toml:"unit"`
 	Units          []string          `toml:"units"`
 	Operations     []string          `toml:"operations"`
@@ -49,6 +50,7 @@ type Manifest struct {
 	Repo           string
 	TargetBranch   string
 	Build          []string
+	Test           []string
 	Unit           string
 	Units          []string
 	Operations     []string
@@ -113,6 +115,7 @@ func (rf rawManifest) toManifest() (*Manifest, error) {
 		Repo:         expandHome(strings.TrimSpace(rf.Repo)),
 		TargetBranch: strings.TrimSpace(rf.TargetBranch),
 		Build:        append([]string(nil), rf.Build...),
+		Test:         append([]string(nil), rf.Test...),
 		Unit:         strings.TrimSpace(rf.Unit),
 		Units:        cleanStringList(rf.Units),
 		Operations:   cleanStringList(rf.Operations),
@@ -165,6 +168,11 @@ func (m *Manifest) Validate() error {
 	for i, arg := range m.Build {
 		if arg == "" || strings.ContainsRune(arg, '\x00') {
 			return fmt.Errorf("build argv[%d] is invalid", i)
+		}
+	}
+	for i, arg := range m.Test {
+		if arg == "" || strings.ContainsRune(arg, '\x00') {
+			return fmt.Errorf("test argv[%d] is invalid", i)
 		}
 	}
 	if !unitPattern.MatchString(m.Unit) {

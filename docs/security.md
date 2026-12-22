@@ -254,7 +254,7 @@ core does not depend on any specific client's authentication scheme.
 | Agent deploys/rolls back directly | Not possible (member gets 403). The agent can only submit a request, which requires human admin approval |
 | Agent reads secret values through APIs/UI/logs | Not possible. No Niwari role has a secret-read API, and the unitgate `niwari` caller has no secret capabilities. Job logs and audit logs redact values |
 | Agent views other users' requests, jobs, or logs | Not possible (own requests and job status only; others return 404/403) |
-| Agent forces a merge other than into `main` or rewrites history | unitgate runs `--ff-only` merges only on a clean working tree on `target_branch`. Non-fast-forward, dirty trees, or other branches fail. Branch names are validated by regex plus git checks to reject option injection and similar attacks |
+| Agent forces a merge other than into `main` or rewrites history | unitgate only merges the named branch into `target_branch` on a clean working tree. It fast-forwards when possible and otherwise creates a merge commit; conflicts are aborted and leave `target_branch` and the working tree unchanged. Dirty trees or other branches fail. Rollback only resets to a recorded generation. Branch names are validated by regex plus git checks to reject option injection and similar attacks |
 | Agent creates a restart loop | Concurrent deploys/unit operations are mutually exclusive per service/repository. However, a member can create many requests (see limitations below) |
 | Agent reads `gateway.env` | Containers are assumed not to mount the host home directory (Niwari's existing boundary). unitgate's socket/token/state are also under the home directory and invisible to containers |
 | Agent reads plaintext secrets from disk | `secrets.dat` is encrypted. Plaintext secrets remain inside `master.key` and host-user permissions (see below) |
@@ -265,15 +265,17 @@ core does not depend on any specific client's authentication scheme.
   the same Unix user. Arbitrary code execution as that user on the host can
   read `master.key`, `secrets.dat`, token files, and `gateway.env`. The
   generic core is trusted code outside the container boundary.
-- **Arbitrary build execution**: The manifest is trusted 0600 host
-  configuration, but if the `build` command invokes repository scripts (such
-  as `make`), agent-edited code runs with host user privileges. The sample
-  calls `go build` directly. Build sandboxing is not implemented.
-- **Approved code contents**: A fast-forwardable branch approved by an
-  administrator is built and deployed as-is. There is no code review or
-  commit-signature verification in unitgate. An agent can commit an edited
-  worktree directly to a branch; the administrator's approval is the final
-  human gate.
+- **Arbitrary build/test execution**: The manifest is trusted 0600 host
+  configuration, but if the `test` or `build` command invokes repository
+  scripts (such as `make`), agent-edited code runs with host user privileges.
+  The sample calls `go test` and `go build` directly. Sandboxing is not
+  implemented.
+- **Approved code contents**: A local branch approved by an administrator is
+  merged (fast-forward or merge commit), tested if configured, built and
+  deployed as-is; conflicting branches abort without changing the target.
+  There is no code review or commit-signature verification in unitgate. An
+  agent can commit an edited worktree directly to a branch; the
+  administrator's approval is the final human gate.
 - **Compromise of the Niwari process or an admin session**: Hijacking an
   administrator cookie or the Niwari process allows direct deployment. This is
   separate from the agent's member permissions, but leaking admin privileges

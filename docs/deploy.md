@@ -97,6 +97,12 @@ The `build =` command in `deploy/unitgate/services/niwari.toml.example` runs
 set `CGO_ENABLED=0` itself (the example uses
 `["env","CGO_ENABLED=0","go","build",...]`).
 
+The example also sets `test = ["go", "test", "./..."]`. `test` is optional and
+uses the same fixed argv format as `build`; it runs after the branch merge and
+before `build`. If a test fails, unitgate resets the target branch to the
+previous commit and stops the deploy without restarting the service. Omit
+`test` to skip the test gate.
+
 ### 2. Configuration, tokens, and directories
 
 ```bash
@@ -129,9 +135,13 @@ cp deploy/unitgate/services/niwari.toml.example ~/.config/unitgate/services/niwa
 cp deploy/unitgate/services/otari.toml.example  ~/.config/unitgate/services/otari.toml
 ```
 
-- Adjust `repo`, `unit`, `health_url`, `build`, `units`, and `operations` to
-  your host's actual values (the examples assume the repository is at
-  `~/src/niwari` and the gateway user's home is `/home/you`).
+- Adjust `repo`, `unit`, `health_url`, `test`, `build`, `units`, and
+  `operations` to your host's actual values (the examples assume the
+  repository is at `~/src/niwari` and the gateway user's home is
+  `/home/you`). A deploy fast-forwards `target_branch` when possible,
+  otherwise it creates a merge commit with `git merge --no-edit`; a conflict
+  aborts the merge and fails the job without changing or restarting the
+  service.
 - **To try it first without changing the existing `gateway.env`**: remove the
   `env_file` line and `[[secret]]` blocks from `niwari.toml`, remove any
   unneeded `[env]` entries, and keep the existing `niwari.service`
