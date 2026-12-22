@@ -30,7 +30,7 @@ Host prerequisites are in [setup.md](setup.md#requirements); examples assume the
 
 1. **Build**:
    ```bash
-   cd ~/src/niwari && make build   # static bin/niwari, bin/niwac, bin/niwamon
+   cd ~/src/niwari && make build   # static bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon
    ./bin/niwamon --help
    # or individually:
    CGO_ENABLED=0 go build -o bin/niwamon ./cmd/niwamon

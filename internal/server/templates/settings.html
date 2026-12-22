@@ -21,6 +21,47 @@
   </div>
 </section>
 
+{{if .NewToken}}<section class="card secret-card">
+  <div class="section-head">
+    <div><h2>{{.T "settings.tokens.once_label"}}{{if .NewTokenName}} · {{.NewTokenName}}{{end}}</h2></div>
+    <span class="badge warn">{{.T "settings.tokens.once"}}</span>
+  </div>
+  <div class="secret-row">
+    <input id="new-api-token" class="mono" value="{{.NewToken}}" readonly onclick="this.select()">
+    <button type="button" class="button ghost" data-copy="{{.NewToken}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
+  </div>
+</section>{{end}}
+
+<section class="card" id="api-tokens">
+  <div class="section-head">
+    <div><h2>{{.T "settings.tokens.heading"}}</h2></div>
+    <span class="count-chip">{{len .APITokens}}</span>
+  </div>
+  <form method="post" action="/niwari/home/tokens" class="create-form" autocomplete="off">
+    {{.CSRF}}
+    <label class="field"><span>{{.T "settings.tokens.name"}}</span><input name="name" maxlength="80" required autocomplete="off"></label>
+    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "settings.tokens.create"}}</span></button>
+  </form>
+  {{if .APITokens}}
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr>
+      <th>{{.T "settings.tokens.col.name"}}</th>
+      <th>{{.T "settings.tokens.col.status"}}</th>
+      <th>{{.T "settings.tokens.col.created"}}</th>
+      <th>{{.T "settings.tokens.col.last_used"}}</th>
+      <th>{{.T "settings.tokens.col.actions"}}</th>
+    </tr></thead>
+    <tbody>{{range .APITokens}}<tr>
+      <td><span class="row-title">{{.Name}}</span></td>
+      <td>{{if .RevokedAt}}<span class="badge disabled">{{$.T "settings.tokens.status.revoked"}}</span>{{else}}<span class="badge active">{{$.T "settings.tokens.status.active"}}</span>{{end}}</td>
+      <td><span class="ts">{{time .CreatedAt}}</span></td>
+      <td><span class="ts">{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "settings.tokens.never"}}{{end}}</span></td>
+      <td class="actions">{{if not .RevokedAt}}<form method="post" action="/niwari/home/tokens/{{.ID}}/revoke" class="inline" data-confirm="{{$.T "settings.tokens.revoke_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "settings.tokens.revoke"}}" aria-label="{{$.T "settings.tokens.revoke"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "settings.tokens.revoke"}}</span></button></form>{{else}}<span class="muted">—</span>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty">{{.T "settings.tokens.empty"}}</div>{{end}}
+</section>
+
 {{if .PasskeyEnabled}}
 <section class="card" id="passkey-home" data-working="{{.T "home.passkey.working"}}" data-unsupported="{{.T "home.passkey.unsupported"}}" data-failed="{{.T "error.passkey_generic"}}">
   <div class="section-head">

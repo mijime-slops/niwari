@@ -299,29 +299,34 @@ func (s *Server) requireAnyPagePermission(permissions []string, next http.Handle
 
 // requirePermissionCSRF gates an admin form POST: the permission is checked
 // before the CSRF token, and both failures render the gateway's error page.
+// Token-authenticated API clients and JSON callers receive JSON errors instead.
 func (s *Server) requirePermissionCSRF(permission string, next http.HandlerFunc) http.HandlerFunc {
-	return s.requirePagePermission(permission, func(w http.ResponseWriter, r *http.Request) {
-		session := sessionFrom(r)
-		if !s.validCSRF(r, session.CSRFToken) {
-			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
-			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
-			data := s.viewDataFor(r, session)
-			data.Error = s.tr(r, "error.csrf_invalid")
-			s.render(w, r, http.StatusForbidden, "error.html", data)
-			return
-		}
-		next(w, r)
-	})
+	return s.requireAnyPermissionCSRF([]string{permission}, next)
 }
 
 // requireAnyPermissionCSRF gates a form POST on any one permission, checking
 // the permission before the CSRF token like requirePermissionCSRF.
 func (s *Server) requireAnyPermissionCSRF(permissions []string, next http.HandlerFunc) http.HandlerFunc {
-	return s.requireAnyPagePermission(permissions, func(w http.ResponseWriter, r *http.Request) {
+	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
-		if !s.validCSRF(r, session.CSRFToken) {
+		if !sessionCanAny(session, permissions...) {
+			s.log.Warn("permission denied", "user", session.User.Username, "user_id", session.UserID, "permissions", permissions, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r))
+			if wantsJSONError(r, session) {
+				writeJSONError(w, http.StatusForbidden, s.tr(r, "error.permission_denied"))
+				return
+			}
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.permission_denied")
+			s.render(w, r, http.StatusForbidden, "error.html", data)
+			return
+		}
+		if !s.csrfOK(r, session) {
 			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
 			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
+			if wantsJSONError(r, session) {
+				writeJSONError(w, http.StatusForbidden, s.tr(r, "error.csrf_invalid"))
+				return
+			}
 			data := s.viewDataFor(r, session)
 			data.Error = s.tr(r, "error.csrf_invalid")
 			s.render(w, r, http.StatusForbidden, "error.html", data)
@@ -335,6 +340,22 @@ func (s *Server) requireAnyPermissionCSRF(permissions []string, next http.Handle
 // clients (shell, transfer) get a machine-readable refusal.
 func (s *Server) requireAPIPermission(permission string, next http.HandlerFunc) http.HandlerFunc {
 	return s.requireAnyAPIPermission([]string{permission}, next)
+}
+
+// requireAPICSRF guards a JSON API mutation from cookie-authenticated browser
+// sessions while allowing Bearer token clients (whose header is not ambient in
+// a browser) to skip the check. Failure is always a JSON 403.
+func (s *Server) requireAPICSRF(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session := sessionFrom(r)
+		if !s.csrfOK(r, session) {
+			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.Header.Get("X-CSRF-Token") != "")
+			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
+			writeJSONError(w, http.StatusForbidden, s.tr(r, "error.csrf_invalid"))
+			return
+		}
+		next(w, r)
+	}
 }
 
 // requireAnyAPIPermission accepts if any one permission is present.

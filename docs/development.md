@@ -13,7 +13,7 @@ make lint
 make fmt       # gofmt / goimports
 make check     # lint + test
 # remove hooks: lefthook uninstall
-make build     # static bin/niwari, bin/niwac, bin/niwamon
+make build     # static bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon
 make test && go vet ./... && go test -race ./...
 ```
 

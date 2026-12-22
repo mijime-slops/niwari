@@ -22,28 +22,28 @@ func (s *Server) SetSecretProxy(proxy *secretproxy.Service) {
 // secretRow is one secret's metadata for display. It deliberately has no
 // field for the stored value or ciphertext.
 type secretRow struct {
-	Name              string
-	Kind              string
-	RegisteredByName  string
-	RegisteredByAdmin bool
-	Disabled          bool
-	CreatedAt         int64
-	UpdatedAt         int64
+	Name              string `json:"name"`
+	Kind              string `json:"kind"`
+	RegisteredByName  string `json:"registered_by_name,omitempty"`
+	RegisteredByAdmin bool   `json:"registered_by_admin"`
+	Disabled          bool   `json:"disabled"`
+	CreatedAt         int64  `json:"created_at"`
+	UpdatedAt         int64  `json:"updated_at"`
 }
 
 // approvalRow is one pending proxy approval with the target username
 // resolved for administrators.
 type approvalRow struct {
-	ID          string
-	UserID      string
-	Username    string
-	Secret      string
-	Host        string
-	Method      string
-	Path        string
-	Kind        string
-	RequestedAt int64
-	ExpiresAt   int64
+	ID          string `json:"id"`
+	UserID      string `json:"user_id"`
+	Username    string `json:"username"`
+	Secret      string `json:"secret"`
+	Host        string `json:"host"`
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	Kind        string `json:"kind"`
+	RequestedAt int64  `json:"requested_at"`
+	ExpiresAt   int64  `json:"expires_at"`
 }
 
 func (s *Server) secretRows(ctx context.Context, secrets []store.UserSecret) []secretRow {

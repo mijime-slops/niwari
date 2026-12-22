@@ -8,7 +8,7 @@ Niwari is a small, single-host Go gateway that keeps AI agents out of the host h
 - **Humans decide users and permissions**: administrators manage users, roles, and per-user allow/deny overrides. Deny wins; only explicitly permitted operations pass. Agents use ordinary user accounts, not a separate model.
 - **Files move through `/data/transfer/`**: use `/niwari/transfer` or `/niwari/home/files` to exchange files with an agent. The workspace itself is not exposed; this is not file sharing between users.
 - **Production changes need human approval**: members/agents submit deploy requests; administrators approve them. Approved changes run from a fixed menu on the host by `niwamon` within the systemd user units and operations allowed by a manifest; arbitrary commands and `systemctl` arguments are rejected.
-- **Tailnet-only, single host**: the gateway listens on `127.0.0.1`, is published through Tailscale Serve, and is restricted by Tailscale ACLs. Small static Go binaries (`niwari`, `niwac`, `niwamon`) + SQLite + rootless Podman.
+- **Tailnet-only, single host**: the gateway listens on `127.0.0.1`, is published through Tailscale Serve, and is restricted by Tailscale ACLs. Small static Go binaries (`niwari`, `niwari-cli`, `niwac`, `niwamon`) + SQLite + rootless Podman.
 
 Niwari does not expose the host home, share files between users, let agents operate production directly, terminate TLS for internet exposure, or serve as a hardened multi-host sandbox. See [docs/security.md](docs/security.md) for boundaries, assumptions, RBAC, audit, and threat models.
 
@@ -17,7 +17,7 @@ Niwari does not expose the host home, share files between users, let agents oper
 Prerequisites, images, host units, and verification are in [docs/setup.md](docs/setup.md).
 
 1. Prepare Linux with rootless Podman, Tailscale, Go 1.26+, `make`, and any images from [docs/setup.md](docs/setup.md#images).
-2. `make build` creates `bin/niwari`, `bin/niwac`, and `bin/niwamon`.
+2. `make build` creates `bin/niwari`, `bin/niwari-cli`, `bin/niwac`, and `bin/niwamon`.
 3. Create `~/.config/niwari/gateway.env` (0600) with at least:
    ```dotenv
    NIWARI_BASE_URL=https://niwari.example.ts.net:8443
@@ -43,6 +43,7 @@ Open the printed one-time `/niwari/setup?token=...` URL (15 minutes), set the pa
 | [docs/setup.md](docs/setup.md) | Requirements, builds, dsh/Hermes images, first-time setup, host unit order, Otari, model-sync and image-update timers |
 | [docs/configuration.md](docs/configuration.md) | Environment variables, secrets/state paths, `services.toml`, LLM/Otari, OpenTelemetry, shared directory |
 | [docs/operations.md](docs/operations.md) | Routes/screens, service switching, PWA, multilingual UI, passkeys, view-as, control panel, transfer API, idle/retention, users |
+| [docs/cli.md](docs/cli.md) | `niwari-cli` token setup, commands, `--json` output, exit codes, transfer/secret/env/approval workflows |
 | [docs/security.md](docs/security.md) | Trust boundaries, assumptions, limitations, RBAC/roles/permissions, audit, deployment threat model |
 | [docs/niwac-secret-proxy.md](docs/niwac-secret-proxy.md) | `niwac` route/passthrough TOML, injection formats, approvals, secret storage/RBAC, container environment, security assumptions |
 | [docs/deploy.md](docs/deploy.md) | Installing `niwamon`, Niwari adapter, approval flow, credential migration |

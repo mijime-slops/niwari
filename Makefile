@@ -7,6 +7,7 @@ QUINT ?= npx --yes @informalsystems/quint
 
 build:
 	CGO_ENABLED=0 $(GO) build -o bin/niwari ./cmd/niwari
+	CGO_ENABLED=0 $(GO) build -o bin/niwari-cli ./cmd/niwari-cli
 	CGO_ENABLED=0 $(GO) build -o bin/niwac ./cmd/niwac
 	CGO_ENABLED=0 $(GO) build -o bin/niwamon ./cmd/niwamon
 

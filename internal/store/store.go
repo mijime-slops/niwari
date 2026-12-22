@@ -102,6 +102,26 @@ type Session struct {
 	RoleNames           []string
 	Permissions         map[string]bool
 	PermissionsResolved bool
+
+	// AuthViaToken marks a request authenticated by an API token rather
+	// than the browser session cookie. Such requests have no CSRF token and
+	// skip CSRF checks; the permission set is still the issuing user's.
+	AuthViaToken bool
+}
+
+// APIToken is one long-lived credential issued from the settings page for
+// CLI or automation use. Only the token hash is stored; the plaintext value
+// is returned once at issuance. RevokedAt/ExpiresAt are zero while the token
+// is active; an expired or revoked row is never accepted.
+type APIToken struct {
+	ID         string `json:"id"`
+	UserID     string `json:"user_id"`
+	Name       string `json:"name"`
+	TokenHash  string `json:"-"`
+	CreatedAt  int64  `json:"created_at"`
+	LastUsedAt int64  `json:"last_used_at"`
+	RevokedAt  int64  `json:"revoked_at,omitempty"`
+	ExpiresAt  int64  `json:"expires_at,omitempty"`
 }
 
 type SetupToken struct {
@@ -457,6 +477,19 @@ CREATE TABLE IF NOT EXISTS setup_tokens (
   expires_at INTEGER NOT NULL,
   used_at INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL DEFAULT 0,
+  revoked_at INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id TEXT PRIMARY KEY,
@@ -1061,7 +1094,91 @@ func (db *DB) Cleanup(ctx context.Context) error {
 	if _, err := db.conn.ExecContext(ctx, `DELETE FROM webauthn_ceremonies WHERE expires_at<=?`, nowTS); err != nil {
 		return err
 	}
+	if _, err := db.conn.ExecContext(ctx, `DELETE FROM api_tokens WHERE expires_at>0 AND expires_at<=?`, nowTS); err != nil {
+		return err
+	}
 	_, err := db.conn.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at<?`, nowTS-auditRetentionSeconds)
+	return err
+}
+
+// CreateAPIToken stores a newly issued token hash. The caller generates the
+// plaintext token and passes only its hash; the store never sees the value.
+func (db *DB) CreateAPIToken(ctx context.Context, token APIToken) error {
+	if token.ID == "" || token.UserID == "" || strings.TrimSpace(token.Name) == "" || token.TokenHash == "" {
+		return fmt.Errorf("invalid api token")
+	}
+	if token.CreatedAt == 0 {
+		token.CreatedAt = now()
+	}
+	_, err := db.conn.ExecContext(ctx, `
+INSERT INTO api_tokens(id,user_id,name,token_hash,created_at,last_used_at,revoked_at,expires_at)
+VALUES(?,?,?,?,?,?,?,?)`,
+		token.ID, token.UserID, token.Name, token.TokenHash, token.CreatedAt, token.LastUsedAt, token.RevokedAt, token.ExpiresAt)
+	if isUnique(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+// ListAPITokensByUser returns a user's tokens, newest first, including
+// revoked rows so the settings screen can show their status. Hashes are not
+// selected.
+func (db *DB) ListAPITokensByUser(ctx context.Context, userID string) ([]APIToken, error) {
+	rows, err := db.conn.QueryContext(ctx, `
+SELECT id,user_id,name,created_at,last_used_at,revoked_at,expires_at
+FROM api_tokens WHERE user_id=? ORDER BY created_at DESC, id ASC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var tokens []APIToken
+	for rows.Next() {
+		var token APIToken
+		if err := rows.Scan(&token.ID, &token.UserID, &token.Name, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt); err != nil {
+			return nil, err
+		}
+		tokens = append(tokens, token)
+	}
+	return tokens, rows.Err()
+}
+
+// GetAPITokenByTokenHash resolves a presented token. Revoked or expired rows
+// are returned as ErrInvalidToken, matching an unknown token.
+func (db *DB) GetAPITokenByTokenHash(ctx context.Context, tokenHash string) (APIToken, error) {
+	var token APIToken
+	err := db.conn.QueryRowContext(ctx, `
+SELECT id,user_id,name,token_hash,created_at,last_used_at,revoked_at,expires_at
+FROM api_tokens WHERE token_hash=?`, tokenHash).
+		Scan(&token.ID, &token.UserID, &token.Name, &token.TokenHash, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return token, ErrNotFound
+	}
+	if err != nil {
+		return token, err
+	}
+	if token.RevokedAt != 0 || (token.ExpiresAt > 0 && token.ExpiresAt <= now()) {
+		return APIToken{}, ErrInvalidToken
+	}
+	return token, nil
+}
+
+// RevokeAPIToken marks one of a user's tokens revoked. Tokens are owner
+// scoped: a caller cannot revoke somebody else's row.
+func (db *DB) RevokeAPIToken(ctx context.Context, userID, id string) error {
+	res, err := db.conn.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at=0`, now(), id, userID)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+// TouchAPIToken records the last use of a token. Callers may throttle writes;
+// a failure to record usage must not reject the request.
+func (db *DB) TouchAPIToken(ctx context.Context, id string, at int64) error {
+	if at == 0 {
+		at = now()
+	}
+	_, err := db.conn.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=?`, at, id)
 	return err
 }
 
@@ -1166,6 +1283,7 @@ func (db *DB) DeleteUser(ctx context.Context, userID string) error {
 		`DELETE FROM webauthn_credentials WHERE user_id=?`,
 		`DELETE FROM sessions WHERE user_id=?`,
 		`DELETE FROM setup_tokens WHERE user_id=?`,
+		`DELETE FROM api_tokens WHERE user_id=?`,
 		`DELETE FROM user_llm_budgets WHERE user_id=?`,
 		`DELETE FROM user_llm_keys WHERE user_id=?`,
 		`DELETE FROM user_secrets WHERE user_id=?`,

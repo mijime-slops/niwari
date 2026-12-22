@@ -120,6 +120,9 @@ type viewData struct {
 	Budget          *budgetView
 	Passkeys        []store.WebAuthnCredential
 	PasskeyEnabled  bool
+	APITokens       []store.APIToken
+	NewToken        string
+	NewTokenName    string
 	ViewAs          *store.User
 	ViewAsService   string
 	Lang            string
@@ -301,6 +304,8 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/logout", s.handleLogout)
 	mux.HandleFunc("GET /niwari/home", s.requireUser(s.handleHome))
 	mux.HandleFunc("GET /niwari/home/settings", s.requireUser(s.handleSettings))
+	mux.HandleFunc("POST /niwari/home/tokens", s.requireUser(s.requireCSRF(s.handleTokenCreate)))
+	mux.HandleFunc("POST /niwari/home/tokens/{id}/revoke", s.requireUser(s.requireCSRF(s.handleTokenRevoke)))
 	mux.HandleFunc("GET /niwari/home/env", s.requireUser(s.handleEnvPage))
 	mux.HandleFunc("POST /niwari/home/env", s.requireUser(s.requireCSRF(s.handleEnvSaveSelf)))
 	mux.HandleFunc("POST /niwari/home/env/{key}/delete", s.requireUser(s.requireCSRF(s.handleEnvDeleteSelf)))
@@ -353,6 +358,18 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("DELETE /niwari/transfer/{name}", s.transferRoute(perms.TransferDelete, s.handleTransferDelete))
 	mux.HandleFunc("GET /niwari/transfer/{name}", s.requireUser(s.requireAPIPermission(perms.TransferDownload, s.handleTransferDownload)))
 	mux.HandleFunc("GET /niwari/transfer", s.requireUser(s.requireAPIPermission(perms.TransferList, s.handleTransferList)))
+	// New token-friendly APIs. Token auth is accepted by currentSession;
+	// these handlers always answer JSON errors and never redirect.
+	mux.HandleFunc("GET /niwari/api/status", s.requireAPIUser(s.handleAPIStatus))
+	mux.HandleFunc("GET /niwari/api/secrets", s.requireAPIUser(s.requireAnyAPIPermission([]string{perms.SecretRead}, s.handleAPISecretList)))
+	mux.HandleFunc("PUT /niwari/api/secrets/{name}", s.requireAPIUser(s.requireAPIPermission(perms.SecretUpdate, s.requireAPICSRF(s.handleAPISecretSet))))
+	mux.HandleFunc("DELETE /niwari/api/secrets/{name}", s.requireAPIUser(s.requireAPIPermission(perms.SecretDelete, s.requireAPICSRF(s.handleAPISecretDelete))))
+	mux.HandleFunc("GET /niwari/api/env", s.requireAPIUser(s.handleAPIEnvList))
+	mux.HandleFunc("PUT /niwari/api/env/{key}", s.requireAPIUser(s.requireAPICSRF(s.handleAPIEnvSet)))
+	mux.HandleFunc("DELETE /niwari/api/env/{key}", s.requireAPIUser(s.requireAPICSRF(s.handleAPIEnvDelete)))
+	mux.HandleFunc("GET /niwari/api/approvals", s.requireAPIUser(s.handleAPIApprovals))
+	mux.HandleFunc("POST /niwari/api/approvals/{id}/approve", s.requireAPIUser(s.requireAnyAPIPermission([]string{perms.SecretUpdate, perms.SecretAdmin}, s.requireAPICSRF(s.handleAPIApprovalApprove))))
+	mux.HandleFunc("POST /niwari/api/approvals/{id}/reject", s.requireAPIUser(s.requireAnyAPIPermission([]string{perms.SecretUpdate, perms.SecretAdmin}, s.requireAPICSRF(s.handleAPIApprovalReject))))
 	mux.HandleFunc("GET /niwari/setup", s.handleSetupPage)
 	mux.HandleFunc("POST /niwari/setup", s.handleSetup)
 	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView, perms.SecretAdmin, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleAdmin))
@@ -514,6 +531,9 @@ func csrfField(token string) template.HTML {
 }
 
 func (s *Server) currentSession(r *http.Request) (*store.Session, error) {
+	if hasAuthHeader(r) {
+		return s.sessionFromToken(r)
+	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
 		for _, name := range legacySessionCookieNames {
@@ -535,6 +555,46 @@ func (s *Server) currentSession(r *http.Request) (*store.Session, error) {
 	s.resolveAccess(r.Context(), &session)
 	s.resolveViewAs(r.Context(), &session)
 	return &session, nil
+}
+
+// hasAuthHeader reports whether the request carries an Authorization header.
+// A present header selects token authentication instead of the session cookie,
+// even when malformed, so a bad token is never silently ignored.
+func hasAuthHeader(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get("Authorization")) != ""
+}
+
+// sessionFromToken authenticates a Bearer API token. The token resolves to its
+// issuing user; permissions are recomputed from that user's current roles and
+// overrides on every request, so revoking access or disabling the user also
+// narrows or stops existing tokens. Tokens have no CSRF token and are marked
+// AuthViaToken so CSRF checks are skipped only for this path.
+func (s *Server) sessionFromToken(r *http.Request) (*store.Session, error) {
+	header := strings.TrimSpace(r.Header.Get("Authorization"))
+	scheme, value, ok := strings.Cut(header, " ")
+	value = strings.TrimSpace(value)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || value == "" {
+		return nil, store.ErrInvalidToken
+	}
+	token, err := s.store.GetAPITokenByTokenHash(r.Context(), auth.HashToken(value))
+	if err != nil {
+		return nil, store.ErrInvalidToken
+	}
+	user, err := s.store.GetUser(r.Context(), token.UserID)
+	if err != nil || user.Status != auth.StatusActive {
+		return nil, store.ErrInvalidToken
+	}
+	nowTS := time.Now().Unix()
+	if token.LastUsedAt == 0 || nowTS-token.LastUsedAt >= 60 {
+		if err := s.store.TouchAPIToken(r.Context(), token.ID, nowTS); err != nil {
+			s.log.Warn("touch api token failed", "token", token.ID, "error", err)
+		}
+	}
+	session := &store.Session{
+		ID: "api_" + token.ID, UserID: user.ID, User: user, AuthViaToken: true,
+	}
+	s.resolveAccess(r.Context(), session)
+	return session, nil
 }
 
 // resolveViewAs loads the target of an admin's "view as" session. If the
@@ -643,7 +703,26 @@ func (s *Server) requireUser(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session, err := s.currentSession(r)
 		if err != nil {
+			if hasAuthHeader(r) {
+				writeUnauthorized(w)
+				return
+			}
 			http.Redirect(w, r, "/niwari/login", http.StatusSeeOther)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+		next(w, r)
+	}
+}
+
+// requireAPIUser is the JSON-only authentication gate for the /niwari/api/*
+// endpoints. Unlike requireUser it never redirects to the login page, so CLI
+// and agent clients always receive a machine-readable 401.
+func (s *Server) requireAPIUser(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session, err := s.currentSession(r)
+		if err != nil {
+			writeUnauthorized(w)
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
@@ -658,7 +737,7 @@ func (s *Server) requireProxyUser(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session, err := s.currentSession(r)
 		if err != nil {
-			if isNavigation(r) {
+			if isNavigation(r) && !hasAuthHeader(r) {
 				http.Redirect(w, r, "/niwari/login", http.StatusSeeOther)
 				return
 			}
@@ -704,16 +783,51 @@ func redirectLegacy(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, status)
 }
 
+// csrfOK accepts token-authenticated requests without a CSRF token (the
+// Authorization header is not attached automatically by browsers) and verifies
+// the session token for cookie-authenticated requests. FormValue probes the
+// request body for form CSRF tokens.
+func (s *Server) csrfOK(r *http.Request, session *store.Session) bool {
+	if session != nil && session.AuthViaToken {
+		return true
+	}
+	return s.validCSRF(r, session.CSRFToken)
+}
+
+// csrfHeaderOK is the header-only variant for raw-body routes such as
+// transfer uploads: FormValue would consume a multipart body before the
+// handler streams it. Token-authenticated requests still skip the check.
+func (s *Server) csrfHeaderOK(r *http.Request, session *store.Session) bool {
+	if session != nil && session.AuthViaToken {
+		return true
+	}
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(session.CSRFToken)) == 1
+}
+
+// wantsJSONError reports whether an error from a shared HTML form route should
+// be returned as JSON. Token-authenticated requests always get JSON; browser
+// requests keep their existing error page unless they explicitly ask for JSON.
+func wantsJSONError(r *http.Request, session *store.Session) bool {
+	if session != nil && session.AuthViaToken {
+		return true
+	}
+	if wantsDeployJSON(r) {
+		return true
+	}
+	contentType := strings.ToLower(r.Header.Get("Content-Type"))
+	return strings.HasPrefix(contentType, "application/json")
+}
+
 // requireCSRF guards a POST from an authenticated user. It is the
 // non-permission-specific counterpart of requirePermissionCSRF and answers
 // JSON because the passkey endpoints are called from fetch().
 func (s *Server) requireCSRF(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
-		if !s.validCSRF(r, session.CSRFToken) {
+		if !s.csrfOK(r, session) {
 			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.FormValue("csrf") != "")
 			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
-			if isNavigation(r) {
+			if isNavigation(r) && !wantsJSONError(r, session) {
 				data := s.viewDataFor(r, session)
 				data.Error = s.tr(r, "error.csrf_invalid")
 				s.render(w, r, http.StatusForbidden, "error.html", data)
@@ -899,7 +1013,7 @@ func remoteAddrIP(remoteAddr string) (netip.Addr, bool) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if session, err := s.currentSession(r); err == nil {
-		if !s.validCSRF(r, session.CSRFToken) {
+		if !s.csrfOK(r, session) {
 			http.Error(w, "invalid CSRF token", http.StatusForbidden)
 			return
 		}
@@ -995,15 +1109,9 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSettings renders the account settings page: environment variables,
-// secrets shortcuts, passkeys, language and logout.
+// secrets shortcuts, API tokens, passkeys, language and logout.
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
-	session := sessionFrom(r)
-	data := s.viewDataFor(r, session)
-	data.Flash = s.translatedMessage(r, "flash")
-	if s.webauthn != nil {
-		data.Passkeys, _ = s.store.ListWebAuthnCredentialsByUser(r.Context(), session.UserID)
-	}
-	s.render(w, r, http.StatusOK, "settings.html", data)
+	s.render(w, r, http.StatusOK, "settings.html", s.settingsData(r))
 }
 
 // budgetViewFor reads the user's own spend ceiling and flattens the

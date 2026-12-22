@@ -22,9 +22,10 @@ Module path `github.com/mijime-slops/niwari`.
 
 ```bash
 cd ~/src/niwari
-make build   # static bin/niwari, bin/niwac, bin/niwamon via CGO_ENABLED=0
+make build   # static bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon via CGO_ENABLED=0
 CGO_ENABLED=0 go build -o bin/niwac ./cmd/niwac      # individually
 CGO_ENABLED=0 go build -o bin/niwamon ./cmd/niwamon
+CGO_ENABLED=0 go build -o bin/niwari-cli ./cmd/niwari-cli
 CGO_ENABLED=0 go build -o bin/niwari ./cmd/niwari
 ```
 
