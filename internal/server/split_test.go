@@ -104,13 +104,15 @@ func TestManifestServedPubliclyAndLinked(t *testing.T) {
 
 	// Login and authenticated pages link the manifest.
 	_, loginPage := doRequest(t, anon, http.MethodGet, e.server.URL+"/niwari/login", nil)
-	if !strings.Contains(loginPage, `<link rel="manifest" href="/niwari/manifest.json">`) {
-		t.Fatalf("login page does not link the manifest: %s", loginPage)
+	if !strings.Contains(loginPage, `<link rel="manifest" href="/niwari/manifest.json">`) ||
+		!strings.Contains(loginPage, `<img class="brand-mark" src="/niwari/static/niwari-icon-192.png"`) {
+		t.Fatalf("login page does not use the manifest and icon: %s", loginPage)
 	}
 	admin := login(t, e, "admin", e.password)
 	_, home := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/home", nil)
-	if !strings.Contains(home, `<link rel="manifest" href="/niwari/manifest.json">`) {
-		t.Fatalf("home page does not link the manifest: %s", home)
+	if !strings.Contains(home, `<link rel="manifest" href="/niwari/manifest.json">`) ||
+		!strings.Contains(home, `<img class="brand-mark" src="/niwari/static/niwari-icon-192.png"`) {
+		t.Fatalf("home page does not use the manifest and icon: %s", home)
 	}
 }
 

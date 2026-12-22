@@ -59,6 +59,12 @@ func TestControlPanelInjection(t *testing.T) {
 	if !strings.Contains(body, `src="/niwari/static/panel.js"`) {
 		t.Fatalf("panel script not injected: %s", body)
 	}
+	if !strings.Contains(body, `src="/niwari/static/niwari-icon-192.png"`) {
+		t.Fatalf("panel icon not injected: %s", body)
+	}
+	if strings.Contains(body, `M12 21v-8`) {
+		t.Fatalf("panel still uses the old garden icon: %s", body)
+	}
 	if !strings.Contains(body, `href="/niwari/admin"`) {
 		t.Fatalf("admin link missing: %s", body)
 	}

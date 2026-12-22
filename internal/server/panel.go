@@ -33,13 +33,15 @@ func (d controlPanelData) TF(key string, args ...any) string {
 }
 
 // controlPanelTemplate is injected before </body> in every proxied HTML
-// navigation. It is self-contained (no scripts, no external assets) so it
-// works under the services' own CSP; forms use the session's CSRF token.
+// navigation. It uses no service-provided assets and loads its icon from the
+// gateway, so it works under the services' own CSP; forms use the session's
+// CSRF token.
 var controlPanelTemplate = template.Must(template.New("control-panel").Parse(`
 <style>
 .niwari-panel{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;margin:0;font:12px/1.25 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#1f2937}
-.niwari-panel>summary{list-style:none;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:1px solid #d0d5dd;border-radius:999px;background:#fff;color:#15803d;box-shadow:0 6px 20px rgba(15,23,42,.18);cursor:grab;touch-action:none}
+.niwari-panel>summary{list-style:none;display:block;box-sizing:border-box;width:34px;height:34px;padding:0;border:1px solid #d0d5dd;border-radius:10px;overflow:hidden;background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.18);cursor:grab;touch-action:none}
 .niwari-panel>summary::-webkit-details-marker{display:none}
+.niwari-panel>summary img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none;user-select:none;-webkit-user-drag:none}
 .niwari-panel[open]>summary{background:#f0fdf4}
 .niwari-menu{position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:4px;min-width:170px;padding:5px;background:#fff;border:1px solid #d0d5dd;border-radius:10px;box-shadow:0 10px 30px rgba(15,23,42,.2);white-space:nowrap}
 .niwari-menu form{display:flex;margin:0}
@@ -56,7 +58,7 @@ var controlPanelTemplate = template.Must(template.New("control-panel").Parse(`
 }
 </style>
 <details class="niwari-panel" data-niwari-panel>
-<summary aria-label="Niwari"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21v-8"/><path d="M12 13c0-3.31-2.69-6-6-6 0 3.31 2.69 6 6 6Z"/><path d="M12 11c0-3.86 3.14-7 7-7 0 3.86-3.14 7-7 7Z"/></svg></summary>
+<summary aria-label="Niwari"><img src="/niwari/static/niwari-icon-192.png" alt="" width="32" height="32" draggable="false"></summary>
 <div class="niwari-menu">
 <a href="/niwari/home">{{.T "panel.home"}}</a>
 {{if .Admin}}<a href="/niwari/admin">{{.T "panel.admin"}}</a>{{end}}
