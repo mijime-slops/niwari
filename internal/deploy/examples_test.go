@@ -12,7 +12,7 @@ import (
 func TestExampleManifestsLoad(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"niwari", "otari"} {
-		raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "unitgate", "services", name+".toml.example"))
+		raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "niwamon", "services", name+".toml.example"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -31,7 +31,7 @@ func TestExampleManifestsLoad(t *testing.T) {
 			continue
 		}
 		joined := strings.Join(m.Build, " ")
-		for _, want := range []string{"CGO_ENABLED=0", "-o bin/", "./cmd/niwari", "./cmd/unitgate", "./cmd/niwac"} {
+		for _, want := range []string{"CGO_ENABLED=0", "-o bin/", "./cmd/niwari", "./cmd/niwamon", "./cmd/niwac"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("niwari example build = %v, missing %q", m.Build, want)
 			}

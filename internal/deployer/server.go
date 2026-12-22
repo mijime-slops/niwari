@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	HeaderCaller = "X-Unitgate-Caller"
-	HeaderToken  = "X-Unitgate-Token"
+	HeaderCaller = "X-Niwamon-Caller"
+	HeaderToken  = "X-Niwamon-Token"
 )
 
 type connContextKey struct{}

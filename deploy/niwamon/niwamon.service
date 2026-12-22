@@ -1,11 +1,11 @@
 [Unit]
-Description=unitgate - limited systemd user unit deploy agent (unix socket only)
+Description=niwamon - limited systemd user unit deploy agent (unix socket only)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/src/niwari/bin/unitgate serve --config %h/.config/unitgate/unitgate.toml
+ExecStart=%h/src/niwari/bin/niwamon serve --config %h/.config/niwamon/niwamon.toml
 Restart=on-failure
 RestartSec=3
 UMask=0077

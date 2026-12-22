@@ -1,21 +1,21 @@
-# unitgate host configuration (copy to ~/.config/unitgate/unitgate.toml;
-# override the default path with UNITGATE_CONFIG or --config)
-# Paths starting with ~ are expanded to $HOME by unitgate.
+# niwamon host configuration (copy to ~/.config/niwamon/niwamon.toml;
+# override the default path with NIWAMON_CONFIG or --config)
+# Paths starting with ~ are expanded to $HOME by niwamon.
 # Keep this file and the token files at mode 0600.
 
-# Default: /run/user/<uid>/unitgate/unitgate.sock
-socket = "/run/user/1000/unitgate/unitgate.sock"
-state_dir = "~/.local/share/unitgate"
-services_dir = "~/.config/unitgate/services"
+# Default: /run/user/<uid>/niwamon/niwamon.sock
+socket = "/run/user/1000/niwamon/niwamon.sock"
+state_dir = "~/.local/share/niwamon"
+services_dir = "~/.config/niwamon/services"
 # Default: <state_dir>/audit.jsonl
-# audit_file = "~/.local/share/unitgate/audit.jsonl"
+# audit_file = "~/.local/share/niwamon/audit.jsonl"
 systemctl_bin = "systemctl"
 
 # Host-side operator CLI. It is the only caller with secret capabilities and
 # direct systemd unit operations.
 [[caller]]
 name = "operator"
-token_file = "~/.config/unitgate/operator.token"
+token_file = "~/.config/niwamon/operator.token"
 capabilities = ["deploy", "rollback", "unit.control", "jobs.read", "secrets.admin", "secrets.use", "audit.read"]
 
 # Niwari adapter client (one client of the generic core). It can
@@ -24,5 +24,5 @@ capabilities = ["deploy", "rollback", "unit.control", "jobs.read", "secrets.admi
 # or delete secret values.
 [[caller]]
 name = "niwari"
-token_file = "~/.config/unitgate/niwari.token"
+token_file = "~/.config/niwamon/niwari.token"
 capabilities = ["deploy", "rollback", "jobs.read"]

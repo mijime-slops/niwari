@@ -15,7 +15,7 @@ func TestManifestValidation(t *testing.T) {
 			Build: []string{"go", "build", "./..."}, Unit: "app.service",
 			Units: []string{"app-worker.service"}, Operations: []string{"restart", "start", "stop", "status"},
 			HealthURL: "http://127.0.0.1:8080/healthz", Rollback: "git",
-			EnvFile: "/home/user/.local/share/unitgate/rendered/app.env",
+			EnvFile: "/home/user/.local/share/niwamon/rendered/app.env",
 			Secrets: []SecretRef{{Env: "APP_API_KEY", Name: "app/API_KEY"}},
 		}
 	}

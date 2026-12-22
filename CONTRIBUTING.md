@@ -1,70 +1,36 @@
 # Contributing to Niwari
 
-Thanks for considering a contribution. Niwari is a small single-host Go
-gateway; changes should stay consistent with its boundaries: tailnet-only
-deployment, per-user/per-service containers, explicit permissions, and human
-approval for production deployment.
+Keep changes consistent with Niwari's boundaries: single-host tailnet gateway, per-user/per-service containers, explicit permissions, and human approval for production changes.
 
-## Development setup
+## Development
 
-- Linux
-- Go 1.26+ (the repository pins tool versions in `.mise.toml`; run `mise install` if you use mise)
-- Podman for optional integration tests
-- `golangci-lint` and `lefthook` (installed by `mise install`)
+Prerequisites: Linux, Go 1.26+ (tool versions pinned in `.mise.toml`; run `mise install` if using mise), optional Podman for integration tests, and `golangci-lint` + `lefthook` from mise.
 
 ```bash
-make build       # builds static bin/niwari, bin/niwac, and bin/unitgate
-make hooks       # optional: installs pre-commit/pre-push Git hooks
-make test        # go test ./...
-make lint        # golangci-lint run ./...
-make check       # lint + test
-```
-
-Useful checks while developing:
-
-```bash
+make build   # static bin/niwari, bin/niwac, bin/niwamon
+make hooks   # optional pre-commit/pre-push hooks
+make test    # go test ./...
+make lint    # golangci-lint run ./...
+make check   # lint + test
+make fmt
 go vet ./...
 go test -race ./...
-make fmt
 ```
 
-Podman integration tests are opt-in and require local images:
+Podman integration tests are opt-in:
 
 ```bash
 NIWARI_PODMAN_INTEGRATION=1 go test ./internal/runtime ./internal/server -run 'Test(Podman|NiwariPodman)Integration' -v
 NIWARI_DSH_PODMAN_INTEGRATION=1 go test ./internal/runtime ./internal/server -run 'Test(DSH|NiwariDSH)PodmanIntegration' -v
 ```
 
-Do not commit real credentials, hostnames, IP addresses, or personal paths.
-Use placeholders such as `niwari.example.ts.net`, `example` usernames, and
-`/home/you/...` in documentation and examples.
+Never commit credentials, real hostnames/IPs, or personal paths; use placeholders such as `niwari.example.ts.net`, `example` users, and `/home/you/...`.
 
 ## Pull requests
 
-- Keep changes focused and explain the motivation and behavior change.
-- Add or update tests for behavior changes, especially around permissions,
-  container/runtime configuration, transfer paths, and deployment approval.
-- Update the documentation when user-visible behavior, configuration, or
-  operational steps change. Start at [README.md](README.md), and update the
-  focused file under [docs/](docs/) ([setup](docs/setup.md),
-  [configuration](docs/configuration.md), [operations](docs/operations.md),
-  [security](docs/security.md), [deploy](docs/deploy.md),
-  [development](docs/development.md), or
-  [niwac-secret-proxy](docs/niwac-secret-proxy.md)), plus
-  [deploy/README.md](deploy/README.md) or
-  [deploy/unitgate/README.md](deploy/unitgate/README.md) when deployment
-  assets change. Documentation is maintained in English; UI translations live
-  in `internal/server/i18n.go` and are separate. Keep development commands and
-  test instructions in sync with [docs/development.md](docs/development.md).
-- Run `make check` and the relevant tests before opening a pull request.
-- Do not include unrelated refactors or generated artifacts.
+- Stay focused; explain motivation and behavior changes.
+- Add/update tests for permissions, runtime/container config, transfer paths, and deployment approval.
+- Update affected docs: [README.md](README.md), [docs/setup.md](docs/setup.md), [docs/configuration.md](docs/configuration.md), [docs/operations.md](docs/operations.md), [docs/security.md](docs/security.md), [docs/deploy.md](docs/deploy.md), [docs/migration.md](docs/migration.md), [docs/development.md](docs/development.md), [docs/niwac-secret-proxy.md](docs/niwac-secret-proxy.md), [deploy/README.md](deploy/README.md), or [deploy/niwamon/README.md](deploy/niwamon/README.md). Docs are English; UI translations live in `internal/server/i18n.go`.
+- Run `make check` and relevant tests before opening a PR; keep changes unrelated to the PR out.
 
-## Security
-
-Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md),
-not in a public issue or pull request.
-
-## License
-
-By contributing, you agree that your contributions are licensed under the MIT
-License in [LICENSE](LICENSE).
+Report vulnerabilities privately per [SECURITY.md](SECURITY.md). By contributing, you license your work under [LICENSE](LICENSE) (MIT).

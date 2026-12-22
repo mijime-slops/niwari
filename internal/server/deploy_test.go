@@ -57,7 +57,7 @@ func newFakeDeployer(t *testing.T) *fakeDeployer {
 	}
 	mux := http.NewServeMux()
 	authCheck := func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Header.Get("X-Unitgate-Caller") != "niwari" || r.Header.Get("X-Unitgate-Token") != f.token {
+		if r.Header.Get("X-Niwamon-Caller") != "niwari" || r.Header.Get("X-Niwamon-Token") != f.token {
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid caller credentials"})
 			return false

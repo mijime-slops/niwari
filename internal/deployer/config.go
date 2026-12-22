@@ -65,24 +65,24 @@ func defaultRuntimeDir() string {
 
 func defaultDataDir() string {
 	if v := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); v != "" {
-		return filepath.Join(v, "unitgate")
+		return filepath.Join(v, "niwamon")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "share", "unitgate")
+	return filepath.Join(home, ".local", "share", "niwamon")
 }
 
 func defaultConfigDir() string {
 	if v := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); v != "" {
-		return filepath.Join(v, "unitgate")
+		return filepath.Join(v, "niwamon")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "unitgate")
+	return filepath.Join(home, ".config", "niwamon")
 }
 
 // DefaultConfig returns the built-in paths for the host user.
 func DefaultConfig() Config {
 	return Config{
-		Socket:       filepath.Join(defaultRuntimeDir(), "unitgate", "unitgate.sock"),
+		Socket:       filepath.Join(defaultRuntimeDir(), "niwamon", "niwamon.sock"),
 		StateDir:     defaultDataDir(),
 		ServicesDir:  filepath.Join(defaultConfigDir(), "services"),
 		SystemctlBin: "systemctl",
@@ -90,10 +90,10 @@ func DefaultConfig() Config {
 }
 
 func defaultConfigPath() string {
-	if v := strings.TrimSpace(os.Getenv("UNITGATE_CONFIG")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("NIWAMON_CONFIG")); v != "" {
 		return expandHome(v)
 	}
-	return filepath.Join(defaultConfigDir(), "unitgate.toml")
+	return filepath.Join(defaultConfigDir(), "niwamon.toml")
 }
 
 // ConfigPathOrDefault returns the config path a CLI invocation should use.
@@ -104,7 +104,7 @@ func ConfigPathOrDefault(path string) string {
 	return defaultConfigPath()
 }
 
-// LoadConfig loads unitgate.toml, resolves defaults, validates callers and
+// LoadConfig loads niwamon.toml, resolves defaults, validates callers and
 // reads their token files (0600 or stricter). Token values are never logged.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()

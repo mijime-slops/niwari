@@ -20,7 +20,7 @@ type recordedExec struct {
 }
 
 func TestSelfUpdaterDetectsChangedExecutable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "unitgate")
+	path := filepath.Join(t.TempDir(), "niwamon")
 	writeFile(t, path, "v1", 0o700)
 	updater, err := NewSelfUpdater(path, nil)
 	if err != nil {
@@ -36,8 +36,8 @@ func TestSelfUpdaterDetectsChangedExecutable(t *testing.T) {
 		return nil
 	}
 
-	argv := []string{"unitgate", "serve", "--config", "test.toml"}
-	env := []string{"UNITGATE_TEST=1"}
+	argv := []string{"niwamon", "serve", "--config", "test.toml"}
+	env := []string{"NIWAMON_TEST=1"}
 	changed, err := updater.Update(argv, env)
 	if err != nil || changed || len(calls) != 0 {
 		t.Fatalf("unchanged executable: changed=%v err=%v calls=%v", changed, err, calls)
@@ -60,7 +60,7 @@ func TestSelfUpdaterDetectsChangedExecutable(t *testing.T) {
 }
 
 func TestSelfUpdaterExecFailureKeepsBaseline(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "unitgate")
+	path := filepath.Join(t.TempDir(), "niwamon")
 	writeFile(t, path, "v1", 0o700)
 	updater, err := NewSelfUpdater(path, nil)
 	if err != nil {
@@ -75,7 +75,7 @@ func TestSelfUpdaterExecFailureKeepsBaseline(t *testing.T) {
 	writeFile(t, path, "v2", 0o700)
 
 	for i := 0; i < 2; i++ {
-		changed, err := updater.Update([]string{"unitgate", "serve"}, []string{"A=1"})
+		changed, err := updater.Update([]string{"niwamon", "serve"}, []string{"A=1"})
 		if !changed || !errors.Is(err, execErr) {
 			t.Fatalf("attempt %d: changed=%v err=%v", i, changed, err)
 		}
@@ -86,7 +86,7 @@ func TestSelfUpdaterExecFailureKeepsBaseline(t *testing.T) {
 }
 
 func TestSelfUpdaterReportsMissingExecutable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "unitgate")
+	path := filepath.Join(t.TempDir(), "niwamon")
 	writeFile(t, path, "v1", 0o700)
 	updater, err := NewSelfUpdater(path, nil)
 	if err != nil {
@@ -100,7 +100,7 @@ func TestSelfUpdaterReportsMissingExecutable(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := updater.Update([]string{"unitgate", "serve"}, nil)
+	changed, err := updater.Update([]string{"niwamon", "serve"}, nil)
 	if err == nil || changed || execCalled {
 		t.Fatalf("missing executable: changed=%v execCalled=%v err=%v", changed, execCalled, err)
 	}
@@ -118,13 +118,13 @@ func TestSelfUpdaterRealExecReplacesProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		env := append(os.Environ(), "NIWARI_SELFUPDATE_ENV=kept")
-		changed, err := updater.Update([]string{"unitgate", "serve", "--config", "test.toml"}, env)
+		changed, err := updater.Update([]string{"niwamon", "serve", "--config", "test.toml"}, env)
 		t.Fatalf("real exec returned: changed=%v err=%v", changed, err)
 		return
 	}
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, "fake-unitgate")
+	path := filepath.Join(dir, "fake-niwamon")
 	marker := filepath.Join(dir, "marker")
 	writeFile(t, path, "#!/bin/sh\nexit 99\n", 0o700)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSelfUpdaterRealExecReplacesProcess$", "-test.count=1")
@@ -147,7 +147,7 @@ func TestSelfUpdaterRealExecReplacesProcess(t *testing.T) {
 
 func TestIdleSelfUpdateWaitsForJobThenExecs(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "fake-unitgate")
+	path := filepath.Join(dir, "fake-niwamon")
 	started := filepath.Join(dir, "build-started")
 	writeFile(t, path, "v1", 0o700)
 	build := []string{"/bin/sh", "-c",
@@ -167,8 +167,8 @@ func TestIdleSelfUpdateWaitsForJobThenExecs(t *testing.T) {
 		}
 		return nil
 	}
-	argv := []string{"unitgate", "serve", "--config", "test.toml"}
-	env := []string{"UNITGATE_TEST=1"}
+	argv := []string{"niwamon", "serve", "--config", "test.toml"}
+	env := []string{"NIWAMON_TEST=1"}
 	startSelfUpdateLoop(t, h.engine, updater, argv, env)
 
 	h.makeBranch("feature/self-update", map[string]string{"x.txt": "x\n"}, "self update")
@@ -210,7 +210,7 @@ func TestIdleSelfUpdateWaitsForJobThenExecs(t *testing.T) {
 }
 
 func TestIdleSelfUpdateExecFailureKeepsProcessAndRetries(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "fake-unitgate")
+	path := filepath.Join(t.TempDir(), "fake-niwamon")
 	writeFile(t, path, "v1", 0o700)
 	h := newTestHarness(t, harnessOptions{})
 	updater, err := NewSelfUpdater(path, nil)
@@ -224,7 +224,7 @@ func TestIdleSelfUpdateExecFailureKeepsProcessAndRetries(t *testing.T) {
 		calls <- recordedExec{argv0: argv0, argv: argv, env: env}
 		return errors.New("exec denied")
 	}
-	startSelfUpdateLoop(t, h.engine, updater, []string{"unitgate", "serve"}, []string{"UNITGATE_TEST=1"})
+	startSelfUpdateLoop(t, h.engine, updater, []string{"niwamon", "serve"}, []string{"NIWAMON_TEST=1"})
 
 	writeFile(t, path, "v2", 0o700)
 	h.makeBranch("feature/first", map[string]string{"a.txt": "a\n"}, "first")
@@ -278,7 +278,7 @@ func TestIdleSelfUpdateRunsAfterFailedJob(t *testing.T) {
 	writeFile(t, failFile, "1", 0o600)
 	build := []string{"/bin/sh", "-c", "if [ -f " + shellQuote(failFile) + " ]; then echo broken >&2; exit 1; fi; echo ok"}
 	h := newTestHarness(t, harnessOptions{build: build})
-	path := filepath.Join(t.TempDir(), "fake-unitgate")
+	path := filepath.Join(t.TempDir(), "fake-niwamon")
 	writeFile(t, path, "v1", 0o700)
 	updater, err := NewSelfUpdater(path, nil)
 	if err != nil {
@@ -289,7 +289,7 @@ func TestIdleSelfUpdateRunsAfterFailedJob(t *testing.T) {
 		calls <- recordedExec{argv0: argv0, argv: argv, env: env}
 		return nil
 	}
-	startSelfUpdateLoop(t, h.engine, updater, []string{"unitgate", "serve"}, []string{"UNITGATE_TEST=1"})
+	startSelfUpdateLoop(t, h.engine, updater, []string{"niwamon", "serve"}, []string{"NIWAMON_TEST=1"})
 
 	writeFile(t, path, "v2", 0o700)
 	h.makeBranch("feature/fail", map[string]string{"x.txt": "x\n"}, "fail")

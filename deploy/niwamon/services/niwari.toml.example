@@ -1,4 +1,4 @@
-# Service manifest: copy to ~/.config/unitgate/services/niwari.toml
+# Service manifest: copy to ~/.config/niwamon/services/niwari.toml
 # The filename must match the service name.
 
 name = "niwari"
@@ -12,9 +12,9 @@ test = ["go", "test", "./..."]
 # Fixed argv, never supplied by API callers. Keep this a direct toolchain
 # command rather than a repository script. This bypasses the Makefile, so set
 # CGO_ENABLED=0 explicitly for static binaries. Build all three commands,
-# including bin/unitgate: unitgate re-execs itself after an idle job finishes
+# including bin/niwamon: niwamon re-execs itself after an idle job finishes
 # when its on-disk binary changed.
-build = ["env", "CGO_ENABLED=0", "go", "build", "-o", "bin/", "./cmd/niwari", "./cmd/unitgate", "./cmd/niwac"]
+build = ["env", "CGO_ENABLED=0", "go", "build", "-o", "bin/", "./cmd/niwari", "./cmd/niwamon", "./cmd/niwac"]
 unit = "niwari.service"
 health_url = "http://127.0.0.1:8080/healthz"
 health_timeout = "30s"
@@ -23,15 +23,15 @@ build_timeout = "10m"
 restart_timeout = "60s"
 rollback = "git"
 operations = ["restart", "start", "stop", "status"]
-env_file = "~/.local/share/unitgate/rendered/niwari.env"
+env_file = "~/.local/share/niwamon/rendered/niwari.env"
 
 # Non-secret variables written into the rendered EnvironmentFile.
 [env]
-NIWARI_DEPLOY_SOCKET = "/run/user/1000/unitgate/unitgate.sock"
-NIWARI_DEPLOY_TOKEN_FILE = "/home/you/.config/unitgate/niwari.token"
+NIWARI_DEPLOY_SOCKET = "/run/user/1000/niwamon/niwamon.sock"
+NIWARI_DEPLOY_TOKEN_FILE = "/home/you/.config/niwamon/niwari.token"
 
 # Secret references. Each name is created by:
-#   unitgate secret import-env --file ~/.config/niwari/gateway.env --prefix niwari/
+#   niwamon secret import-env --file ~/.config/niwari/gateway.env --prefix niwari/
 # Only the referenced values are injected into the rendered env file (0600)
 # immediately before systemctl restart; API/status/logs never return them.
 [[secret]]

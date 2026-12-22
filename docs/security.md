@@ -1,106 +1,31 @@
 # Security, boundaries, RBAC, and audit
 
-This document describes the intended deployment model, trust boundaries,
-security assumptions and limitations, the permission/RBAC model, audit
-behavior, and the `unitgate` threat model. For private vulnerability
-reporting, see [SECURITY.md](../SECURITY.md). The secret-injecting proxy's
-security assumptions are in
-[niwac-secret-proxy.md](niwac-secret-proxy.md#security-assumptions-and-limitations).
+Intended deployment model, trust boundaries, assumptions/limitations, permission/RBAC model, audit behavior, and the `niwamon` threat model. Private reporting: [SECURITY.md](../SECURITY.md). Secret-proxy assumptions: [niwac-secret-proxy.md](niwac-secret-proxy.md#security-assumptions-and-limitations).
 
-## Trust boundaries
+## Trust boundaries and assumptions
 
-- **Tailnet and Tailscale Serve** are the boundary between clients and the
-  single-host gateway. Niwari listens on `127.0.0.1` and is published through
-  Tailscale Serve; Tailscale ACLs restrict which users and devices can reach
-  it. Do not expose gateway ports directly to the outside or use Niwari to
-  terminate TLS for internet exposure.
-- **The host Unix user is inside the trust boundary.** Niwari, Podman,
-  `unitgate`, builds, and helper scripts run as the gateway's Unix user. Code
-  execution or file access as that user can read `gateway.env`, `master.key`,
-  `gateway.db`, `unitgate` tokens/state, and repository checkouts.
-- **Rootless Podman containers** isolate each user's service instance from
-  the host home directory and from other users' containers, but containers
-  share the host kernel. If you handle hostile external users, consider
-  gVisor, Kata, microVMs, or similar.
-- **Host directories explicitly mounted into containers** are outside that
-  isolation: writable `[[service.mount]]` directories can be modified by the
-  container, and `NIWARI_SHARED_DIR` is mounted read-only into every user's
-  containers (never put secrets there). Mounting the same host directory into
-  multiple users or services shares that scope (self-hosting shares a working
-  tree this way).
-- **Backend services** such as dsh are owner-privileged services with agent
-  code execution and network access. Do not treat Niwari's authentication and
-  read-only root filesystem as the only boundary. Logout, user disabling, and
-  Niwari session expiry also disconnect established WebSockets.
-- **Secrets and production changes** are guarded by RBAC, approval, audit,
-  and redaction: secret values are never shown after registration; deployment
-  is limited to manifest-approved units and operations through the fixed
-  `unitgate` menu and requires human approval for member requests. See
-  [Permissions and roles](#permissions-and-roles),
-  [Audit log](#audit-log), [niwac-secret-proxy.md](niwac-secret-proxy.md),
-  and [deploy.md](deploy.md).
-
-## Security assumptions
-
-- Use only within a tailnet
-- Restrict exposure with Tailscale ACLs
-- Do not expose gateway ports directly to the outside
-- Do not expose the Podman API socket to the network
-- Backend containers are published only on random `127.0.0.1` ports
-- Do not pass the host Docker/Podman socket into user containers
-- Only the configured shared directory is mounted read-only from the host
-- Use rootless Podman
-- Back up `master.key` and `gateway.db`
-
-Rootless Podman is isolated from host root, but containers share the host
-kernel. If you handle hostile external users, consider moving to gVisor,
-Kata, microVMs, or similar.
-
-dsh is an owner-privileged service with agent code execution and network
-access. Do not treat Niwari's authentication and read-only root filesystem as
-the only boundary. Logout, user disabling, and Niwari session expiry also
-disconnect established WebSockets.
+- **Tailnet + Tailscale Serve** bound clients to the single-host gateway; Niwari listens on `127.0.0.1`. Restrict exposure with Tailscale ACLs; never expose gateway ports to the internet or use Niwari for internet TLS.
+- **Host Unix user is inside the trust boundary**: Niwari, Podman, `niwamon`, builds, and helper scripts run as the gateway Unix user. Code execution/file access as that user can read `gateway.env`, `master.key`, `gateway.db`, `niwamon` tokens/state, and repository checkouts.
+- **Rootless Podman containers** isolate each user/service from the host home and other users' containers but share the host kernel. For hostile external users consider gVisor, Kata, microVMs, or similar. Keep the Podman API socket off the network; backend containers publish only random `127.0.0.1` ports; never pass the host Podman socket into user containers.
+- **Explicit host mounts** escape that isolation: writable `[[service.mount]]` dirs can be modified by the container; `NIWARI_SHARED_DIR` is mounted read-only into every user's containers (never put secrets there). Mounting the same host dir into multiple users/services shares that scope (self-hosting shares a worktree this way).
+- **Backend services** (e.g. dsh) are owner-privileged with code execution and network access; authentication and read-only root are not the only boundary. Logout, user disabling, and session expiry disconnect established WebSockets.
+- **Secrets and production changes** are guarded by RBAC, approval, audit, and redaction: values are never shown after registration; deployment is limited to manifest-approved units/operations through the fixed `niwamon` menu and requires human approval for member requests ([Permissions and roles](#permissions-and-roles), [Audit log](#audit-log), [niwac-secret-proxy.md](niwac-secret-proxy.md), [deploy.md](deploy.md)).
+- Operational assumptions: use only within a tailnet; restrict access with ACLs; use rootless Podman; only the configured shared dir is mounted read-only; back up `master.key` and `gateway.db`.
 
 ## Limitations
 
-- Built-in defaults are OpenCode and DeepSeek Harness. Add arbitrary
-  basic/token services such as Hermes Agent via `services.toml`. Services
-  with `kind = "proxy"` and no container can also be defined (the Otari
-  dashboard is added automatically when the LLM backend is otari)
-- Permissions are operation-level. Built-in roles are `admin` / `member`;
-  custom roles and per-user `allow` / `deny` overrides are supported (deny
-  wins). Per-service access control via `roles` is also available (both proxy
-  and container services)
-- Email delivery, SSO, and SCIM are not supported
-- Single-host SQLite/Podman architecture
-- Container disk usage depends on Podman volumes
-- Administrators can start, stop, delete, and view all services for all users
-- Setup URLs and dsh launch URLs appear in query strings, so be careful with
-  history and logs
-
-Additional deployment-integration limitations are documented in
-[deploy/unitgate/README.md](../deploy/unitgate/README.md#known-limitations).
+- Defaults are OpenCode and DeepSeek Harness; arbitrary basic/token services such as Hermes Agent are added via `services.toml`. `kind = "proxy"` services without containers are supported (Otari dashboard added automatically for backend `otari`).
+- Permissions are operation-level. Built-in roles `admin`/`member`; custom roles and per-user `allow`/`deny` overrides (deny wins); per-service `roles` access control for proxy and container services.
+- No email delivery, SSO, or SCIM. Single-host SQLite/Podman architecture; disk usage depends on Podman volumes.
+- Administrators can start/stop/delete/view all services for all users.
+- Setup URLs and dsh launch URLs appear in query strings; be careful with history and logs.
+- Deployment-integration limitations: [deploy/niwamon/README.md](../deploy/niwamon/README.md#known-limitations).
 
 ## Permissions and roles
 
-Authorization is decided solely by server-side **permissions**. The UI only
-hides operations you cannot perform; the same check runs at every entry
-point: API, proxy, and screens. The default is deny, and only explicitly
-permitted operations pass.
+Authorization is solely server-side permissions; UI only hides disallowed operations and the same check runs for APIs, proxies, and screens. Default deny; only explicitly permitted operations pass.
 
-### Resolution order
-
-1. **Roles** — Combine the permissions of the user's default role
-   (`users.role`, `admin` / `member`) and any assigned additional roles
-   (multiple allowed)
-2. **Per-user allow** — `allow` adds one permission
-3. **Per-user deny** — `deny` removes a permission and takes precedence over
-   roles and allows
-
-Deny always wins. Unknown values outside the catalog are ignored, so stale
-rows can never widen access.
-
-### Permission list
+Resolution order: (1) combine permissions of default role (`users.role`, `admin`/`member`) and assigned additional roles; (2) per-user `allow` adds one permission; (3) per-user `deny` removes one and wins over roles/allows. Unknown catalog values are ignored so stale rows cannot widen access.
 
 | Permission | Operation |
 |---|---|
@@ -109,7 +34,7 @@ rows can never widen access.
 | `deploy.execute` | Direct deployment |
 | `deploy.rollback` | Rollback |
 | `logs.view` | View audit logs, deploy jobs, and logs |
-| `transfer.list` | List transfer files and open the transfer screen |
+| `transfer.list` | List transfer files/open transfer screen |
 | `transfer.upload` | Upload transfer files |
 | `transfer.download` | Download transfer files |
 | `transfer.delete` | Delete transfer files |
@@ -117,182 +42,86 @@ rows can never widen access.
 | `instance.start` | Start instances |
 | `instance.stop` | Stop instances |
 | `instance.delete` | Delete instances |
-| `instance.access` | View another user's container on their behalf (view-as) |
-| `user.read` | View the user list and details |
+| `instance.access` | View another user's container (view-as) |
+| `user.read` | View user list/details |
 | `user.manage` | Create users, issue setup URLs, enable/disable/delete users |
-| `role.manage` | Manage roles, assign roles to users, and set per-user overrides |
-| `secret.read` | View registered secret names, metadata and provenance (never values) |
-| `secret.update` | Register/overwrite, disable/enable, and approve uses of your own registered secrets; with per-user grants, self-service |
-| `secret.delete` | Delete your own registered secrets |
-| `secret.admin` | Administrator capability: register, disable/enable and delete secrets for another user, and view/decide all pending proxy approvals. Never reveals values |
+| `role.manage` | Manage roles, assign roles, set per-user overrides |
+| `secret.read` | View secret names/metadata/provenance (never values) |
+| `secret.update` | Register/overwrite, enable/disable, approve owns secrets; per-user grants self-service |
+| `secret.delete` | Delete own secrets |
+| `secret.admin` | Admin: manage/disable/enable/delete others' secrets, view/decide all pending approvals; never reveals values |
 | `service.open` | Use home service cards and the proxy |
 
-`deploy.*` is used by the deployment integration. `secret.read` /
-`secret.update` / `secret.delete` control a user's **own** secrets in the
-`/niwari/home/secrets` screen; `secret.admin` lets an administrator manage
-secrets on another account's detail page, see all pending approvals at
-`/niwari/admin/approvals`, and decide them there. The default `member` role
-does not include any `secret.*` permission (keeping existing role semantics),
-so an administrator must grant them explicitly before a member can
-self-register secrets. The initial environment-variable screen
-`/niwari/home/env` is self-service for every authenticated user and needs no
-`secret.*` grant. The `unitgate` secret store remains separate and is not
-exposed to the Niwari adapter.
+`deploy.*` powers deployment integration. `secret.read`/`update`/`delete` control a user's own secrets at `/niwari/home/secrets`; `secret.admin` lets an admin manage another account's secrets, see/decide all pending approvals at `/niwari/admin/approvals`. Default `member` has no `secret.*`; grant explicitly for member self-service. `/niwari/home/env` is self-service for any authenticated user and needs no `secret.*`. The `niwamon` secret store is separate and never exposed to the Niwari adapter.
 
 ### Built-in roles (migration)
 
-Two built-in roles are created at startup. Existing users' `users.role` values
-are not changed and are resolved as their default role, so **existing users'
-permissions neither widen nor narrow**. `user_roles` is not backfilled.
+Created at startup; existing `users.role` values are unchanged and resolved as default role, so existing permissions neither widen nor narrow. `user_roles` is not backfilled.
 
 | Role | Contents | Editing |
 |---|---|---|
-| `admin` | All permissions (wildcard `*`) | Cannot be changed or deleted. Automatically includes permissions added in the future |
-| `member` | `deploy.request`, `transfer.*`, `shell.exec`, `service.open` | Only permissions are editable. Cannot be deleted |
+| `admin` | All permissions (wildcard `*`) | Cannot change/delete; automatically includes future permissions |
+| `member` | `deploy.request`, `transfer.*`, `shell.exec`, `service.open` | Only permissions editable; cannot delete |
 
-`member`'s initial permissions are exactly what members could do before roles
-existed (transfer, shell, service use), plus deployment requests, which the
-deployment integration previously allowed for every user. It does not include
-administrative operations.
+`member` matches pre-role abilities (transfer, shell, service use) plus deployment requests (previously allowed for every user), and no admin ops.
 
 ### Admin pages
 
-- `/niwari/admin` — Summary rows for users (`user.read` / `user.manage` /
-  `role.manage`), roles (`role.manage`), approvals (`secret.admin`), deploy
-  (`logs.view` / deploy permissions), and the audit log (`logs.view`). Each
-  section is shown according to permissions
-- `/niwari/admin/users` — User list with create form (`user.manage`), opening
-  `/niwari/admin/users/<id>` for account state, role and per-user permission
-  overrides, budget overrides, instance actions, passkey-free credential reset
-  via one-time setup URLs, and user secrets/env deletion according to
-  permissions
-- `/niwari/admin/audit` — Audit log view (`logs.view`)
-- `/niwari/admin/approvals` — All pending secret-proxy approvals with
-  approve/reject controls (`secret.admin`). The home screen
-  `/niwari/home/secrets` shows only the caller's own pending approvals and
-  decisions, even for `secret.admin`
-- `/niwari/admin/roles` — Role list summary rows. Create at
-  `/niwari/admin/roles/new`, edit name, description, and permissions
-  (searchable collapsible groups) at `/niwari/admin/roles/<id>`, and delete
-  custom roles
-- `/niwari/admin/deploy` — Global deployment controls (start/rollback) and
-  every requester's requests and jobs, with job details at
-  `/niwari/admin/deploy/jobs/<id>`. `/niwari/home/deploy` only offers the
-  caller's own request form, requests, and owned job details at
-  `/niwari/home/deploy/jobs/<id>`
+- `/niwari/admin`: summary rows for users (`user.read`/`user.manage`/ `role.manage`), roles (`role.manage`), approvals (`secret.admin`), deploy (`logs.view`/deploy permissions), audit (`logs.view`), each per permission.
+- `/niwari/admin/users`: list/create (`user.manage`); `/niwari/admin/users/<id>` for account state, role/per-user overrides, budget overrides, instance actions, passkey-free credential reset via one-time setup URLs, secret/env deletion per permissions.
+- `/niwari/admin/audit` (`logs.view`), `/niwari/admin/approvals` (`secret.admin`; home `/niwari/home/secrets` shows only caller's own pending/decisions even for `secret.admin`).
+- `/niwari/admin/roles`: list summary; `/new` create, `/<id>` edit name, description, permissions (searchable collapsible groups), delete custom roles (`role.manage`).
+- `/niwari/admin/deploy`: global controls/requests/jobs with job details at `/niwari/admin/deploy/jobs/<id>`; `/niwari/home/deploy` only caller's request form/requests/own job details at `/niwari/home/deploy/jobs/<id>`.
+- Built-in `admin` is read-only; `member` only allows editing permissions; custom roles managed by `role.manage`.
 
-The built-in `admin` is read-only, and `member` allows editing permissions
-only. Custom roles are managed by users with `role.manage`.
-
-### Protecting administrative permissions
-
-- Changes that remove the last `role.manage` holder (default role change, role
-  deletion, user disable/delete) are rejected
-- Changes that remove your own `role.manage` are rejected even if another
-  administrator exists
-- Instance operations such as `instance.start` are limited to your own
-  instances unless you have `user.read`
+Protecting administrative permissions: changes removing the last `role.manage` holder (default role change, role deletion, user disable/delete) are rejected; removing your own `role.manage` is rejected even if another admin exists; instance operations like `instance.start` are self-only unless you have `user.read`.
 
 ### Mapping to the deployment integration
-
-The deployment screen also authorizes through this mechanism.
 
 | Entry point | Permission |
 |---|---|
 | `GET /niwari/home/deploy` | `deploy.request` (own requests/jobs only) |
 | `POST /niwari/home/deploy/requests` | `deploy.request` |
-| `GET /niwari/home/deploy/jobs/{id}` | `deploy.request` and the job must belong to the caller's own request |
-| `GET /niwari/admin/deploy` and `GET /niwari/admin/deploy/jobs/{id}` | `logs.view` / `deploy.approve` / `deploy.execute` / `deploy.rollback` (global view) |
-| Approve / reject on `/niwari/admin/deploy/requests/{id}/approve` or `/reject` | `deploy.approve` |
-| Direct deployment `POST /niwari/admin/deploy` | `deploy.execute` |
+| `GET /niwari/home/deploy/jobs/{id}` | `deploy.request` + job belongs to caller's request |
+| `GET /niwari/admin/deploy`, `/niwari/admin/deploy/jobs/{id}` | `logs.view` / `deploy.approve` / `deploy.execute` / `deploy.rollback` (global) |
+| Approve/reject `POST /niwari/admin/deploy/requests/{id}/approve` or `/reject` | `deploy.approve` |
+| Direct deploy `POST /niwari/admin/deploy` | `deploy.execute` |
 | Rollback `POST /niwari/admin/deploy/rollback` | `deploy.rollback` |
-| `GET /niwari/deploy/api/requests`, `/niwari/deploy/api/requests/{id}`, `/niwari/deploy/api/jobs/{id}`, `/logs` | Existing API permissions (unchanged paths) |
+| `GET /niwari/deploy/api/requests`, `/requests/{id}`, `/jobs/{id}`, `/logs` | Existing API permissions (paths unchanged) |
 
 ## Audit log
 
-- Permission changes are recorded as `role_create` / `role_update` /
-  `role_delete` / `user_permissions_update`. `user_permissions_update`
-  records the actor, target user, resulting roles, added/removed permissions,
-  and allow/deny contents in `detail`. Role edits record added/removed
-  permissions in `detail`.
-- CSRF failures record the username, User ID, IP, and path, and also write
-  `csrf_reject` to the audit log. The token itself is never recorded.
-- Secret registration, overwrite, enable/disable, deletion, approval
-  decisions, and proxied secret requests/denials are audited without secret
-  values as described in
-  [niwac-secret-proxy.md](niwac-secret-proxy.md#audit).
-- Initial environment changes record `user_env_update` / `user_env_delete`
-  with the key and target, not the value.
-- Other recorded actions include user lifecycle and session/account events,
-  passkey events (`passkey_registered`, `passkey_deleted`, `passkey_login`),
-  instance lifecycle and retention events (`instance_start`, `instance_stop`,
-  `instance_delete`, `instance_retention_delete`), view-as
-  (`admin_instance_access`, `admin_instance_access_end`), transfer events
-  (`transfer_upload`, `transfer_download`, `transfer_list`,
-  `transfer_delete`), and deployment events (`deploy_start`,
-  `deploy_start_failed`, `deploy_rollback`, `deploy_rollback_failed`,
-  `deploy_request_create`, `deploy_request_approve`,
-  `deploy_request_approve_failed`, `deploy_request_reject`).
-- Audit records never contain secret values, injected headers, file contents,
-  or request bodies.
+- Permission changes: `role_create`/`role_update`/`role_delete`/ `user_permissions_update`; `user_permissions_update` records actor, target, resulting roles, added/removed permissions, and allow/deny in `detail`; role edits record added/removed permissions in `detail`.
+- CSRF failures record username, user ID, IP, path, and write `csrf_reject` to the audit log; the token itself is never recorded.
+- Secret registration/overwrite/enable/disable/delete, approval decisions, and proxied secret requests/denials are audited without values ([niwac-secret-proxy.md](niwac-secret-proxy.md#audit)).
+- Initial env changes: `user_env_update`/`user_env_delete` include key and target, not value.
+- Other actions: user lifecycle and session/account events; passkey (`passkey_registered`, `passkey_deleted`, `passkey_login`); instance lifecycle and retention (`instance_start`, `instance_stop`, `instance_delete`, `instance_retention_delete`); view-as (`admin_instance_access`, `admin_instance_access_end`); transfer (`transfer_upload`, `transfer_download`, `transfer_list`, `transfer_delete`); deployment (`deploy_start`, `deploy_start_failed`, `deploy_rollback`, `deploy_rollback_failed`, `deploy_request_create`, `deploy_request_approve`, `deploy_request_approve_failed`, `deploy_request_reject`).
+- Audit records never contain secret values, injected headers, file contents, or request bodies.
 
-## unitgate threat model
+## niwamon threat model
 
-Assumptions: the agent (for example, Muse) logs in with a Niwari member
-account, runs inside a container, and can modify only its workspace under
-`~/src`. Restrict the agent's reachability to Niwari with Tailscale ACLs. The
-host Unix user (the gateway user) is inside the trust boundary. The generic
-core does not depend on any specific client's authentication scheme.
-
-### Protected
+Assumptions: agent (e.g. Muse) logs in with a Niwari member account, runs in a container, and can modify only its workspace under `~/src`. Restrict agent reachability with Tailscale ACLs. Host gateway Unix user is inside the trust boundary; the generic core does not depend on a specific client's auth scheme.
 
 | Attack/operation | Result |
 |---|---|
-| Agent runs arbitrary commands or arbitrary systemd operations through the API | Not possible. The API accepts only `service`/`branch`/`action`/allowed units; commands, units, and actions are fixed by the host manifest allow-list |
-| start/stop/restart/status of a disallowed unit | Not possible. Units not in `units`/`unit` return 400; actions not in the manifest's `operations` also return 400 |
-| A client without the capability performs unit operations | Not possible. Requires the `unit.control` capability (not granted to the Niwari adapter caller by default) |
-| Agent deploys/rolls back directly | Not possible (member gets 403). The agent can only submit a request, which requires human admin approval |
-| Agent reads secret values through APIs/UI/logs | Not possible. No Niwari role has a secret-read API, and the unitgate `niwari` caller has no secret capabilities. Job logs and audit logs redact values |
-| Agent views other users' requests, jobs, or logs | Not possible (own requests and job status only; others return 404/403) |
-| Agent forces a merge other than into `main` or rewrites history | unitgate only merges the named branch into `target_branch` on a clean working tree. It fast-forwards when possible and otherwise creates a merge commit; conflicts are aborted and leave `target_branch` and the working tree unchanged. Dirty trees or other branches fail. Rollback only resets to a recorded generation. Branch names are validated by regex plus git checks to reject option injection and similar attacks |
-| Agent creates a restart loop | Concurrent deploys/unit operations are mutually exclusive per service/repository. However, a member can create many requests (see limitations below) |
-| Agent reads `gateway.env` | Containers are assumed not to mount the host home directory (Niwari's existing boundary). unitgate's socket/token/state are also under the home directory and invisible to containers |
-| Agent reads plaintext secrets from disk | `secrets.dat` is encrypted. Plaintext secrets remain inside `master.key` and host-user permissions (see below) |
+| Arbitrary commands or systemd operations via API | Not possible; API accepts only `service`/`branch`/`action`/allowed units fixed by host manifest allow-list |
+| start/stop/restart/status of disallowed unit or action | Not possible; units outside `units`/`unit` return 400; actions outside `operations` return 400 |
+| Unit operations without capability | Not possible; requires `unit.control` (not granted to Niwari adapter caller by default) |
+| Agent deploys/rolls back directly | Not possible (member 403); only submits request requiring human approval |
+| Agent reads secret values via APIs/UI/logs | Not possible; no Niwari role has secret-read API and `niwari` caller has no secret capabilities; job/audit logs redact values |
+| Agent views other users' requests/jobs/logs | Not possible; own requests/status only, others 404/403 |
+| Agent forces merge outside `main` or rewrites history | `niwamon` merges named branch into `target_branch` on clean tree only; fast-forwards when possible else merge commit; conflicts abort leaving target/tree unchanged; dirty trees/other branches fail; rollback only resets to recorded generation; branch names validated by regex + git checks to reject option injection |
+| Agent creates restart loop | Concurrent deploys/unit operations mutually exclusive per service/repository; member can still create many requests (see limitations) |
+| Agent reads `gateway.env` | Containers must not mount host home; `niwamon` socket/token/state under home invisible |
+| Agent reads plaintext secrets on disk | `secrets.dat` encrypted; plaintext remains inside `master.key` and host-user permissions |
 
-### Not protected / remaining risks
+Not protected / remaining risks:
 
-- **Compromise of the host Unix user**: unitgate, Niwari, and builds run as
-  the same Unix user. Arbitrary code execution as that user on the host can
-  read `master.key`, `secrets.dat`, token files, and `gateway.env`. The
-  generic core is trusted code outside the container boundary.
-- **Arbitrary build/test execution**: The manifest is trusted 0600 host
-  configuration, but if the `test` or `build` command invokes repository
-  scripts (such as `make`), agent-edited code runs with host user privileges.
-  The sample calls `go test` and `go build` directly. Sandboxing is not
-  implemented.
-- **Approved code contents**: A local branch approved by an administrator is
-  merged (fast-forward or merge commit), tested if configured, built and
-  deployed as-is; conflicting branches abort without changing the target.
-  There is no code review or commit-signature verification in unitgate. An
-  agent can commit an edited worktree directly to a branch; the
-  administrator's approval is the final human gate.
-- **Compromise of the Niwari process or an admin session**: Hijacking an
-  administrator cookie or the Niwari process allows direct deployment. This is
-  separate from the agent's member permissions, but leaking admin privileges
-  crosses the boundary. Leaking another caller token of the generic core
-  allows operations within that token's capabilities.
-- **Use of secrets by the target service**: Injected secrets are of course
-  readable by the target service process. Secrets passed to Niwari user
-  containers (such as per-user LLM keys) are Niwari's responsibility;
-  unitgate only handles the host unit's EnvironmentFile.
-- **Secret value remnants**: `rendered/<service>.env` (0600) keeps old/current
-  values until the next deploy. Updating a secret does not automatically
-  re-render or restart the service. After `secret delete`, the value remains
-  in the file until the next deploy; redeploy or delete the file manually if
-  needed.
-- **Tailscale ACLs**: Restricting which devices and users can reach Niwari is
-  a deployment responsibility. Until an ACL limits agents to Niwari, reachable
-  devices can log in or submit requests as a member (deploy still requires
-  approval).
-- **Audit log integrity**: `audit.jsonl` is append-only with no rotation,
-  signing, or WORM protection. It can be modified by the host Unix user.
+- **Host Unix user compromise**: `niwamon`, Niwari, and builds share the user; arbitrary host-user code reads `master.key`, `secrets.dat`, token files, `gateway.env`. Generic core is trusted code outside the container boundary.
+- **Arbitrary build/test execution**: manifest is trusted 0600 host config, but repository scripts (e.g. `make`) invoked by `test`/`build` run agent-edited code with host-user privileges; sample calls `go test`/`go build` directly. No sandbox.
+- **Approved code contents**: approved local branch is merged, tested, built, deployed as-is; no code review or commit-signature verification in `niwamon`; an agent can commit its edited worktree to a branch; admin approval is the final human gate.
+- **Niwari process/admin session compromise**: hijacked admin cookie or Niwari process allows direct deployment; leaking another generic-core caller token allows operations within that token's capabilities.
+- **Target service uses secrets**: injected secrets are readable by the target service; Niwari passes per-user LLM keys to its containers (`niwamon` only handles the host unit's EnvironmentFile).
+- **Secret value remnants**: `rendered/<service>.env` (0600) keeps old/current values until next deploy; updating a secret does not re-render/restart; after `secret delete`, value remains in file until next deploy (redeploy or delete file manually).
+- **Tailscale ACLs**: restricting devices/users reaching Niwari is a deployment duty; until restricted, reachable devices can log in/submit member requests (deploy still needs approval).
+- **Audit log integrity**: `audit.jsonl` is append-only without rotation, signing, or WORM; modifiable by host Unix user.

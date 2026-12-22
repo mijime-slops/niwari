@@ -1,95 +1,50 @@
 # Operations and user-facing behavior
 
-This document covers the routes and screens of a running Niwari gateway, how
-service switching works, user-facing features, the transfer API, and
-container idle/retention behavior. Permissions and roles are documented in
-[security.md](security.md).
+Routes/screens of a running Niwari gateway, service switching, features, transfer API, and container idle/retention. Permissions/roles: [security.md](security.md).
 
 ## Architecture and routes
 
-```text
-Browser
-  ↓ HTTPS / Tailscale Serve
-Go Gateway (127.0.0.1:8080)
-  ├─ /niwari/*  Niwari itself (login / setup / admin / static)
-  ├─ /          Proxy to default root (OpenCode / Hermes Agent, etc.)
-  ├─ /dsh/      Proxy to DeepSeek Harness
-  ├─ /hermes    Switch default root to Hermes Agent
-  ├─ /otari     Switch default root to the Otari dashboard (admin only)
-  │             ↑ Proxy services without containers forward directly to upstream
-  └─ /tool/     Arbitrary proxy services declared in services.toml
-                      ↓
-              rootless Podman
-              Per-user, per-service container + volume
-                      ↓
-                  Otari / LLM Provider
+```mermaid
+flowchart TD
+  B[Browser] -->|HTTPS / Tailscale Serve| G["Go Gateway (127.0.0.1:8080)"]
+  G --> N["/niwari/* (login/setup/admin/static)"]
+  G --> R["/ proxy to default root (OpenCode / Hermes)"]
+  G --> D["/dsh/ proxy to DeepSeek Harness"]
+  G --> H["/hermes switch default root to Hermes"]
+  G --> O["/otari switch default root to Otari dashboard (admin only)"]
+  G --> P["proxy services without containers forward to upstream"]
+  G --> T["/tool/ arbitrary proxy services from services.toml"]
+  P --> RPM["rootless Podman: per-user, per-service container + /data volume"]
+  T --> RPM
+  RPM --> LLM["Otari / LLM Provider"]
 ```
 
-## Service switching
-
-Niwari is a reverse proxy for HTTP, WebSocket, and SSE traffic. Each user has
-one persistent instance per service (a container and its `/data` volume),
-started on demand. After login, choose a service at `/niwari/home`.
-
-| URL | Service |
+| URL | Screen / service |
 |---|---|
-| `/niwari/home` | Service selection screen |
-| `/niwari/home/settings` | Account settings, initial env/secrets links, passkeys, language, and logout |
-| `/niwari/home/env` | The user's initial environment variables |
-| `/niwari/home/secrets` | The user's secrets and own pending approvals (`secret.read` / `secret.update` / `secret.delete` / `secret.admin`) |
+| `/niwari/home` | Service selection |
+| `/niwari/home/settings` | Account settings, initial env/secrets links, passkeys, language, logout |
+| `/niwari/home/env` | User's initial environment variables |
+| `/niwari/home/secrets` | User's secrets + own pending approvals (`secret.read`/`update`/`delete`/`admin`) |
 | `/niwari/home/files` | File transfer (`transfer.list`) |
-| `/niwari/home/deploy` | The user's own deploy requests and job details (`deploy.request` and related permissions) |
-| `/niwari/login` | Login |
-| `/niwari/setup` | One-time password setup (`?token=...`) |
-| `/niwari/admin` | Admin screen (administrators only) |
-| `/niwari/admin/users` | User list and creation (`user.read` / `user.manage` / `role.manage` / `secret.admin`) |
+| `/niwari/home/deploy` | Own deploy requests + job details (`deploy.request` etc.) |
+| `/niwari/login`, `/niwari/setup` | Login; one-time password setup (`?token=...`) |
+| `/niwari/admin` | Admin summary |
+| `/niwari/admin/users` | User list/create (`user.read`/`user.manage`/`role.manage`/`secret.admin`) |
 | `/niwari/admin/audit` | Audit log (`logs.view`) |
 | `/niwari/admin/approvals` | All pending secret-proxy approvals (`secret.admin`) |
-| `/niwari/admin/roles` | Role list, creation (`/new`), and editing (`/<id>`) (`role.manage`) |
-| `/niwari/admin/deploy` | Global deploy controls, requests and jobs (deploy admin permissions) |
-| `/` | The user's default root service (OpenCode initially) |
-| `/opencode` | Make OpenCode the default root and open `/` |
+| `/niwari/admin/roles` | Role list, `/new`, `/<id>` (`role.manage`) |
+| `/niwari/admin/deploy` | Global deploy controls, requests, jobs |
+| `/` | User's default root service (initially OpenCode) |
+| `/opencode` | Make OpenCode default root and open `/` |
 | `/dsh/` | DeepSeek Harness (dsh) |
-| `/hermes` | Make Hermes Agent the default root and open `/` |
-| `/otari` | Make the Otari dashboard the default root and open `/` (administrators only; added automatically when the LLM backend is otari) |
+| `/hermes` | Make Hermes Agent default root and open `/` |
+| `/otari` | Make Otari dashboard default root and open `/` (admins; auto when LLM backend `otari`) |
 
-Niwari's own screens are grouped under `/niwari/*`; all other paths are
-proxied. Member screens live under `/niwari/home/*` and administrator screens
-under `/niwari/admin/*`. Legacy paths (`/login`, `/home`, `/admin`,
-`/setup?token=...`) redirect to `/niwari/*`, so setup URLs already issued keep
-working.
+Niwari screens live under `/niwari/*`; member screens `/niwari/home/*`, administrator screens `/niwari/admin/*`. Legacy `/login`, `/home`, `/admin`, `/setup?token=...` redirect to `/niwari/*` (issued setup URLs keep working). Retired pre-split `/niwari/` paths return **404** explicitly (no redirect). Preserved endpoints: `/niwari/transfer*`, `/niwari/deploy/api/*`, `/niwari/shell/exec`, `/niwari/passkey/*`, `/niwari/home/secrets`, `/niwari/login`, `/niwari/logout`, `/niwari/setup`, `/niwari/lang`, `/niwari/healthz`, `/niwari/manifest.json`, `/niwari/static/*`. Other authenticated `GET` under `/niwari/` redirect to `/niwari/home`.
 
-Retired pre-split screen paths under `/niwari/` return **404** explicitly (no
-compatibility redirects), so the generic gateway catch-all cannot redirect
-them to `/niwari/home`. Documented endpoints keep their paths:
-`/niwari/transfer*`, `/niwari/deploy/api/*`, `/niwari/shell/exec`,
-`/niwari/passkey/*`, `/niwari/home/secrets`, `/niwari/login`,
-`/niwari/logout`, `/niwari/setup`, `/niwari/lang`, `/niwari/healthz`,
-`/niwari/manifest.json`, and `/niwari/static/*`. Other authenticated `GET`
-requests under `/niwari/` redirect to `/niwari/home`.
-
-**PWA manifest**: `GET /niwari/manifest.json` is served publicly (no login
-required) and every gateway page includes
-`<link rel="manifest" href="/niwari/manifest.json">`. The manifest names the
-app `Niwari`, uses `start_url` `/niwari/home`, `display` `standalone`, and
-serves `niwari-icon-192.png` / `niwari-icon-512.png` from `/niwari/static/`
-(the 512 icon is also declared `maskable`). Niwari does not register its own
-root service worker; the `/sw.js` passthrough below remains.
-
-**Niwari answers `/sw.js`**: root services (such as OpenCode) register a PWA
-Service Worker at `/sw.js`. Because the script is at the root, its scope is
-`/`; left alone, it would override every navigation with the service's SPA
-shell and make `/niwari/admin` and `/niwari/login` unreachable. When a root
-service is defined, Niwari returns a passthrough worker at `/sw.js` that
-intercepts nothing, replacing the service's worker (the only trade-off is
-that the service's offline cache is disabled; online behavior is unchanged).
-
-The OpenCode v2 HTTP API is grouped under `/api/*`. The v1 spellings
-(`/session`, `/global/health`, `/config`) do not exist in v2; **OpenCode
-itself** returns the SPA shell (GET) or 405 (POST). Seeing these responses
-still means the proxy is working normally. Use the following paths to verify
-behavior after login (the integration test `TestNiwariPodmanIntegration`
-checks the same things):
+- **PWA manifest**: public `GET /niwari/manifest.json`; every page includes `<link rel="manifest" href="/niwari/manifest.json">`. Names app `Niwari`, `start_url` `/niwari/home`, `display` `standalone`, icons `niwari-icon-192.png`/`niwari-icon-512.png` from `/niwari/static/` (512 also `maskable`). Niwari registers no root service worker.
+- **`/sw.js`**: when a root service is defined, Niwari returns a passthrough worker that intercepts nothing, preventing a root service's worker (scope `/`) from hiding `/niwari/admin` or `/niwari/login`; trade-off: service offline cache disabled, online behavior unchanged.
+- **OpenCode v2 API**: grouped under `/api/*`; v1 spellings (`/session`, `/global/health`, `/config`) do not exist in v2 — OpenCode returns SPA shell (GET) or 405 (POST), which still confirms proxying works. Verify after login (same checks as `TestNiwariPodmanIntegration`):
 
 | Purpose | Path | Response |
 |---|---|---|
@@ -99,243 +54,92 @@ checks the same things):
 | Config file list | `GET /api/config` | JSON |
 | Project list | `GET /api/project` | JSON |
 
-Unauthenticated access redirects browser navigations to `/niwari/login`, while
-fetch/XHR/curl receive a `401` JSON response instead of HTML.
-
-**Shared root and per-user default**: Multiple services with `path = "/"`
-(root services) can be defined. When a user opens a root service's alias (for
-example `/opencode`), that service is recorded as their default root
-(`users.default_root_service`). Subsequent `/` requests route to that user's
-default root; users without one fall back to the service with
-`root_default = true`. The same user cannot open two root services "at the
-same time"; they switch via aliases (deep links opening the shell of a
-different app after switching is a known limitation).
-
-**Header routing for APIs/automation**: The `X-Niwari-Service: <name>` header
-routes a request to a root service to any enabled basic service (the path is
-forwarded unchanged, path mounts always take precedence,
-`Vary: X-Niwari-Service, Cookie` is set, and the header is not forwarded to
-the backend). Browser navigations cannot attach arbitrary headers, so the UI
-uses aliases and mount paths.
-
-OpenCode, dsh, and Hermes Agent use separate containers, volumes, and
-networks. One user's data is never visible to another user or another
-service.
-
-dsh uses its own launch token and signed cookie in addition to Niwari's login
-authentication. The launch token is reused while the dsh process lives, and
-Niwari performs the token exchange on the user's behalf. The cookie Path is
-isolated to `/dsh/`.
-
-Hermes Agent is added as a root service (its dashboard serves root-absolute
-assets). nginx inside the container validates Niwari's Basic auth and
-forwards to the loopback Hermes dashboard, so Hermes's own login screen does
-not appear. Data is isolated in a per-user, per-service volume like the other
-services.
+- **Auth responses**: unauthenticated browser navigation redirects to `/niwari/login`; fetch/XHR/curl receives JSON `401` (not HTML).
+- **Root/per-user default**: multiple root services (`path = "/"`) may exist. Opening a root alias (e.g. `/opencode`) records it as default root (`users.default_root_service`); subsequent `/` routes there, falling back to the service with `root_default = true`. One user cannot open two root services concurrently; switching via alias is required (deep links to another app's shell after switching are a known limitation).
+- **Header routing**: `X-Niwari-Service: <name>` routes a root-service request to any enabled basic service (path forwarded unchanged, path mounts win, `Vary: X-Niwari-Service, Cookie`, header not forwarded). Browsers cannot set headers on navigation, so UI uses aliases/mounts.
+- **Isolation**: OpenCode, dsh, and Hermes use separate containers, volumes, and networks; one user's data is invisible to other users/services. dsh uses its own launch token/cookie in addition to Niwari auth (token reused while process lives, Niwari exchanges on user's behalf, cookie Path isolated to `/dsh/`). Hermes is a root service; nginx validates Niwari Basic auth and forwards to loopback dashboard, so Hermes' login screen is hidden; data is isolated per user/service volume.
 
 ## Multilingual UI
 
-Niwari's own screens (login, setup, home, admin, error pages, and the control
-panel injected into proxied HTML) support Japanese and English.
-
-- On first access the language is chosen from the browser's
-  `Accept-Language` header, falling back to Japanese when no supported
-  language matches.
-- Choosing Japanese or English from the top-right switcher stores it for one
-  year in the `niwari_lang` cookie.
-- Completion messages and errors for admin operations are also shown in the
-  selected language.
-- Recorded data itself, such as audit-log action names and target IDs, is not
-  translated.
-
-The language switch works as
-`GET /niwari/lang?lang=en&next=/niwari/admin`; `next` accepts only paths under
-`/niwari/`.
+Niwari screens (login, setup, home, admin, errors, injected control panel) support Japanese and English. First access picks from `Accept-Language` (fallback Japanese when no match); top-right switcher stores `niwari_lang` cookie for one year. Admin completion messages/errors use selected language; recorded data (audit action names, target IDs) is not translated. Language switch: `GET /niwari/lang?lang=en&next=/niwari/admin`; `next` accepts only paths under `/niwari/`.
 
 ## Creating users
 
-Password login uses Argon2id password hashing; optional passkeys (WebAuthn)
-are described below. Administrator screens are separate from member screens.
-
-1. Open `/niwari/admin` as an administrator
-2. Create a user with a username and permissions
-3. Hand the displayed one-time setup URL to the user
-4. The user sets their own password
-5. After logging in, open OpenCode or dsh from `/niwari/home`
-
-There is no email delivery. The administrator hands over the setup URL
-directly.
+Password login uses Argon2id hashing; optional passkeys below. Admin screens are separate from member screens. Workflow: (1) administrator opens `/niwari/admin`, creates user with username and permissions; (2) hands over the displayed one-time setup URL; (3) user sets their password; (4) user logs in and opens OpenCode/dsh from `/niwari/home`. There is no email delivery; administrators hand over the setup URL directly.
 
 ## Passkey (WebAuthn) login
 
-Password login remains available; passkeys can be used as an additional login
-method. Logged-in users manage only their own passkeys from `/niwari/home`
-(administrator management of other users' passkeys is out of scope).
+Password login stays available; passkeys are an additional method. Logged-in users manage only their own passkeys at `/niwari/home` (admin management of others' passkeys is out of scope).
 
 ```dotenv
 NIWARI_WEBAUTHN_RPID=niwari.example.ts.net
-# Defaults to "https://" + RPID. Multiple origins are comma-separated.
-# You must set this explicitly when publishing on a port other than 443.
 NIWARI_WEBAUTHN_ORIGINS=https://niwari.example.ts.net:8443
 ```
 
-- If `NIWARI_WEBAUTHN_RPID` is unset, passkeys are completely disabled.
-  `/niwari/passkey/*` returns 404, and no UI appears on the login or home
-  screens
-- If `NIWARI_WEBAUTHN_ORIGINS` is unset, `https://` + RPID is the only allowed
-  origin. **When deploying on a port other than 443, the browser sends an
-  origin containing the port, so you must set that origin explicitly in
-  `NIWARI_WEBAUTHN_ORIGINS`**
-- Registration and deletion require re-entering the current password. Login
-  uses discoverable credentials without entering a username, and
-  UserVerification is required
-- Successful passkey login goes through the same session issuance path as
-  password login and issues the `niwari_session` cookie
-- Audit log records `passkey_registered` / `passkey_deleted` /
-  `passkey_login`
+- `NIWARI_WEBAUTHN_RPID` unset = passkeys completely disabled (`/niwari/passkey/*` 404, no UI on login/home).
+- `NIWARI_WEBAUTHN_ORIGINS` unset defaults to `https://` + RPID only; **on ports other than 443 the browser sends the port, so set the origin explicitly** (comma-separated multiple allowed).
+- Registration/deletion require re-entering current password; login uses discoverable credentials without username and requires UserVerification.
+- Successful login uses the same session issuance as password login and issues `niwari_session`; audit records `passkey_registered`, `passkey_deleted`, `passkey_login`.
 
 ## Viewing another user's container (admin)
 
-In the admin screen, open "Details" for a user row and press "Open" on an
-instance to open that user's container in a new tab with the administrator
-session intact.
+In admin, open "Details" for a user row and "Open" on an instance to view that user's container in a new tab with the administrator session.
 
-- Authorization, CSRF, and auditing stay with the administrator (the actor);
-  only the proxy target becomes the target user's container
-- While viewing, the top of the Niwari screen shows
-  `Viewing <user>'s container as administrator`; "Exit" returns to your own
-  view
-- Disabled target users cannot be opened. A stopped container starts when
-  opened
-- Start and exit are recorded in the audit log as `admin_instance_access` /
-  `admin_instance_access_end`
-- View-as is per session. Other tabs in the same browser also view the target
-  user's container, so exit before returning to your own work
+- Authorization, CSRF, and audit stay with the administrator (actor); only the proxy target changes to the target user's container.
+- Top screen shows `Viewing <user>'s container as administrator`; "Exit" returns to own view.
+- Disabled target users cannot be opened; a stopped container starts on open.
+- Start/exit audited as `admin_instance_access` / `admin_instance_access_end`.
+- View-as is per session: other tabs in the same browser also view the target user's container — exit before returning to your own work.
 
 ## Control panel (injected into proxied HTML)
 
-An icon button is injected at the top center of OpenCode and dsh screens
-(HTML navigations). Pressing it opens a menu with "Service selection",
-"Admin" (administrators only), and "Logout" for all users, plus "Exit
-`<user>`" while in view-as. The icon can be dragged, and its position is
-stored in `localStorage` (shared across services because the origin is the
-same).
+An icon button is injected top-center of OpenCode and dsh screens (HTML navigations). It opens a menu with "Service selection", "Admin" (administrators), and "Logout" for all users, plus "Exit `<user>`" in view-as. The icon can be dragged; position stored in `localStorage` (shared across services via same origin).
 
-- Only `200` responses with `Content-Type: text/html` navigations are
-  targeted. API/JSON/SSE/WebSocket traffic passes through untouched
-- HTML over 4MiB and compressed responses are passed through without
-  injection
-- Because the panel contains the session's CSRF token, injected pages get
-  `Cache-Control: no-store`
-- Disable with `NIWARI_CONTROL_PANEL=false`
-- If a service's CSP forbids inline styles, the panel appears unstyled (links
-  and buttons still work)
+- Targets only `200` responses with `Content-Type: text/html` navigations; API/JSON/SSE/WebSocket pass untouched.
+- HTML over 4MiB and compressed responses pass without injection.
+- Injected pages get `Cache-Control: no-store` because the panel contains the session CSRF token.
+- Disable with `NIWARI_CONTROL_PANEL=false`; if a service's CSP forbids inline styles, the panel appears unstyled (links/buttons still work).
 
-## Transfer file API (/niwari/transfer)
+## Transfer file API (`/niwari/transfer`)
 
-A dedicated transfer API for passing files between an external agent such as
-Muse and an instance. Only the `/data/transfer/` directory inside your own
-instance is exposed (created on upload if missing); the whole workspace is not
-visible through the API. It is intended to replace pasting base64 into
-prompts.
+Exchanges files between an external agent (e.g. Muse) and an instance; only `/data/transfer/` inside your own instance is exposed (created on upload if missing), never the whole workspace. Intended to replace base64 pasting into prompts.
 
 | Endpoint | Method | CSRF | Behavior |
 |---|---|---|---|
-| `/niwari/transfer/<name>` | PUT | Required | Writes the raw request body directly to the file. Overwrites an existing file of the same name |
-| `/niwari/transfer/<name>` | GET | Not required | Download as raw binary (`application/octet-stream`, with Content-Length) |
-| `/niwari/transfer` | GET | Not required | List (JSON) |
-| `/niwari/transfer/<name>` | DELETE | Required | Delete. Returns 404 if missing |
+| `/niwari/transfer/<name>` | PUT | Required | Write raw body directly to file; overwrite same name |
+| `/niwari/transfer/<name>` | GET | No | Download raw binary (`application/octet-stream`, Content-Length) |
+| `/niwari/transfer` | GET | No | List (JSON) |
+| `/niwari/transfer/<name>` | DELETE | Required | Delete; 404 if missing |
 
-- **Authentication**: Same scheme as the shell API (`POST /niwari/shell/exec`).
-  In addition to `niwari_session` cookie session authentication, state-changing
-  PUT/DELETE requests pass the CSRF token in the `X-CSRF-Token` header. Get the
-  token from the `csrf-token` meta tag in the HTML of `/niwari/home`.
-  Unauthenticated requests (like the shell API) get a 303 redirect to the login
-  screen
-- **Instance resolution**: Same rules as the shell API. Only when you have
-  multiple instances and none corresponds to your default root do you specify
-  one with the `?instance_id=` query parameter (another user's instance ID is
-  404)
-- **Size limit**: 100MB per file. Both the Content-Length pre-check and the
-  streaming check return 413. An upload over the limit never corrupts an
-  existing file (it writes to a temporary file and atomically replaces it
-  afterward)
-- **File name rules**: A single path segment only. Empty names, `.`, `..`,
-  slashes (URL-encoded `%2F` is rejected after decoding too), backslashes,
-  control characters, invalid UTF-8, and names over 255 bytes are rejected
-  with 400
-- **List format**: `{"instance_id":"ins_...","files":[{"name":"report.pdf","size":1234,"modified_at":1734048000}, ...]}` (sorted by name)
-- **Browser UI**: Open `/niwari/home/files` from "File transfer" on
-  `/niwari/home` after login to list, upload (select or drag and drop),
-  download, and delete (with confirmation) using the same API
-- **Audit log**: Records `transfer_upload` / `transfer_download` /
-  `transfer_list` / `transfer_delete`. `detail` contains only the file name
-  and size; **file contents are never recorded**
-- Old files are not deleted automatically. Clean up the transfer directory
-  yourself
-- Names starting with a dot (such as `.hidden`) can be uploaded and downloaded
-  but do not appear in the list
+- **Auth**: same as shell API (`POST /niwari/shell/exec`); cookie `niwari_session` plus `X-CSRF-Token` header from the `csrf-token` meta tag on `/niwari/home` for PUT/DELETE. Unauthenticated gets 303 to login.
+- **Instance resolution**: same as shell API; with multiple instances and none matching default root, pass `?instance_id=` (other user's ID = 404).
+- **Size limit**: 100MB per file; Content-Length pre-check and streaming check return 413. Oversize upload writes a temp file/atomic replace, never corrupting an existing file.
+- **File names**: single path segment only; empty, `.`, `..`, slashes (including URL-encoded `%2F` rejected after decoding), backslashes, control chars, invalid UTF-8, and >255 bytes rejected with 400.
+- **List format**: `{"instance_id":"ins_...","files":[{"name":"report.pdf","size":1234,"modified_at":1734048000}, ...]}` sorted by name. Audit records `transfer_upload`/`download`/`list`/`delete` with only file name and size, never contents.
+- **UI**: `/niwari/home/files` ("File transfer" on home) lists, uploads (select or drag/drop), downloads, and deletes with confirmation via same API.
+- Old files are not auto-deleted; clean up manually. Dotfiles (e.g. `.hidden`) can be uploaded/downloaded but do not appear in list.
 
 ```bash
 BASE=https://niwari.example.ts.net:8443
-
-# 1. Log in, save the cookie, and extract the CSRF token
 curl -fsS -c jar -d 'username=muse&password=…' "$BASE/niwari/login" -o /dev/null
 CSRF=$(curl -fsS -b jar "$BASE/niwari/home" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p')
-
-# 2. Upload (raw binary)
 curl -fsS -b jar -H "X-CSRF-Token: $CSRF" -T report.pdf "$BASE/niwari/transfer/report.pdf"
-
-# 3. Download
 curl -fsS -b jar -o report.pdf "$BASE/niwari/transfer/report.pdf"
-
-# 4. List
 curl -fsS -b jar "$BASE/niwari/transfer"
-
-# 5. Delete
 curl -fsS -b jar -X DELETE -H "X-CSRF-Token: $CSRF" "$BASE/niwari/transfer/report.pdf"
 ```
 
 ## Start and stop on demand
 
-- Accessing a service starts its container using the existing volume
-- Containers stop after 2 hours without access
-- Sessions, settings, and workspaces are saved in the volume
-- You can also start, stop, and delete from the admin screen
-- Deleting an instance also deletes its volume
-- Containers left stopped longer than `NIWARI_STOPPED_RETENTION` are deleted
-  automatically, including their volume (see below)
-- When settings such as images, models, or the shared directory change, the
-  container is recreated while keeping the volume
-
-OpenCode's SSE `/api/event` is excluded from idle detection. Normal HTTP
-requests and active WebSocket connections delay stopping.
+- Accessing a service starts its container using the existing volume; containers stop after 2 hours without access (`NIWARI_IDLE_TIMEOUT`).
+- Sessions, settings, workspaces save in the volume; admin can also start/stop/delete; deleting an instance also deletes its volume.
+- Stopped containers older than `NIWARI_STOPPED_RETENTION` are deleted with their volume (below). Changing images/models/shared dir recreates on next access, keeping the volume.
+- OpenCode's SSE `/api/event` is excluded from idle detection; normal HTTP and active WebSockets delay stopping.
 
 ### Stopped container retention
 
-Niwari records when an instance enters the `stopped` state (idle timeout,
-manual/admin stop, or forced stop such as disabling a user) and checks stopped
-instances every minute. Once an instance has been stopped for longer than
-`NIWARI_STOPPED_RETENTION` (default `168h` = 7 days; `0` disables automatic
-deletion), it deletes the container and its instance resources. Running
-containers and instances with active connections are never deleted.
+Niwari records when an instance becomes `stopped` (idle timeout, manual/admin stop, forced stop such as disabling a user) and checks every minute. After longer than `NIWARI_STOPPED_RETENTION` (default `168h` = 7 days; `0` disables auto-deletion), it deletes the container and its resources. Running containers and instances with active connections are never deleted.
 
-**What is deleted:** the container, its Podman network, its Podman data volume
-(`niwari-<service>-<id>-data`, mounted at `/data`), and the instance row. All
-data on `/data` is permanently lost: workspaces, `/data/transfer` files,
-settings, sessions, home/config/state directories, and toolchains installed in
-the volume. The next access creates a new instance with a fresh volume and a
-new backend password.
-
-**What is not deleted:** host directories mounted with writable
-`[[service.mount]]`, the read-only `NIWARI_SHARED_DIR`, the gateway database
-and audit log, and the user account or LLM gateway credential. For token
-services, the gateway-side rendered config directory under the data directory
-is removed too; for basic services, the gateway-side rendered config files are
-left behind (they contain no user workspace data).
-
-If deletion fails, Niwari logs a warning and retries on the next minute's
-check; the instance row stays until runtime deletion succeeds so the remaining
-container, network, or volume is not leaked. Each successful automatic
-deletion writes an `instance_retention_delete` audit entry with the stop time,
-retention period, container name, and volume name.
+- **Deleted**: container, Podman network, data volume (`niwari-<service>-<id>-data`, mounted at `/data`), and instance row. All `/data` data is permanently lost: workspaces, `/data/transfer` files, settings, sessions, home/config/state dirs, toolchains installed in the volume. Next access creates a fresh instance/volume/new backend password.
+- **Not deleted**: host dirs mounted writable via `[[service.mount]]`, read-only `NIWARI_SHARED_DIR`, gateway DB/audit, user account, LLM gateway credential. Token services also remove gateway-side rendered config dir under the data dir; basic services leave gateway-side rendered config files (no user workspace data).
+- Deletion failure logs a warning and retries next minute; the instance row stays until runtime deletion succeeds so container/network/volume is not leaked. Success writes `instance_retention_delete` audit with stop time, retention period, container name, volume name.

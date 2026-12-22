@@ -25,9 +25,9 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	if e.JobID != "" {
-		return fmt.Sprintf("unitgate returned %d: %s (active job %s)", e.StatusCode, e.Message, e.JobID)
+		return fmt.Sprintf("niwamon returned %d: %s (active job %s)", e.StatusCode, e.Message, e.JobID)
 	}
-	return fmt.Sprintf("unitgate returned %d: %s", e.StatusCode, e.Message)
+	return fmt.Sprintf("niwamon returned %d: %s", e.StatusCode, e.Message)
 }
 
 type Client struct {
