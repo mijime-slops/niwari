@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mijime-slops/niwari/internal/config"
+	"github.com/mijime-slops/niwari/internal/store"
 	"github.com/mijime-slops/niwari/internal/telemetry"
 )
 
@@ -137,6 +139,34 @@ func (s *Server) trackedTransport(userID string) (*http.Transport, *connectionTr
 	return transport, tracker
 }
 
+// recordProxyAccess writes one access-log row for a request that reached the
+// proxy after service resolution. Detail contains only the method, path,
+// client address and result: no query string, headers, cookies or bodies.
+func (s *Server) recordProxyAccess(r *http.Request, session *store.Session, def config.ServiceDef, result string) {
+	detail := fmt.Sprintf("method=%s; path=%s; remote=%s; result=%s", r.Method, r.URL.Path, s.clientIP(r), result)
+	_ = s.access(r.Context(), session.UserID, "proxy_access", def.Name, def.Title, detail)
+}
+
+// recordProxyStreamOpen marks the start of a WebSocket or SSE stream. It is
+// recorded once per connection-opening request, not per streamed event.
+func (s *Server) recordProxyStreamOpen(r *http.Request, session *store.Session, def config.ServiceDef, kind string) {
+	detail := fmt.Sprintf("stream=%s; method=%s; path=%s; remote=%s", kind, r.Method, r.URL.Path, s.clientIP(r))
+	_ = s.access(r.Context(), session.UserID, "proxy_stream_open", def.Name, def.Title, detail)
+}
+
+// proxyStreamKind identifies a WebSocket upgrade or an SSE request. SSE is
+// recognized by the known event paths and by an event-stream Accept header so
+// upstream routes that choose SSE on Accept are still classified.
+func proxyStreamKind(r *http.Request, trimmed string) string {
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return "websocket"
+	}
+	if isEventStream(trimmed) || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+		return "sse"
+	}
+	return ""
+}
+
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	def, trimmed, matchedMount, reason := s.resolveService(r, session)
@@ -176,10 +206,20 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			result = "service_disabled"
 		}
 		s.auditBasicAccess(r, session, def, result)
+	} else {
+		result := "allowed"
+		if !def.Enabled {
+			result = "service_disabled"
+		}
+		s.recordProxyAccess(r, session, def, result)
 	}
+	streamKind := proxyStreamKind(r, trimmed)
 	// Proxy services own no container; everything below is the per-instance
 	// container flow.
 	if def.Kind == config.ServiceKindProxy {
+		if def.Enabled && streamKind != "" {
+			s.recordProxyStreamOpen(r, session, def, streamKind)
+		}
 		s.handleServiceProxy(w, r, def, trimmed, matchedMount)
 		return
 	}
@@ -199,6 +239,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lease.Release()
+	if def.Enabled && streamKind != "" {
+		s.recordProxyStreamOpen(r, session, def, streamKind)
+	}
 	if !trackActive {
 		// Event streams stay open without any other request, so keep
 		// the activity clock moving while this one is in flight. The

@@ -122,6 +122,7 @@ type viewData struct {
 	Instances       []store.InstanceView
 	UserRows        []adminUserRow
 	Audit           []auditEntry
+	Access          []auditEntry
 	SetupURL        string
 	Services        []serviceLink
 	Budget          *budgetView
@@ -279,7 +280,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 		"list": func(values ...any) []any { return values },
 	}
 	templates := make(map[string]*template.Template)
-	for _, name := range []string{"login.html", "setup.html", "home.html", "settings.html", "admin.html", "admin_users.html", "admin_audit.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
+	for _, name := range []string{"login.html", "setup.html", "home.html", "settings.html", "admin.html", "admin_users.html", "admin_audit.html", "admin_access.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
 		tmpl, err := template.New("root").Funcs(funcs).ParseFS(assets, "templates/components.html", "templates/base.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -293,6 +294,9 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	dummyHash, err := auth.HashPassword("niwari-dummy-password")
 	if err != nil {
 		return nil, fmt.Errorf("hash dummy password: %w", err)
+	}
+	if db != nil {
+		db.SetRetention(cfg.AuditRetention, cfg.AccessRetention)
 	}
 	s := &Server{cfg: cfg, store: db, manager: m, log: logger, tmpl: templates, rate: make(map[string]*rateEntry), connections: make(map[string]map[*connectionTracker]struct{}), dummyHash: dummyHash}
 	trustedProxies, err := parseTrustedProxies(cfg.TrustedProxies)
@@ -412,6 +416,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("GET /niwari/admin", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.LogsView, perms.SecretAdmin, perms.DeployApprove, perms.DeployExecute, perms.DeployRollback}, s.handleAdmin))
 	mux.HandleFunc("GET /niwari/admin/users", s.requireAnyPagePermission([]string{perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin}, s.handleAdminUsers))
 	mux.HandleFunc("GET /niwari/admin/audit", s.requirePagePermission(perms.LogsView, s.handleAdminAudit))
+	mux.HandleFunc("GET /niwari/admin/access", s.requirePagePermission(perms.LogsView, s.handleAdminAccess))
 	mux.HandleFunc("GET /niwari/admin/approvals", s.requirePagePermission(perms.SecretAdmin, s.handleAdminApprovals))
 	mux.HandleFunc("POST /niwari/admin/approvals/{id}/approve", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminApprovalApprove))
 	mux.HandleFunc("POST /niwari/admin/approvals/{id}/reject", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminApprovalReject))
@@ -781,6 +786,7 @@ func (s *Server) requireProxyUser(next http.HandlerFunc) http.HandlerFunc {
 			session, service, err := s.sessionFromBasicAuth(r)
 			if err != nil {
 				s.log.Warn("basic auth failed", "remote", s.clientIP(r), "method", r.Method, "path", r.URL.Path)
+				s.auditBasicRejected(r)
 				writeUnauthorized(w)
 				return
 			}
@@ -927,6 +933,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 	ip := s.clientIP(r)
 	if !s.allowLogin(ip + "|" + strings.ToLower(username)) {
+		s.auditLoginFailed(r, username, "rate_limited")
 		s.render(w, r, http.StatusTooManyRequests, "login.html", viewData{PasskeyEnabled: s.webauthn != nil, Error: s.tr(r, "error.too_many_attempts")})
 		return
 	}
@@ -937,6 +944,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	verified := auth.VerifyPassword(password, hash)
 	if lookupErr != nil || user.Status != auth.StatusActive || !verified {
+		s.auditLoginFailed(r, username, "invalid_credentials")
 		s.render(w, r, http.StatusUnauthorized, "login.html", viewData{PasskeyEnabled: s.webauthn != nil, Error: s.tr(r, "error.invalid_credentials")})
 		return
 	}
@@ -946,6 +954,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.audit(r.Context(), user.ID, "login", user.Username, user.Username, "")
 	http.Redirect(w, r, "/niwari/home", http.StatusSeeOther)
+}
+
+// auditLoginFailed records an unsuccessful password login without storing
+// the submitted password. The attempted username is the target, not an
+// authenticated actor; only the reason and client address go in detail.
+func (s *Server) auditLoginFailed(r *http.Request, username, reason string) {
+	username = sanitizeAccessDetail(username)
+	_ = s.audit(r.Context(), "", "login_failed", username, username, fmt.Sprintf("reason=%s; remote=%s", reason, s.clientIP(r)))
 }
 
 // issueSession mints the niwari_session cookie and records the login time. The

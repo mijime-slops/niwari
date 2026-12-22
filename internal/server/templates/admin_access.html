@@ -1,0 +1,8 @@
+{{define "title"}}{{.T "admin.access.title"}}{{end}}
+{{define "content"}}
+{{template "page-head" (dict "Back" "/niwari/admin" "BackLabel" (.T "admin.back") "Title" (.T "admin.access.heading") "HasChip" true "Chip" (.TF "admin.access.count" (len .Access)) "RefreshHref" "/niwari/admin/access" "RefreshLabel" (.T "admin.reload"))}}
+
+<section class="card" id="access">
+  {{template "audit-table" (dict "Root" . "Rows" .Access "Empty" (.T "admin.access.empty"))}}
+</section>
+{{end}}

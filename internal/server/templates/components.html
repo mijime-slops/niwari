@@ -196,6 +196,7 @@ atoms -> molecules -> organisms. Higher levels use only lower levels; pages
 
 {{/* Audit trail shared by the audit page and account detail page. */}}
 {{define "audit-table"}}
+{{$empty := (.Root.T "admin.audit.empty")}}{{if .Empty}}{{$empty = .Empty}}{{end}}
 <div class="table-wrap scroll-y"><table class="data-table audit-table">
   {{template "table-head" (list (.Root.T "admin.col.time") (.Root.T "admin.col.actor") (.Root.T "admin.col.action") (.Root.T "admin.col.target"))}}
   <tbody>{{range .Rows}}<tr>
@@ -206,7 +207,7 @@ atoms -> molecules -> organisms. Higher levels use only lower levels; pages
       {{if .TargetName}}{{if eq .TargetKind "user"}}{{template "identity" (dict "Initial" (initial .TargetName) "Name" .TargetName)}}{{else if eq .TargetKind "instance"}}<span class="audit-target">{{template "icon" "instances"}}{{.TargetName}}</span>{{else}}<span class="mono-sm">{{.TargetName}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}
       {{if .Detail}}<span class="audit-detail">{{.Detail}}</span>{{end}}
     </td>
-  </tr>{{else}}<tr><td colspan="4">{{template "empty" (.Root.T "admin.audit.empty")}}</td></tr>{{end}}</tbody>
+  </tr>{{else}}<tr><td colspan="4">{{template "empty" $empty}}</td></tr>{{end}}</tbody>
 </table></div>
 {{end}}
 

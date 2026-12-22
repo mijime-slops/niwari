@@ -34,7 +34,7 @@ Resolution order: (1) combine permissions of default role (`users.role`, `admin`
 | `deploy.approve` | Approve/reject deployments |
 | `deploy.execute` | Direct deployment |
 | `deploy.rollback` | Rollback |
-| `logs.view` | View audit logs, deploy jobs, and logs |
+| `logs.view` | View audit and access logs, deploy jobs, and logs |
 | `transfer.list` | List transfer files/open transfer screen |
 | `transfer.upload` | Upload transfer files |
 | `transfer.download` | Download transfer files |
@@ -70,9 +70,9 @@ Created at startup; existing `users.role` values are unchanged and resolved as d
 
 ### Admin pages
 
-- `/niwari/admin`: summary rows for users (`user.read`/`user.manage`/ `role.manage`), roles (`role.manage`), approvals (`secret.admin`), deploy (`logs.view`/deploy permissions), audit (`logs.view`), each per permission.
+- `/niwari/admin`: summary rows for users (`user.read`/`user.manage`/ `role.manage`), roles (`role.manage`), approvals (`secret.admin`), deploy (`logs.view`/deploy permissions), audit (`logs.view`), access (`logs.view`), each per permission.
 - `/niwari/admin/users`: list/create (`user.manage`); `/niwari/admin/users/<id>` for account state, role/per-user overrides, budget overrides, instance actions, passkey-free credential reset via one-time setup URLs, API token issuance/revocation/deletion (`user.manage`), secret/env deletion per permissions.
-- `/niwari/admin/audit` (`logs.view`), `/niwari/admin/approvals` (`secret.admin`; home `/niwari/home/secrets` shows only caller's own pending/decisions even for `secret.admin`).
+- `/niwari/admin/audit` (`logs.view`) shows audit rows only; `/niwari/admin/access` (`logs.view`) shows access rows only; `/niwari/admin/approvals` (`secret.admin`; home `/niwari/home/secrets` shows only caller's own pending/decisions even for `secret.admin`).
 - `/niwari/admin/roles`: list summary; `/new` create, `/<id>` edit name, description, permissions (searchable collapsible groups), delete custom roles (`role.manage`).
 - `/niwari/admin/deploy`: global controls/requests/jobs with job details at `/niwari/admin/deploy/jobs/<id>`; `/niwari/home/deploy` only caller's request form/requests/own job details at `/niwari/home/deploy/jobs/<id>`.
 - Built-in `admin` is read-only; `member` only allows editing permissions; custom roles managed by `role.manage`.
@@ -94,14 +94,24 @@ Protecting administrative permissions: changes removing the last `role.manage` h
 
 ## Audit log
 
-- Permission changes: `role_create`/`role_update`/`role_delete`/ `user_permissions_update`; `user_permissions_update` records actor, target, resulting roles, added/removed permissions, and allow/deny in `detail`; role edits record added/removed permissions in `detail`.
-- CSRF failures record username, user ID, IP, path, and write `csrf_reject` to the audit log; the token itself is never recorded.
-- Basic-auth proxy access writes `basic_auth_access` with method, path, remote address, result (`allowed`, `forbidden`, `rejected`, `no_default_service`, `service_disabled`), and resolved service; token values and Authorization headers are never recorded. Failed authentication returns `401` and logs only remote/method/path without credentials.
-- Secret registration/overwrite/enable/disable/delete, approval decisions, and proxied secret requests/denials are audited without values ([niwac-secret-proxy.md](niwac-secret-proxy.md#audit)).
-- Initial env changes: `user_env_update`/`user_env_delete` include key and target, not value.
-- API token lifecycle: `api_token_create`/`api_token_revoke`/`api_token_delete` record the token ID, name, issuer, and target; token values and hashes are never recorded.
-- Other actions: user lifecycle and session/account events; passkey (`passkey_registered`, `passkey_deleted`, `passkey_login`); instance lifecycle and retention (`instance_start`, `instance_stop`, `instance_delete`, `instance_retention_delete`); view-as (`admin_instance_access`, `admin_instance_access_end`); transfer (`transfer_upload`, `transfer_download`, `transfer_list`, `transfer_delete`); deployment (`deploy_start`, `deploy_start_failed`, `deploy_rollback`, `deploy_rollback_failed`, `deploy_request_create`, `deploy_request_approve`, `deploy_request_approve_failed`, `deploy_request_reject`).
-- Audit records never contain secret values, injected headers, file contents, or request bodies.
+Niwari keeps two append-only logs in `gateway.db`. Both require `logs.view`, render on separate admin pages, and store time, actor/user ID, action, target, resolved target name, and detail metadata.
+
+| Log | Admin page | Contents | Default retention |
+|---|---|---|---|
+| Audit (`audit_logs`) | `/niwari/admin/audit` | State changes and administrative actions: login success/failure, CSRF rejects, RBAC/user/token/secret management, approval decisions, instance lifecycle/deploy/retention, transfer upload/delete | 180 days (`NIWARI_AUDIT_RETENTION`; nonzero minimum 180 days, `0` keeps indefinitely) |
+| Access (`access_logs`) | `/niwari/admin/access` | Request traffic: `basic_auth_access`, `basic_auth_rejected`, `proxy_access`, `proxy_stream_open`, `secret_request`, `secret_proxy_denied`, `secret_proxy_passthrough`, `transfer_download`, `transfer_list` | 72 hours (`NIWARI_ACCESS_RETENTION`; must be positive) |
+
+- **Migration and cleanup**: startup moves legacy rows with the access actions above from `audit_logs` to `access_logs` idempotently (insert-or-ignore, then remove only those migrated actions); existing audit rows are never touched. New traffic writes only to its designated log. The hourly cleanup task purges rows older than each configured retention alongside expired sessions, setup tokens, and WebAuthn ceremonies ([configuration.md](configuration.md)).
+- **UI separation**: `/niwari/admin/audit` renders only audit rows and `/niwari/admin/access` only access rows; both pages and their admin-console links require `logs.view`.
+- **Permission and role changes** (audit): `role_create`/`role_update`/`role_delete`/`user_permissions_update`; `user_permissions_update` records actor, target, resulting roles, added/removed permissions, and allow/deny in `detail`; role edits record added/removed permissions in `detail`.
+- **Authentication** (audit): successful login is `login`; failed password login (invalid credentials or rate limit) is `login_failed` with username, reason, and remote IP, never the password. Passkey events are `passkey_registered`, `passkey_deleted`, `passkey_login`. CSRF failures record username, user ID, IP, path, and `csrf_reject`; the token itself is never recorded.
+- **Basic-auth proxy access** (access): successful authenticated requests write `basic_auth_access` with method, path, remote address, result (`allowed`, `forbidden`, `rejected`, `no_default_service`, `service_disabled`), and resolved service; regular Basic requests do not also write `proxy_access`. Failed authentication writes `basic_auth_rejected` with method, path, remote address, and `result=unauthenticated` only — never username, token, Authorization header, or query string — and returns `401`.
+- **Session proxy traffic** (access): permitted non-Basic requests write `proxy_access` with method, path, remote address, result (`allowed` or `service_disabled`), and resolved service; opening a WebSocket or SSE stream writes `proxy_stream_open` with stream kind (`websocket`/`sse`), method, path, remote address, and resolved service (including Basic streams). Denied Basic requests are still recorded as `basic_auth_access`; denied non-Basic session requests are not access-logged. Query strings, headers, cookies, and bodies are never recorded.
+- **Secrets and approvals** (audit): registration/overwrite/enable/disable/delete and approval decisions are audit rows; `secret_request`, `secret_proxy_denied`, and `secret_proxy_passthrough` are access rows without values ([niwac-secret-proxy.md](niwac-secret-proxy.md#audit)).
+- **Initial env changes** (audit): `user_env_update`/`user_env_delete` include key and target, not value.
+- **API token lifecycle** (audit): `api_token_create`/`api_token_revoke`/`api_token_delete` record token ID, name, issuer, and target; token values and hashes are never recorded.
+- **Instances, deployment, and transfer**: instance lifecycle and retention (`instance_start`, `instance_stop`, `instance_delete`, `instance_retention_delete`), view-as (`admin_instance_access`, `admin_instance_access_end`), deployment (`deploy_start`, `deploy_start_failed`, `deploy_rollback`, `deploy_rollback_failed`, `deploy_request_create`, `deploy_request_approve`, `deploy_request_approve_failed`, `deploy_request_reject`), and transfer `transfer_upload`/`transfer_delete` are audit rows; `transfer_download`/`transfer_list` are access rows.
+- **Never recorded in either log**: secret values, injected headers, API tokens, passwords, Authorization/Cookie/request headers, query strings, request or response bodies, and file contents.
 
 ## niwamon threat model
 

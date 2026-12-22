@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -34,11 +35,23 @@ var (
 	ErrTokenActive = errors.New("api token is still active")
 )
 
-// auditRetentionSeconds bounds audit-log growth by expiring old rows.
-const auditRetentionSeconds = 180 * 24 * 60 * 60
+// DefaultAuditRetention keeps audit entries for 180 days unless configured
+// otherwise. Audit rows record state changes, so the default must never be
+// shorter than the historical 180-day window.
+const DefaultAuditRetention = 180 * 24 * time.Hour
+
+// DefaultAccessRetention bounds the high-volume access log. At roughly one
+// row per proxied request, even a steady 1 request/s produces about 86,400
+// rows/day (about 260,000 rows over 72 hours), so three days keeps the table
+// predictive and self-limiting while still covering a weekend investigation.
+const DefaultAccessRetention = 72 * time.Hour
 
 type DB struct {
 	conn *sql.DB
+
+	retentionMu     sync.RWMutex
+	auditRetention  time.Duration
+	accessRetention time.Duration
 }
 
 type User struct {
@@ -154,6 +167,21 @@ type SetupToken struct {
 // after the target is gone. ActorName is filled by ListAudit from the users
 // table and is not stored.
 type AuditLog struct {
+	ID         string
+	UserID     string
+	ActorName  string
+	Action     string
+	Target     string
+	TargetName string
+	Detail     string
+	CreatedAt  int64
+}
+
+// AccessLog records a request that reached or attempted to reach a service
+// through the gateway (proxy, Basic auth, secret proxy, transfer reads, or a
+// WebSocket/SSE stream start). It is kept separately from AuditLog so
+// high-volume traffic never displaces state-change history.
+type AccessLog struct {
 	ID         string
 	UserID     string
 	ActorName  string
@@ -317,7 +345,11 @@ func Open(path string) (*DB, error) {
 		conn.Close()
 		return nil, fmt.Errorf("secure database permissions: %w", err)
 	}
-	db := &DB{conn: conn}
+	db := &DB{
+		conn:            conn,
+		auditRetention:  DefaultAuditRetention,
+		accessRetention: DefaultAccessRetention,
+	}
 	if err := db.migrate(); err != nil {
 		conn.Close()
 		return nil, err
@@ -373,6 +405,9 @@ func (db *DB) migrate() error {
 	if err := db.backfillAuditTargets(); err != nil {
 		return err
 	}
+	if err := db.migrateAccessLogs(); err != nil {
+		return err
+	}
 	if err := db.seedBuiltinRoles(); err != nil {
 		return err
 	}
@@ -424,6 +459,40 @@ func (db *DB) backfillAuditTargets() error {
 		if _, err := db.conn.Exec(query); err != nil {
 			return fmt.Errorf("backfill audit targets: %w", err)
 		}
+	}
+	return nil
+}
+
+// legacyAccessActions are the audit_logs actions that did not change state
+// and belong in the access log. Migration moves them once (and is idempotent
+// because the source rows are deleted in the same step); audit state-change
+// actions are never touched.
+var legacyAccessActions = []string{
+	"basic_auth_access",
+	"basic_auth_rejected",
+	"proxy_access",
+	"proxy_stream_open",
+	"secret_request",
+	"secret_proxy_passthrough",
+	"secret_proxy_denied",
+	"transfer_download",
+	"transfer_list",
+}
+
+func (db *DB) migrateAccessLogs() error {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(legacyAccessActions)), ",")
+	args := make([]any, len(legacyAccessActions))
+	for i, action := range legacyAccessActions {
+		args[i] = action
+	}
+	if _, err := db.conn.Exec(`
+INSERT OR IGNORE INTO access_logs(id,user_id,action,target,target_name,detail,created_at)
+SELECT id,user_id,action,target,target_name,detail,created_at
+FROM audit_logs WHERE action IN (`+placeholders+`)`, args...); err != nil {
+		return fmt.Errorf("migrate legacy access logs: %w", err)
+	}
+	if _, err := db.conn.Exec(`DELETE FROM audit_logs WHERE action IN (`+placeholders+`)`, args...); err != nil {
+		return fmt.Errorf("remove migrated access logs from audit: %w", err)
 	}
 	return nil
 }
@@ -515,6 +584,16 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  target_name TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS access_logs (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL DEFAULT '',
   action TEXT NOT NULL,
@@ -635,6 +714,7 @@ CREATE INDEX IF NOT EXISTS idx_instances_state ON instances(state);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_setup_user ON setup_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_access_created ON access_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deploy_requests_created ON deploy_requests(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deploy_requests_requester ON deploy_requests(requester_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_user_roles_role ON user_roles(role_id);
@@ -1120,8 +1200,36 @@ func (db *DB) Cleanup(ctx context.Context) error {
 	// Expired API tokens stay listed as inactive rows until the owner or an
 	// administrator explicitly deletes them; authentication already rejects
 	// them in GetAPITokenByTokenHash.
-	_, err := db.conn.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at<?`, nowTS-auditRetentionSeconds)
-	return err
+	db.retentionMu.RLock()
+	auditRetention, accessRetention := db.auditRetention, db.accessRetention
+	db.retentionMu.RUnlock()
+	if auditRetention > 0 {
+		if _, err := db.conn.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at<?`,
+			nowTS-int64(auditRetention/time.Second)); err != nil {
+			return err
+		}
+	}
+	if accessRetention > 0 {
+		if _, err := db.conn.ExecContext(ctx, `DELETE FROM access_logs WHERE created_at<?`,
+			nowTS-int64(accessRetention/time.Second)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetRetention overrides the automatic-deletion windows used by Cleanup.
+// A zero audit duration disables audit expiry (retain indefinitely); a
+// non-positive access duration falls back to the default so access rows are
+// always bounded. Config validates these values before calling this.
+func (db *DB) SetRetention(audit, access time.Duration) {
+	if access <= 0 {
+		access = DefaultAccessRetention
+	}
+	db.retentionMu.Lock()
+	db.auditRetention = audit
+	db.accessRetention = access
+	db.retentionMu.Unlock()
 }
 
 // CreateAPIToken stores a newly issued token hash. The caller generates the
@@ -2088,6 +2196,48 @@ ORDER BY a.created_at DESC LIMIT ?2`, userID, limit)
 	}
 	defer rows.Close()
 	return db.scanAuditRows(rows)
+}
+
+// AddAccess records a successful or attempted request through the gateway.
+func (db *DB) AddAccess(ctx context.Context, log AccessLog) error {
+	if log.ID == "" || log.Action == "" {
+		return fmt.Errorf("invalid access log")
+	}
+	if log.CreatedAt == 0 {
+		log.CreatedAt = now()
+	}
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO access_logs(id,user_id,action,target,target_name,detail,created_at) VALUES(?,?,?,?,?,?,?)`,
+		log.ID, log.UserID, log.Action, log.Target, log.TargetName, log.Detail, log.CreatedAt)
+	return err
+}
+
+// ListAccess returns the newest access-log rows. ActorName is resolved from
+// the users table at read time; legacy migrated rows keep their stored name.
+func (db *DB) ListAccess(ctx context.Context, limit int) ([]AccessLog, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := db.conn.QueryContext(ctx, `
+SELECT a.id,a.user_id,COALESCE(u.username,''),a.action,a.target,a.target_name,a.detail,a.created_at
+FROM access_logs a LEFT JOIN users u ON u.id = a.user_id
+ORDER BY a.created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return db.scanAccessRows(rows)
+}
+
+func (db *DB) scanAccessRows(rows *sql.Rows) ([]AccessLog, error) {
+	var logs []AccessLog
+	for rows.Next() {
+		var l AccessLog
+		if err := rows.Scan(&l.ID, &l.UserID, &l.ActorName, &l.Action, &l.Target, &l.TargetName, &l.Detail, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		logs = append(logs, l)
+	}
+	return logs, rows.Err()
 }
 
 func (db *DB) scanAuditRows(rows *sql.Rows) ([]AuditLog, error) {

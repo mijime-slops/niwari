@@ -275,7 +275,7 @@ func TestProxyInjectsHeaderOnlyForMatchingRouteAndAuditsWithoutValue(t *testing.
 		t.Fatal("method-denied request reached upstream")
 	}
 
-	logs, err := f.db.ListAudit(context.Background(), 100)
+	logs, err := f.db.ListAccess(context.Background(), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestProxyOverwriteTakesEffectAndCorruptCiphertextFailsClosed(t *testing.T) 
 		t.Fatal("plain HTTP request reached upstream")
 	}
 
-	logs, err := f.db.ListAudit(context.Background(), 200)
+	logs, err := f.db.ListAccess(context.Background(), 200)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +555,7 @@ func TestProxyPassthroughForNonRouteHostPreservesUpstreamCertificateAndAuditsHos
 	}
 	client.CloseIdleConnections()
 
-	logs, err := f.db.ListAudit(context.Background(), 100)
+	logs, err := f.db.ListAccess(context.Background(), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +628,7 @@ methods = ["GET"]
 		t.Fatalf("disallowed passthrough CONNECT status line = %q", line)
 	}
 
-	logs, err := f.db.ListAudit(context.Background(), 100)
+	logs, err := f.db.ListAccess(context.Background(), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +696,7 @@ func TestProxyPassthroughAuditCanBeDisabled(t *testing.T) {
 	if rec.count() != 1 {
 		t.Fatalf("upstream calls = %d", rec.count())
 	}
-	logs, err := f.db.ListAudit(context.Background(), 100)
+	logs, err := f.db.ListAccess(context.Background(), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1034,7 +1034,7 @@ approval = "once"
 	// The timeout is audited with the status and reason.
 	deadline := time.Now().Add(time.Second)
 	for {
-		logs, _ := f.db.ListAudit(context.Background(), 20)
+		logs, _ := f.db.ListAccess(context.Background(), 20)
 		found := false
 		for _, entry := range logs {
 			if entry.Action == "secret_request" && strings.Contains(entry.Detail, "status=504") && strings.Contains(entry.Detail, "approval_timeout") {

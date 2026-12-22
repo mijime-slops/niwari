@@ -132,7 +132,15 @@ func (s *Server) sessionFromBasicAuth(r *http.Request) (*store.Session, string, 
 // path, remote address and resolution result are kept.
 func (s *Server) auditBasicAccess(r *http.Request, session *store.Session, def config.ServiceDef, result string) {
 	detail := fmt.Sprintf("method=%s; path=%s; remote=%s; result=%s", r.Method, r.URL.Path, s.clientIP(r), result)
-	_ = s.audit(r.Context(), session.UserID, "basic_auth_access", def.Name, def.Title, detail)
+	_ = s.access(r.Context(), session.UserID, "basic_auth_access", def.Name, def.Title, detail)
+}
+
+// auditBasicRejected records a Basic authentication attempt that did not
+// resolve to an active API token. It deliberately omits the username,
+// token and Authorization header.
+func (s *Server) auditBasicRejected(r *http.Request) {
+	detail := fmt.Sprintf("method=%s; path=%s; remote=%s; result=unauthenticated", r.Method, r.URL.Path, s.clientIP(r))
+	_ = s.access(r.Context(), "", "basic_auth_rejected", "", "", detail)
 }
 
 type availableService struct {

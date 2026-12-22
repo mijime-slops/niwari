@@ -223,7 +223,7 @@ func TestTranslationCatalogsAndTemplateKeys(t *testing.T) {
 	}
 
 	templateKey := regexp.MustCompile(`\.T[F]? "([^"]+)"`)
-	for _, name := range []string{"components.html", "base.html", "login.html", "setup.html", "home.html", "settings.html", "admin.html", "admin_users.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "admin_audit.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
+	for _, name := range []string{"components.html", "base.html", "login.html", "setup.html", "home.html", "settings.html", "admin.html", "admin_users.html", "admin_user.html", "admin_roles.html", "admin_approvals.html", "admin_audit.html", "admin_access.html", "error.html", "transfer.html", "deploy.html", "secrets.html", "env.html"} {
 		raw, err := assets.ReadFile("templates/" + name)
 		if err != nil {
 			t.Fatal(err)

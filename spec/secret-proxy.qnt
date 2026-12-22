@@ -20,10 +20,14 @@ module secret_proxy {
   pure val APPROVAL_KINDS = Set("none", "once", "always")
   pure val OUTCOMES = Set("none", "injected", "denied", "pending", "passthrough", "timed_out", "canceled")
   pure val APPROVAL_MODES = Set("none", "once", "always")
+  // State changes belong to the audit log; request traffic belongs to the
+  // separate access log (internal/store audit_logs vs access_logs).
   pure val AUDIT_ACTIONS = Set(
     "none", "secret_register", "secret_overwrite", "secret_disable",
-    "secret_enable", "secret_delete", "secret_request", "secret_proxy_denied",
-    "secret_proxy_passthrough", "secret_approval_approve", "secret_approval_reject"
+    "secret_enable", "secret_delete", "secret_approval_approve", "secret_approval_reject"
+  )
+  pure val ACCESS_ACTIONS = Set(
+    "none", "secret_request", "secret_proxy_denied", "secret_proxy_passthrough"
   )
 
   var secretStatus: User -> str
@@ -43,6 +47,7 @@ module secret_proxy {
   var lastRequestApproved: bool
   var lastInjectedEnabled: bool
   var lastAuditAction: str
+  var lastLog: str
   var auditLeak: bool
   var valueExposed: bool
 
@@ -66,6 +71,7 @@ module secret_proxy {
     lastRequestApproved' = false,
     lastInjectedEnabled' = false,
     lastAuditAction' = "none",
+    lastLog' = "none",
     auditLeak' = false,
     valueExposed' = false,
   }
@@ -97,13 +103,14 @@ module secret_proxy {
 
   action keepAudit: bool = all {
     lastAuditAction' = lastAuditAction,
+    lastLog' = lastLog,
     auditLeak' = auditLeak,
     valueExposed' = valueExposed,
   }
 
   action stay: bool = all { keepSecrets, keepApprovals, keepOutcome, keepAudit }
 
-  // Audit entries carry only metadata; no action sets auditLeak or
+  // Audit/access entries carry only metadata; no action sets auditLeak or
   // valueExposed. Keeping both explicit makes value-unobservability and
   // value-free auditing checkable invariants.
   action auditOnly(auditAction: str): bool = all {
@@ -113,17 +120,19 @@ module secret_proxy {
     lastRequestApproved' = lastRequestApproved,
     lastInjectedEnabled' = lastInjectedEnabled,
     lastAuditAction' = auditAction,
+    lastLog' = "audit",
     auditLeak' = false,
     valueExposed' = false,
   }
 
-  action recordRequest(outcome: str, matched: bool, mode: str, approved: bool, secretEnabled: bool, auditAction: str): bool = all {
+  action recordRequest(outcome: str, matched: bool, mode: str, approved: bool, secretEnabled: bool, accessAction: str): bool = all {
     lastOutcome' = outcome,
     lastMatchedRoute' = matched,
     lastApprovalMode' = mode,
     lastRequestApproved' = approved,
     lastInjectedEnabled' = secretEnabled,
-    lastAuditAction' = auditAction,
+    lastAuditAction' = accessAction,
+    lastLog' = "access",
     auditLeak' = false,
     valueExposed' = false,
   }
@@ -417,7 +426,9 @@ module secret_proxy {
     APPROVALS.forall(a => approvalInjectedVersion.get(a) >= 0 and approvalInjectedVersion.get(a) <= MAX_VERSION),
     lastOutcome.in(OUTCOMES),
     lastApprovalMode.in(APPROVAL_MODES),
-    lastAuditAction.in(AUDIT_ACTIONS),
+    ((lastLog == "none" and lastAuditAction == "none") or
+      (lastLog == "audit" and lastAuditAction.in(AUDIT_ACTIONS)) or
+      (lastLog == "access" and lastAuditAction.in(ACCESS_ACTIONS))),
   }
 
   invariant OnlyRouteMatchedRequestsInject: bool =
@@ -466,7 +477,8 @@ module secret_proxy {
   observation PendingApprovalExists = APPROVALS.exists(a => approvalState.get(a) == "waiting")
   observation SecretEnabled = USERS.exists(u => secretStatus.get(u) == "enabled")
   observation OnceGrantActive = USERS.exists(u => onceGrant.get(u))
-  observation AuditRecorded = lastAuditAction != "none"
+  observation AuditRecorded = lastLog == "audit" and lastAuditAction != "none"
+  observation AccessRecorded = lastLog == "access" and lastAuditAction != "none"
 
   run noneRouteInjectsTest: bool = {
     init

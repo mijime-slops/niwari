@@ -11,7 +11,7 @@ Niwari reads gateway settings from environment variables, optional TOML files un
 | `~/.config/niwari/niwac.toml` | 0644 | `niwac` routes/passthrough: secret **names**, hosts, paths, methods, approval modes, optional passthrough allow-list; never values, safe to commit |
 | `~/.config/niwari/image-update.env` | 0600 | Optional pins/overrides for `deploy/image-update.py` |
 | `~/.local/share/niwari/master.key` | 0600 auto | Random 32-byte AES key encrypting backend credentials, per-user LLM keys, and registered secrets in `gateway.db` |
-| `~/.local/share/niwari/gateway.db` | 0600 | SQLite: users, sessions, roles, audit, deploy requests, encrypted credentials, secrets, per-user LLM keys |
+| `~/.local/share/niwari/gateway.db` | 0600 | SQLite: users, sessions, roles, audit and access logs, deploy requests, encrypted credentials, secrets, per-user LLM keys |
 | `~/.local/share/niwari/niwac/` | 0700 auto | Dedicated `niwac` CA, proxy token key, pending/approved state (grants in memory); `ca.pem` 0644, `ca-key.pem`/`token.key` 0600; back up `ca-key.pem` to preserve trust across rebuilds |
 | `~/.config/niwari/`, `~/.local/share/niwari/` | 0700 | Config/data directories, readable only by the gateway Unix user |
 
@@ -65,6 +65,8 @@ Read from the process environment (normally `~/.config/niwari/gateway.env` by `n
 | `NIWARI_SHELL_TIMEOUT` | `60s` | Per-command shell API timeout |
 | `NIWARI_SESSION_TTL` | `168h` | Login session lifetime |
 | `NIWARI_SETUP_TTL` | `15m` | Setup URL lifetime |
+| `NIWARI_AUDIT_RETENTION` | `4320h` (180 days) | Audit log retention; nonzero values below 180 days are rejected, `0` retains indefinitely |
+| `NIWARI_ACCESS_RETENTION` | `72h` | Access log retention; must be positive (about 86,400 rows/day at 1 proxied request/s, ~260,000 rows over 72h) |
 | `NIWARI_MEMORY` | `4g` | Container memory limit |
 | `NIWARI_CPUS` | `2` | Container CPU limit |
 | `NIWARI_PIDS` | `512` | Container PID limit |
@@ -78,6 +80,8 @@ Read from the process environment (normally `~/.config/niwari/gateway.env` by `n
 | `NIWARI_DEPLOY_TOKEN_FILE` | Unset | Token file for `niwamon`'s `niwari` caller (0600); required with socket |
 | `NIWARI_DEPLOY_CALLER` | `niwari` | Caller name presented to `niwamon` |
 | `NIWARI_DEPLOY_TIMEOUT` | `15s` | `niwamon` API call timeout |
+
+- `NIWARI_AUDIT_RETENTION` and `NIWARI_ACCESS_RETENTION` control the hourly cleanup of `audit_logs` and `access_logs`; access traffic (proxy requests/streams, Basic auth outcomes, secret-proxy request/denial/passthrough, transfer download/list) is stored separately from state-change audit rows. Existing databases migrate legacy access-action rows out of `audit_logs` on startup.
 
 `NIWARI_PORT`, `NIWARI_PUBLIC_URL`, and `NIWARI_TRUSTED_HOST` are injected into token-auth containers, not gateway settings; `auth = "basic"` services get `OPENCODE_PASSWORD`; the secret proxy injects `https_proxy`/`HTTPS_PROXY`, CA variables, and the user's initial environment ([niwac-secret-proxy.md](niwac-secret-proxy.md)).
 

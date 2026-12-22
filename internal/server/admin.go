@@ -42,6 +42,14 @@ func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "admin_audit.html", data)
 }
 
+func (s *Server) handleAdminAccess(w http.ResponseWriter, r *http.Request) {
+	session := sessionFrom(r)
+	data := s.viewDataFor(r, session)
+	data.Flash = s.translatedMessage(r, "flash")
+	s.fillAdminAccess(r, &data)
+	s.render(w, r, http.StatusOK, "admin_access.html", data)
+}
+
 // fillAdminUsers loads the admin user list rows. The caller's permissions
 // decide whether the list is loaded at all.
 func (s *Server) fillAdminUsers(r *http.Request, data *viewData) {
@@ -71,6 +79,24 @@ func (s *Server) fillAdminAudit(r *http.Request, data *viewData) {
 	}
 	logs, _ := s.store.ListAudit(ctx, 50)
 	data.Audit = s.auditEntries(r, logs, users, instances)
+}
+
+// fillAdminAccess loads the global access log and resolves stored IDs to the
+// names shown in its rows. Access rows stay out of the audit page and vice versa.
+func (s *Server) fillAdminAccess(r *http.Request, data *viewData) {
+	ctx := r.Context()
+	session := sessionFrom(r)
+	if !sessionCan(session, perms.LogsView) {
+		return
+	}
+	var users []store.User
+	var instances []store.InstanceView
+	if sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin) {
+		users, _ = s.store.ListUsers(ctx)
+		instances, _ = s.store.ListInstanceViews(ctx)
+	}
+	logs, _ := s.store.ListAccess(ctx, 50)
+	data.Access = s.accessEntries(r, logs, users, instances)
 }
 
 // adminUserRow is one account summary row on the admin list page. Instances
@@ -789,6 +815,20 @@ func (s *Server) auditEntries(r *http.Request, logs []store.AuditLog, users []st
 	return entries
 }
 
+// accessEntries adapts access rows to the same table row shape as audit
+// rows; actor names come from the users join and target names from the
+// names captured when the request was logged.
+func (s *Server) accessEntries(r *http.Request, logs []store.AccessLog, users []store.User, instances []store.InstanceView) []auditEntry {
+	auditLogs := make([]store.AuditLog, len(logs))
+	for i, log := range logs {
+		auditLogs[i] = store.AuditLog{
+			ID: log.ID, UserID: log.UserID, ActorName: log.ActorName, Action: log.Action,
+			Target: log.Target, TargetName: log.TargetName, Detail: log.Detail, CreatedAt: log.CreatedAt,
+		}
+	}
+	return s.auditEntries(r, auditLogs, users, instances)
+}
+
 // auditTargetKind says how the target should be presented. The stored target
 // is an ID for user and instance actions and free text for the rest.
 func auditTargetKind(action string) string {
@@ -801,7 +841,7 @@ func auditTargetKind(action string) string {
 		strings.HasPrefix(action, "secret_register"), strings.HasPrefix(action, "secret_overwrite"),
 		action == "secret_disable", action == "secret_enable", action == "secret_delete",
 		action == "secret_approval_approve", action == "secret_approval_reject",
-		action == "login", action == "logout", action == "password_setup",
+		action == "login", action == "login_failed", action == "logout", action == "password_setup",
 		action == "admin_instance_access", action == "admin_instance_access_end",
 		action == "passkey_registered", action == "passkey_deleted", action == "passkey_login":
 		return "user"
@@ -813,7 +853,7 @@ func auditTargetKind(action string) string {
 
 func auditTone(action string) string {
 	switch action {
-	case "user_disable", "user_delete", "instance_delete", "instance_retention_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete", "secret_delete", "secret_proxy_denied", "secret_approval_reject", "api_token_revoke", "api_token_delete":
+	case "user_disable", "user_delete", "instance_delete", "instance_retention_delete", "transfer_delete", "csrf_reject", "login_failed", "basic_auth_rejected", "passkey_deleted", "role_delete", "secret_delete", "secret_proxy_denied", "secret_approval_reject", "api_token_revoke", "api_token_delete":
 		return "danger"
 	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update", "user_budget_update", "secret_register", "secret_overwrite", "secret_approval_approve", "api_token_create":
 		return "accent"
@@ -845,4 +885,29 @@ func (s *Server) audit(ctx context.Context, userID, action, target, targetName, 
 		return err
 	}
 	return s.store.AddAudit(ctx, store.AuditLog{ID: id, UserID: userID, Action: action, Target: target, TargetName: targetName, Detail: detail})
+}
+
+// sanitizeAccessDetail removes control characters and bounds the detail
+// column before it reaches the access table.
+func sanitizeAccessDetail(detail string) string {
+	detail = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, detail)
+	if len(detail) > 300 {
+		detail = detail[:300]
+	}
+	return detail
+}
+
+// access writes an access-log row. It never stores request bodies, headers,
+// cookies, query strings, credentials or secret values.
+func (s *Server) access(ctx context.Context, userID, action, target, targetName, detail string) error {
+	id, err := ids.New("acc")
+	if err != nil {
+		return err
+	}
+	return s.store.AddAccess(ctx, store.AccessLog{ID: id, UserID: userID, Action: action, Target: target, TargetName: targetName, Detail: sanitizeAccessDetail(detail)})
 }

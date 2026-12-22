@@ -9,6 +9,7 @@
     {{if .CanSecretAdmin}}{{template "list-row" (dict "Href" "/niwari/admin/approvals" "Icon" "key" "Title" (.T "admin.nav.approvals"))}}{{end}}
     {{if and .NavDeploy (or .CanDeployApprove .CanDeployExecute .CanDeployRollback .CanLogsView)}}{{template "list-row" (dict "Href" "/niwari/admin/deploy" "Icon" "upload" "Title" (.T "admin.nav.deploy"))}}{{end}}
     {{if .CanLogsView}}{{template "list-row" (dict "Href" "/niwari/admin/audit" "Icon" "audit" "Title" (.T "admin.nav.audit"))}}{{end}}
+    {{if .CanLogsView}}{{template "list-row" (dict "Href" "/niwari/admin/access" "Icon" "overview" "Title" (.T "admin.nav.access"))}}{{end}}
   </div>
 </section>
 {{end}}

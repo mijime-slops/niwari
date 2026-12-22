@@ -60,7 +60,7 @@ flowchart TD
   P -->|auth token HMAC userID keyed by persisted token.key| A{CONNECT target}
   A -->|route host| T[TLS terminate with CA-signed leaf cert]
   T --> M{path + method route match}
-  M -->|no| D403[403 + audit secret_proxy_denied]
+  M -->|no| D403[403 + access-log secret_proxy_denied]
   M -->|yes, approval| AP{approval mode}
   AP -->|none / once granted| INJ[load/decrypt current secret in memory, inject format header]
   AP -->|once/always needs human| WAIT[pending approval wait, timeout 504/reject 403/disconnect cancel]
@@ -69,11 +69,11 @@ flowchart TD
   A -->|non-route host| PT{passthrough allowed?}
   PT -->|unset or match| TUN[opaque raw TCP tunnel, upstream cert unchanged]
   PT -->|excluded| D403
-  UP --> AUD[audit secret_request: name, method, path, status, reason; never value/header]
-  TUN --> AUD2[audit secret_proxy_passthrough host:port only, or none]
+  UP --> AUD[access-log secret_request: name, method, path, status, reason; never value/header]
+  TUN --> AUD2[access-log secret_proxy_passthrough host:port only, or none]
 ```
 
-Steps: (1) container uses `http://niwac:<token>@host.containers.internal:<port>`; (2) proxy authenticates Basic token — deterministic HMAC of user ID keyed by persisted random 32-byte `token.key` (0600), no token table; (3) `CONNECT host:port` matched against routes; route terminates TLS with leaf cert (ECDSA P-256, 10-year CA persisted; key 0600, cert 0644); non-route checked against optional passthrough allow-list (unset allows all; denied `403` + audit); auth required before both paths; (4) inside route tunnel match path/method; unmatched denied/audited; dot segments/backslashes/control chars rejected before matching; (5) after approval load current ciphertext from DB, decrypt in memory, inject configured header via `format`, forward verified TLS to upstream; (6) audited: every route request writes `secret_request`; denials `secret_proxy_denied`; details contain secret **name**, method, path, status, reason (never value or injected header); passthrough with `passthrough_audit="host"` (default) writes `secret_proxy_passthrough` with user + `host:port` only (paths/contents/headers never recorded); `"none"` disables rows. Only CONNECT supported; plain HTTP except control API denied `403`.
+Steps: (1) container uses `http://niwac:<token>@host.containers.internal:<port>`; (2) proxy authenticates Basic token — deterministic HMAC of user ID keyed by persisted random 32-byte `token.key` (0600), no token table; (3) `CONNECT host:port` matched against routes; route terminates TLS with leaf cert (ECDSA P-256, 10-year CA persisted; key 0600, cert 0644); non-route checked against optional passthrough allow-list (unset allows all; denied `403` + audit); auth required before both paths; (4) inside route tunnel match path/method; unmatched denied and written to access log; dot segments/backslashes/control chars rejected before matching; (5) after approval load current ciphertext from DB, decrypt in memory, inject configured header via `format`, forward verified TLS to upstream; (6) logged to the access log: every route request writes `secret_request`; denials write `secret_proxy_denied`; details contain secret **name**, method, path, status, reason (never value or injected header); passthrough with `passthrough_audit="host"` (default) writes `secret_proxy_passthrough` with user + `host:port` only (paths/contents/headers never recorded); `"none"` disables passthrough rows. Only CONNECT supported; plain HTTP except control API denied `403`.
 
 ### Inject format templates
 
@@ -85,7 +85,7 @@ inject = { header = "Authorization", format = "Bearer {{ .Secret }}" }
 inject = { header = "Authorization", format = 'Basic {{ basic "x-access-token" .Secret }}' }
 ```
 
-GitHub smart-HTTP rejects `Authorization: Bearer <PAT>`; register PAT once (e.g. `github_pat`) and use `basic` with fixed `x-access-token`; same secret can still serve Bearer routes. Startup rejects parse errors, unknown functions, and formats not referencing `.Secret`; raw format rejects CR/LF/NUL. At request time template errors or rendered CR/LF/NUL reject with `403` and audit `secret_request` `status=403; reason=inject_failed`; no value/rendered header recorded or returned.
+GitHub smart-HTTP rejects `Authorization: Bearer <PAT>`; register PAT once (e.g. `github_pat`) and use `basic` with fixed `x-access-token`; same secret can still serve Bearer routes. Startup rejects parse errors, unknown functions, and formats not referencing `.Secret`; raw format rejects CR/LF/NUL. At request time template errors or rendered CR/LF/NUL reject with `403` and write access-log `secret_request` `status=403; reason=inject_failed`; no value/rendered header recorded or returned.
 
 ### Control API
 
@@ -94,7 +94,7 @@ GitHub smart-HTTP rejects `Authorization: Bearer <PAT>`; register PAT once (e.g.
 ## Secrets: storage, registration, RBAC
 
 - Registered secrets in `user_secrets` (`kind="bearer"`), AES-256-GCM with gateway `master.key`. `GetUserSecret`/`ListUserSecrets` select metadata only; `GetUserSecretValue` used only by proxy.
-- Registration validates name `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` and value (non-empty, one line, <=16 KiB); value never logged/audited/errored.
+- Registration validates name `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` and value (non-empty, one line, <=16 KiB); value never logged, recorded in audit/access logs, or returned in errors.
 - `secret.read` opens `/niwari/home/secrets` showing own names, kind, status, registration time, provenance ("registered by user"/"administrator"); values never shown/downloadable. `secret.update` lets owner register/overwrite/disable/enable/decide own approvals; `secret.delete` lets owner delete. `secret.admin` does same for another user from account detail (`/niwari/admin/users/<id>`), sees/decides all pending at `/niwari/admin/approvals`, and sees global admin views; home screen lists only caller's own secrets/approvals even for `secret.admin`.
 - Default `member` has no `secret.*`; grant explicitly (built-in `admin` has them via `*`). Target user can always disable/delete a secret registered by an admin; list shows "registered by administrator" badge + registrant name.
 - Overwrite replaces ciphertext, re-enables, updates registrant/provenance, and clears approval grants; disable/delete also clears grants.
@@ -141,14 +141,16 @@ Both read control API on reserved `niwac.internal` via authenticated proxy. `niw
 
 ## Audit
 
-Mandatory for route-intercepted requests (`audit` accepted in TOML for readability; `audit=false` rejected at startup; `Route.Audit` always true). Recorded for route requests: user, secret name, host (target), method, path, upstream status or denial reason/timeout/client cancel. Not recorded: secret value, `Authorization`/injected header, request/response body. Audit writes use a short detached context so canceled requests still leave a record. For passthrough tunnels only user + target `host:port` (`secret_proxy_passthrough`); `passthrough_audit="none"` disables connection rows, but denials from a configured allow-list (`secret_proxy_denied`, `reason=passthrough_denied`) are still recorded.
+Secret registration/overwrite/enable/disable/delete and approval decisions (`secret_register`, `secret_overwrite`, `secret_disable`, `secret_enable`, `secret_delete`, `secret_approval_approve`, `secret_approval_reject`) remain in the audit log (`/niwari/admin/audit`). Proxied request traffic is written to the separate access log (`access_logs`, `/niwari/admin/access`): every route request writes `secret_request`; denials write `secret_proxy_denied`; passthrough tunnels with `passthrough_audit="host"` (default) write `secret_proxy_passthrough` with only user + `host:port`. Existing databases migrate legacy secret-proxy request/denial/passthrough rows from `audit_logs` to `access_logs` at startup.
+
+Mandatory for route-intercepted requests (`audit` accepted in TOML for readability; `audit=false` rejected at startup; `Route.Audit` always true). Recorded for route requests: user, secret name, host (target), method, path, upstream status or denial reason/timeout/client cancel. Not recorded: secret value, `Authorization`/injected header, request/response body, query string. Access-log writes use a short detached context so canceled requests still leave a record. `passthrough_audit="none"` disables passthrough connection rows (no access row); denials from a configured allow-list (`secret_proxy_denied`, `reason=passthrough_denied`) are still recorded.
 
 ## Security assumptions and limitations
 
 - Proxy listens on `0.0.0.0:38127` by default to be reachable from rootless containers via `host.containers.internal`. Authenticates every connection with per-user token, denies plain HTTP except control API, denies excluded non-route CONNECT hosts. `passthrough` unset tunnels non-route hosts by default; configure it for host-level egress restrictions. Host firewalls / tailnet ACLs should still restrict port reachability. Narrow bind with `NIWARI_NIWAC_LISTEN` or change `NIWARI_NIWAC_ADVERTISE_HOST`.
 - Proxy URL in container env is a bearer credential for that user's proxy identity. Anything in the container can read/use it for configured routes with that user's secrets and allowed passthrough hosts; cannot use another user's secrets.
 - Dedicated CA private key (`ca-key.pem`) is as sensitive as issuing trusted intercepted certs; stored 0600 in 0700 dir; do not copy into containers. Losing state creates a new CA; existing containers need recreation.
-- Proxy terminates container TLS for route-matched hosts, seeing headers/bodies in plaintext on host (memory); must not log them (current code logs no bodies; query strings reduced to `URL.Path` in audit). Passthrough hosts aren't decrypted and keep upstream certs; tunnel audit has only user + host:port.
+- Proxy terminates container TLS for route-matched hosts, seeing headers/bodies in plaintext on host (memory); must not log them (current code logs no bodies; query strings reduced to `URL.Path` in the access log). Passthrough hosts aren't decrypted and keep upstream certs; tunnel audit has only user + host:port.
 - Path allow-lists are simple globs (`*` matches any character including `/`), not URL policy; prefer specific prefixes over `*`.
 - Plain HTTP proxy requests other than reserved control API are denied; CONNECT tunnels to non-route hosts pass raw TCP without inspecting protocol.
 - Loopback bypasses proxy via `no_proxy`; host loopback services are not reachable from rootless containers via container `127.0.0.1`, avoiding breaking local services.
@@ -156,4 +158,4 @@ Mandatory for route-intercepted requests (`audit` accepted in TOML for readabili
 
 ## Verification and known gaps
 
-Unit/integration tests cover config parsing/strict validation, route matching (traversal/IPv6), injection, passthrough cert preservation and host-only audit, passthrough auth/allow-list denials, per-user isolation, proxy auth, control API scoping, encryption-at-rest, overwrite/disable/delete invalidation, approvals (once/window/always/timeout/reject/reload-after-decision), CA/token persistence across restart, UI/RBAC/audit, CLI output/failure modes, manager spec injection, runtime mount/mode/env-file behavior. A loopback HTTPS upstream exercises the real proxy service and built `niwac` binary; real Podman container smoke test and full host deployment are environment-dependent — verify on target host with `make build`, `go test ./...`, and main README checks.
+Unit/integration tests cover config parsing/strict validation, route matching (traversal/IPv6), injection, passthrough cert preservation and host-only audit, passthrough auth/allow-list denials, per-user isolation, proxy auth, control API scoping, encryption-at-rest, overwrite/disable/delete invalidation, approvals (once/window/always/timeout/reject/reload-after-decision), CA/token persistence across restart, UI/RBAC and audit/access-log separation, CLI output/failure modes, manager spec injection, runtime mount/mode/env-file behavior. A loopback HTTPS upstream exercises the real proxy service and built `niwac` binary; real Podman container smoke test and full host deployment are environment-dependent — verify on target host with `make build`, `go test ./...`, and main README checks.

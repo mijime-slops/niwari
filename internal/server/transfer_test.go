@@ -78,6 +78,21 @@ func transferAudit(t *testing.T, e *testEnv, action string) *store.AuditLog {
 	return nil
 }
 
+func transferAccess(t *testing.T, e *testEnv, action string) *store.AccessLog {
+	t.Helper()
+	logs, err := e.db.ListAccess(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range logs {
+		if entry.Action == action {
+			entry := entry
+			return &entry
+		}
+	}
+	return nil
+}
+
 func TestValidTransferName(t *testing.T) {
 	for name, ok := range map[string]bool{
 		"report.pdf":             true,
@@ -149,22 +164,33 @@ func TestTransferUploadDownloadRoundTrip(t *testing.T) {
 		t.Fatalf("content-length = %q", resp.Header.Get("Content-Length"))
 	}
 
-	// The audit rows carry the operation, the name and the size, never the
-	// bytes themselves.
+	// Upload is an audit event; download is an access event. Both carry the
+	// operation, name and size, never the bytes themselves.
 	upload := transferAudit(t, e, "transfer_upload")
-	download := transferAudit(t, e, "transfer_download")
+	download := transferAccess(t, e, "transfer_download")
 	if upload == nil || download == nil {
-		t.Fatalf("missing audit rows: upload=%v download=%v", upload, download)
+		t.Fatalf("missing log rows: upload=%v download=%v", upload, download)
 	}
-	for _, row := range []*store.AuditLog{upload, download} {
-		if row.UserID != userID || row.Target != instance.ID || row.TargetName == "" {
-			t.Fatalf("audit row = %+v", row)
+	if transferAudit(t, e, "transfer_download") != nil {
+		t.Fatal("transfer_download must not be written to the audit log")
+	}
+	if transferAccess(t, e, "transfer_upload") != nil {
+		t.Fatal("transfer_upload must not be written to the access log")
+	}
+	for _, row := range []struct {
+		userID, target, targetName, detail string
+	}{
+		{upload.UserID, upload.Target, upload.TargetName, upload.Detail},
+		{download.UserID, download.Target, download.TargetName, download.Detail},
+	} {
+		if row.userID != userID || row.target != instance.ID || row.targetName == "" {
+			t.Fatalf("log row = %+v", row)
 		}
-		if !strings.Contains(row.Detail, `name="report.bin"`) || !strings.Contains(row.Detail, fmt.Sprintf("size=%d", len(content))) {
-			t.Fatalf("audit detail = %q", row.Detail)
+		if !strings.Contains(row.detail, `name="report.bin"`) || !strings.Contains(row.detail, fmt.Sprintf("size=%d", len(content))) {
+			t.Fatalf("log detail = %q", row.detail)
 		}
-		if strings.Contains(row.Detail, string(content)) {
-			t.Fatalf("audit detail stored file content: %q", row.Detail)
+		if strings.Contains(row.detail, string(content)) {
+			t.Fatalf("log detail stored file content: %q", row.detail)
 		}
 	}
 }
@@ -195,8 +221,8 @@ func TestTransferRequiresAuthentication(t *testing.T) {
 		}
 	}
 	for _, action := range []string{"transfer_upload", "transfer_download", "transfer_list", "transfer_delete"} {
-		if transferAudit(t, e, action) != nil {
-			t.Fatalf("unexpected %s audit entry", action)
+		if transferAudit(t, e, action) != nil || transferAccess(t, e, action) != nil {
+			t.Fatalf("unexpected %s log entry", action)
 		}
 	}
 }
@@ -372,8 +398,11 @@ func TestTransferListAndDelete(t *testing.T) {
 	if !strings.Contains(raw, `"b.bin"`) || strings.Contains(raw, `"a.bin"`) {
 		t.Fatalf("listing after delete = %s", raw)
 	}
-	if row := transferAudit(t, e, "transfer_list"); row == nil || !strings.Contains(row.Detail, "files=2") {
-		t.Fatalf("transfer_list audit row = %+v", row)
+	if row := transferAccess(t, e, "transfer_list"); row == nil || !strings.Contains(row.Detail, "files=2") {
+		t.Fatalf("transfer_list access row = %+v", row)
+	}
+	if transferAudit(t, e, "transfer_list") != nil {
+		t.Fatal("transfer_list must not be written to the audit log")
 	}
 	if row := transferAudit(t, e, "transfer_delete"); row == nil || !strings.Contains(row.Detail, `name="a.bin"`) || !strings.Contains(row.Detail, fmt.Sprintf("size=%d", len("a.bin"))) {
 		t.Fatalf("transfer_delete audit row = %+v", row)

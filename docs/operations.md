@@ -30,7 +30,8 @@ flowchart TD
 | `/niwari/login`, `/niwari/setup` | Login; one-time password setup (`?token=...`) |
 | `/niwari/admin` | Admin summary |
 | `/niwari/admin/users` | User list/create (`user.read`/`user.manage`/`role.manage`/`secret.admin`) |
-| `/niwari/admin/audit` | Audit log (`logs.view`) |
+| `/niwari/admin/audit` | Audit log (state changes; `logs.view`) |
+| `/niwari/admin/access` | Access log (proxy/Basic/secret-proxy/transfer download/list traffic; `logs.view`) |
 | `/niwari/admin/approvals` | All pending secret-proxy approvals (`secret.admin`) |
 | `/niwari/admin/roles` | Role list, `/new`, `/<id>` (`role.manage`) |
 | `/niwari/admin/deploy` | Global deploy controls, requests, jobs |
@@ -42,6 +43,7 @@ flowchart TD
 
 Niwari screens live under `/niwari/*`; member screens `/niwari/home/*`, administrator screens `/niwari/admin/*`. Legacy `/login`, `/home`, `/admin`, `/setup?token=...` redirect to `/niwari/*` (issued setup URLs keep working). Retired pre-split `/niwari/` paths return **404** explicitly (no redirect). Preserved endpoints: `/niwari/transfer*`, `/niwari/deploy/api/*`, `/niwari/shell/exec`, `/niwari/passkey/*`, `/niwari/home/secrets`, `/niwari/login`, `/niwari/logout`, `/niwari/setup`, `/niwari/lang`, `/niwari/healthz`, `/niwari/manifest.json`, `/niwari/static/*`. Other authenticated `GET` under `/niwari/` redirect to `/niwari/home`.
 
+- **Logs and retention**: `/niwari/admin/audit` and `/niwari/admin/access` show only their own rows (50 most recent, newest first; store listing is capped at 500) and both require `logs.view`. Audit rows default to 180 days (`NIWARI_AUDIT_RETENTION`; nonzero values below 180 days are rejected, `0` retains indefinitely). Access rows default to 72 hours (`NIWARI_ACCESS_RETENTION`; must be positive). Cleanup runs hourly and also removes expired sessions, setup tokens, and WebAuthn ceremonies. Legacy access-action rows are moved from audit to access at startup.
 - **PWA manifest**: public `GET /niwari/manifest.json`; every page includes `<link rel="manifest" href="/niwari/manifest.json">`. Names app `Niwari`, `start_url` `/niwari/home`, `display` `standalone`, icons `niwari-icon-192.png`/`niwari-icon-512.png` from `/niwari/static/` (512 also `maskable`). Niwari registers no root service worker.
 - **`/sw.js`**: when a root service is defined, Niwari returns a passthrough worker that intercepts nothing, preventing a root service's worker (scope `/`) from hiding `/niwari/admin` or `/niwari/login`; trade-off: service offline cache disabled, online behavior unchanged.
 - **OpenCode v2 API**: grouped under `/api/*`; v1 spellings (`/session`, `/global/health`, `/config`) do not exist in v2 — OpenCode returns SPA shell (GET) or 405 (POST), which still confirms proxying works. Verify after login (same checks as `TestNiwariPodmanIntegration`):
@@ -90,7 +92,7 @@ Equivalent JSON profile for clients that take a configuration object:
 
 - **Routing**: path mounts win as usual. Otherwise an explicit `X-Niwari-Service` header, then a username service suffix, selects an enabled `root_capable` root service; suffix errors (unknown, disabled, or non-root) return `400`. Without an explicit service, the user's saved default root is used, falling back to the global `root_default` service. Basic requests through root aliases (`/opencode/...`) strip the alias and proxy straight to that service without changing the saved default.
 - **No usable default**: authentication succeeds even when no default is configured/usable, so the response is **`404` JSON** (not `401`): `{"error":"no default service is configured","services":[...]}`. `services` uses the same `service.open` + role + enabled filters as the home service cards and lists `name`, `title`, entry `path`, `root`, and `aliases`; choose one with a username suffix, alias, or path. Wrong/malformed credentials return `401` JSON; role/permission denial returns `403`; an unknown/disabled/non-root username suffix returns `400`; a disabled or unavailable proxy service returns `503`.
-- **Streaming, headers, and UI**: SSE (`/api/event`) and WebSocket upgrades pass through unchanged. The client `Authorization` header is removed before forwarding; the gateway injects only the service's own backend credential. Basic requests never receive the injected Niwari control panel and never get HTML login/error redirects. They skip CSRF/cookies, and every authenticated Basic proxy request (including rejected/forbidden/no-default resolutions) is audited as `basic_auth_access` with method, path, remote address, result, and resolved service, never the token; failed authentication writes a warning without credentials.
+- **Streaming, headers, and UI**: SSE (`/api/event`) and WebSocket upgrades pass through unchanged. The client `Authorization` header is removed before forwarding; the gateway injects only the service's own backend credential. Basic requests never receive the injected Niwari control panel and never get HTML login/error redirects. They skip CSRF/cookies, and every authenticated Basic proxy request (including rejected/forbidden/no-default resolutions) is written to the access log as `basic_auth_access` with method, path, remote address, result, and resolved service, never the token; failed authentication writes `basic_auth_rejected` with method, path, remote, and result only (no credentials), and a warning. Permitted non-Basic requests write `proxy_access`; WebSocket/SSE openings write `proxy_stream_open` to the access log. None of these write the audit log.
 
 ## Multilingual UI
 
@@ -148,7 +150,7 @@ Exchanges files between an external agent (e.g. Muse) and an instance; only `/da
 - **Instance resolution**: same as shell API; with multiple instances and none matching default root, pass `?instance_id=` (other user's ID = 404).
 - **Size limit**: 100MB per file; Content-Length pre-check and streaming check return 413. Oversize upload writes a temp file/atomic replace, never corrupting an existing file.
 - **File names**: single path segment only; empty, `.`, `..`, slashes (including URL-encoded `%2F` rejected after decoding), backslashes, control chars, invalid UTF-8, and >255 bytes rejected with 400.
-- **List format**: `{"instance_id":"ins_...","files":[{"name":"report.pdf","size":1234,"modified_at":1734048000}, ...]}` sorted by name. Audit records `transfer_upload`/`download`/`list`/`delete` with only file name and size, never contents.
+- **List format**: `{"instance_id":"ins_...","files":[{"name":"report.pdf","size":1234,"modified_at":1734048000}, ...]}` sorted by name. `transfer_upload`/`transfer_delete` write audit rows; `transfer_download`/`transfer_list` write access rows. They record only file name and size, never contents.
 - **UI**: `/niwari/home/files` ("File transfer" on home) lists, uploads (select or drag/drop), downloads, and deletes with confirmation via same API.
 - Old files are not auto-deleted; clean up manually. Dotfiles (e.g. `.hidden`) can be uploaded/downloaded but do not appear in list.
 

@@ -61,8 +61,16 @@ type Config struct {
 	ShellTimeout     time.Duration // per-command limit for the shell API
 	SessionTTL       time.Duration
 	SetupTTL         time.Duration
-	CookieSecure     bool
-	ControlPanel     bool // inject a Niwari panel into proxied HTML pages
+	// AuditRetention keeps state-change audit rows for at least 180 days
+	// unless set to 0 (retain indefinitely). It can never be shorter than
+	// the historical 180-day window.
+	AuditRetention time.Duration
+	// AccessRetention bounds high-volume access rows. It must be positive
+	// so automatic deletion always exists; 72h keeps about three days at
+	// one proxied request per second under the 500-row listing limit.
+	AccessRetention time.Duration
+	CookieSecure    bool
+	ControlPanel    bool // inject a Niwari panel into proxied HTML pages
 
 	// TrustedProxies lists CIDRs (or bare IPs) whose X-Forwarded-For
 	// headers the server may trust when resolving the client address.
@@ -136,6 +144,8 @@ func Default() Config {
 		ShellTimeout:            durationEnv("NIWARI_SHELL_TIMEOUT", 60*time.Second),
 		SessionTTL:              durationEnv("NIWARI_SESSION_TTL", 7*24*time.Hour),
 		SetupTTL:                durationEnv("NIWARI_SETUP_TTL", 15*time.Minute),
+		AuditRetention:          durationEnv("NIWARI_AUDIT_RETENTION", 180*24*time.Hour),
+		AccessRetention:         durationEnv("NIWARI_ACCESS_RETENTION", 72*time.Hour),
 		CookieSecure:            boolEnv("NIWARI_COOKIE_SECURE", true),
 		ControlPanel:            boolEnv("NIWARI_CONTROL_PANEL", true),
 		TrustedProxies:          splitEnv("NIWARI_TRUSTED_PROXIES", ""),
@@ -400,6 +410,15 @@ func (c Config) Validate() error {
 	}
 	if c.SetupTTL < time.Minute || c.SetupTTL > 24*time.Hour {
 		return fmt.Errorf("setup TTL must be between one minute and 24 hours")
+	}
+	if c.AuditRetention < 0 {
+		return fmt.Errorf("audit log retention must not be negative")
+	}
+	if c.AuditRetention > 0 && c.AuditRetention < 180*24*time.Hour {
+		return fmt.Errorf("audit log retention must be at least 180 days or 0 (retain indefinitely)")
+	}
+	if c.AccessRetention <= 0 {
+		return fmt.Errorf("access log retention must be positive")
 	}
 	if c.PIDs < 32 {
 		return fmt.Errorf("PID limit must be at least 32")

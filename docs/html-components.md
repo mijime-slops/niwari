@@ -35,7 +35,8 @@ Key shared compositions:
 - `token-table`, `secrets-table`, `env-table`, `audit-table` and
   `approvals-table` share the same card-wrapped `data-table` row format and
   `action-form` action buttons across home, settings, user detail and admin
-  screens.
+  screens. `audit-table` accepts an optional `Empty` message so audit and
+  access pages keep separate empty-state translations.
 
 ## Template inventory
 
@@ -44,14 +45,15 @@ is the current worktree.
 
 | Template | Before | After | Uses |
 |---|---:|---:|---|
-| `admin.html` | 14 | 14 | `page-head`, `list-row` |
+| `admin.html` | 14 | 15 | `page-head`, `list-row` |
+| `admin_access.html` | 0 | 8 | `page-head`, `audit-table` |
 | `admin_approvals.html` | 8 | 8 | `page-head`, `approvals-table` |
 | `admin_audit.html` | 8 | 8 | `page-head`, `audit-table` |
 | `admin_roles.html` | 89 | 76 | `page-head`, `section-head`, `form-row`, `permission-editor`, `list-row`, `action-form`, `identity`, `empty` |
 | `admin_user.html` | 136 | 121 | `page-head`, `section-head`, `secret-once`, `form-row`, `toggle`, `permission-editor`, `action-form`, `badge`, `token-table`, `token-form`, `secrets-table`, `secret-form`, `env-table`, `audit-table`, `identity`, `empty` |
 | `admin_users.html` | 36 | 25 | `page-head`, `secret-once`, `list-row`, `form-row`, `button`, `empty` |
 | `base.html` | 68 | 68 | `action-form`, `bottom-link` |
-| `components.html` | 218 | 267 | shared definitions |
+| `components.html` | 218 | 268 | shared definitions |
 | `deploy.html` | 124 | 108 | `page-head`, `section-head`, `form-row`, `action-form`, `button`, `badge`, `table-head`, `empty` |
 | `env.html` | 19 | 19 | `page-head`, `section-head`, `env-table`, `form-row`, `button` |
 | `error.html` | 2 | 2 | `button` |
@@ -62,7 +64,7 @@ is the current worktree.
 | `settings.html` | 61 | 61 | `page-head`, `section-head`, `list-row`, `list-row-form`, `secret-once`, `token-table`, `token-form`, `form-row`, `button`, `empty` |
 | `setup.html` | 13 | 13 | `identity`, `input`, `form-row`, `button` |
 | `transfer.html` | 50 | 50 | `page-head`, `input`, `icon`, `button`, `table-head`, `empty` |
-| **Total HTML** | **929** | **897** | page templates alone: 630, components: 267 |
+| **Total HTML** | **929** | **907** | page templates alone: 639, components: 268 |
 
 `style.css`: 2409 → 1062 lines. `admin.js`: 220 → 219 lines.
 `transfer.js`: 366 lines. Total template + static JS/CSS lines:

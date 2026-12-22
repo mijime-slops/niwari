@@ -138,7 +138,7 @@ func TestNoHintCaptionsOrExplanatorySubtitles(t *testing.T) {
 		}
 	}
 
-	pages := []string{"/niwari/home", "/niwari/home/settings", "/niwari/home/env", "/niwari/home/files", "/niwari/home/secrets", "/niwari/admin", "/niwari/admin/users", "/niwari/admin/approvals", "/niwari/admin/roles", "/niwari/admin/roles/new", "/niwari/admin/audit", "/niwari/admin/users/" + e.admin}
+	pages := []string{"/niwari/home", "/niwari/home/settings", "/niwari/home/env", "/niwari/home/files", "/niwari/home/secrets", "/niwari/admin", "/niwari/admin/users", "/niwari/admin/approvals", "/niwari/admin/roles", "/niwari/admin/roles/new", "/niwari/admin/audit", "/niwari/admin/access", "/niwari/admin/users/" + e.admin}
 	roles, err := e.db.ListRoles(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -196,8 +196,10 @@ func TestAdminSubnavReflectsPermissions(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin page status = %d", resp.StatusCode)
 	}
-	if !strings.Contains(page, `href="/niwari/admin/audit"`) {
-		t.Fatalf("auditor cannot reach the audit page: %s", page)
+	for _, want := range []string{`href="/niwari/admin/audit"`, `href="/niwari/admin/access"`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("auditor cannot reach %q: %s", want, page)
+		}
 	}
 	for _, unwanted := range []string{`href="/niwari/admin/users"`, `href="/niwari/admin/roles"`, `href="/niwari/admin/approvals"`, `href="/niwari/admin/deploy"`} {
 		if strings.Contains(page, unwanted) {
@@ -207,6 +209,10 @@ func TestAdminSubnavReflectsPermissions(t *testing.T) {
 	resp, audit := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/audit", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(audit, `id="audit"`) {
 		t.Fatalf("auditor cannot open the audit page: status=%d body=%s", resp.StatusCode, audit)
+	}
+	resp, access := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/access", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(access, `id="access"`) {
+		t.Fatalf("auditor cannot open the access page: status=%d body=%s", resp.StatusCode, access)
 	}
 	if resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("auditor reached the users page: %d", resp.StatusCode)

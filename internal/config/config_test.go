@@ -404,3 +404,67 @@ func TestWebAuthnExplicitOriginsAndValidation(t *testing.T) {
 		t.Fatal("RP ID with a scheme accepted")
 	}
 }
+
+func TestAuditAccessRetentionDefaultsAndValidation(t *testing.T) {
+	t.Setenv("NIWARI_AUDIT_RETENTION", "")
+	t.Setenv("NIWARI_ACCESS_RETENTION", "")
+	cfg := Default()
+	if cfg.AuditRetention != 180*24*time.Hour {
+		t.Fatalf("audit retention default = %v, want 4320h", cfg.AuditRetention)
+	}
+	if cfg.AccessRetention != 72*time.Hour {
+		t.Fatalf("access retention default = %v, want 72h", cfg.AccessRetention)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default log retention rejected: %v", err)
+	}
+
+	// Audit retention may be extended or disabled, but never shortened below
+	// the historical 180-day audit window.
+	t.Setenv("NIWARI_AUDIT_RETENTION", "4320h")
+	if cfg := Default(); cfg.AuditRetention != 180*24*time.Hour {
+		t.Fatalf("audit retention env = %v, want 4320h", cfg.AuditRetention)
+	}
+	t.Setenv("NIWARI_AUDIT_RETENTION", "2160h")
+	cfg = Default()
+	if cfg.AuditRetention != 90*24*time.Hour {
+		t.Fatalf("audit retention env = %v, want 2160h", cfg.AuditRetention)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("audit retention shorter than 180 days accepted")
+	}
+	t.Setenv("NIWARI_AUDIT_RETENTION", "-1h")
+	cfg = Default()
+	if cfg.AuditRetention != -time.Hour {
+		t.Fatalf("negative audit retention parsed as %v", cfg.AuditRetention)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("negative audit retention accepted")
+	}
+	t.Setenv("NIWARI_AUDIT_RETENTION", "0")
+	cfg = Default()
+	if cfg.AuditRetention != 0 {
+		t.Fatalf("disabled audit retention = %v, want 0", cfg.AuditRetention)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("disabled audit retention rejected: %v", err)
+	}
+
+	// Access retention must stay positive and is configurable independently.
+	t.Setenv("NIWARI_AUDIT_RETENTION", "")
+	t.Setenv("NIWARI_ACCESS_RETENTION", "168h")
+	cfg = Default()
+	if cfg.AccessRetention != 7*24*time.Hour {
+		t.Fatalf("access retention env = %v, want 168h", cfg.AccessRetention)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("configured access retention rejected: %v", err)
+	}
+	for _, value := range []string{"0", "-1h"} {
+		t.Setenv("NIWARI_ACCESS_RETENTION", value)
+		cfg = Default()
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("access retention %q accepted", value)
+		}
+	}
+}

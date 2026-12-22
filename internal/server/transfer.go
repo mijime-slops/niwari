@@ -225,17 +225,24 @@ func (s *Server) transferError(w http.ResponseWriter, r *http.Request, instance 
 	}
 }
 
-// auditTransfer records the operation, the file name and its size. The
-// file's contents are deliberately not stored: audit rows are long-lived
-// and readable by administrators, while transferred files can carry
-// credentials or other secrets. A failed audit write never fails the
-// surrounding request, matching the shell handler's contract.
+// auditTransfer records the operation, the file name and its size. Uploads
+// and deletions change state and go to the audit log; downloads and listings
+// only pass data through and go to the access log. File contents are never
+// stored in either table. A failed write never fails the surrounding request,
+// matching the shell handler's contract.
 func (s *Server) auditTransfer(ctx context.Context, actorID, action string, outcome manager.TransferOutcome, size int64) {
 	detail := fmt.Sprintf("name=%q; size=%d", outcome.Name, size)
 	if action == "transfer_list" {
 		detail = fmt.Sprintf("files=%d", size)
 	}
-	if err := s.audit(ctx, actorID, action, outcome.Instance.ID, s.instanceAuditTarget(ctx, outcome.Instance.ID), detail); err != nil {
+	targetName := s.instanceAuditTarget(ctx, outcome.Instance.ID)
+	var err error
+	if action == "transfer_download" || action == "transfer_list" {
+		err = s.access(ctx, actorID, action, outcome.Instance.ID, targetName, detail)
+	} else {
+		err = s.audit(ctx, actorID, action, outcome.Instance.ID, targetName, detail)
+	}
+	if err != nil {
 		s.log.Warn("write transfer audit entry failed", "user", actorID, "instance", outcome.Instance.ID, "error", err)
 	}
 }

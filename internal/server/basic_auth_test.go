@@ -137,8 +137,8 @@ func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
 		t.Fatalf("non-root explicit service status=%d body=%s", resp.StatusCode, body)
 	}
 
-	// The access is audited without the token value.
-	logs, err := e.db.ListAudit(context.Background(), 50)
+	// The access is recorded in the access log without the token value.
+	logs, err := e.db.ListAccess(context.Background(), 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,17 +146,17 @@ func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
 	for _, entry := range logs {
 		if entry.Action == "basic_auth_access" && entry.UserID == e.admin && strings.Contains(entry.Detail, "path=/api/info") {
 			if !strings.Contains(entry.Detail, "result=allowed") {
-				t.Fatalf("basic auth audit entry missing result: %+v", entry)
+				t.Fatalf("basic auth access entry missing result: %+v", entry)
 			}
 			found = true
 		}
 		joined := entry.Action + entry.Target + entry.TargetName + entry.Detail + entry.ActorName
 		if strings.Contains(joined, token) {
-			t.Fatalf("basic API token leaked into audit row: %+v", entry)
+			t.Fatalf("basic API token leaked into access row: %+v", entry)
 		}
 	}
 	if !found {
-		t.Fatalf("basic auth access missing from audit log: %+v", logs)
+		t.Fatalf("basic auth access missing from access log: %+v", logs)
 	}
 }
 

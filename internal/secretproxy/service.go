@@ -886,20 +886,24 @@ func sanitizeDetail(value string) string {
 	return value
 }
 
+// audit records secret-proxy request access in the access log. These rows
+// describe requests that passed through or were denied; they never change
+// state and therefore never belong in the audit log. Callers sanitize the
+// detail so no secret value or injected header content is included.
 func (s *Service) audit(ctx context.Context, userID, action, target, targetName, detail string) {
 	if s.store == nil {
 		return
 	}
-	id, err := ids.New("aud")
+	id, err := ids.New("acc")
 	if err != nil {
 		return
 	}
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := s.store.AddAudit(auditCtx, store.AuditLog{
+	if err := s.store.AddAccess(auditCtx, store.AccessLog{
 		ID: id, UserID: userID, Action: action, Target: target, TargetName: targetName, Detail: detail,
 	}); err != nil {
-		s.log.Warn("niwac audit write failed", "action", action, "user", userID, "error", err)
+		s.log.Warn("niwac access log write failed", "action", action, "user", userID, "error", err)
 	}
 }
 

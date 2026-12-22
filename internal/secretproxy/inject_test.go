@@ -257,7 +257,7 @@ approval = "none"
 
 func assertInjectFailureAudit(t *testing.T, f *proxyFixture, userID, upstreamHost, secret string) {
 	t.Helper()
-	logs, err := f.db.ListAudit(context.Background(), 100)
+	logs, err := f.db.ListAccess(context.Background(), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
