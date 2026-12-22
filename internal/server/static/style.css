@@ -210,19 +210,13 @@ a:hover {
 }
 
 .brand-mark {
-  display: grid;
-  place-items: center;
+  display: block;
   flex: none;
   width: 32px;
   height: 32px;
   border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.brand-mark svg {
-  width: 20px;
-  height: 20px;
+  object-fit: cover;
+  background: var(--surface-subtle);
 }
 
 .brand-name {

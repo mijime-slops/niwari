@@ -44,7 +44,7 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="/niwari/home" title="Niwari" aria-label="Niwari">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-8"/><path d="M12 13c0-3.31-2.69-6-6-6 0 3.31 2.69 6 6 6Z"/><path d="M12 11c0-3.86 3.14-7 7-7 0 3.86-3.14 7-7 7Z"/></svg></span>
+        <img class="brand-mark" src="/niwari/static/niwari-icon-192.png" alt="Niwari" width="32" height="32">
         <span class="brand-name">Niwari</span>
       </a>
       {{if .User}}<a class="account-link" href="/niwari/home/settings" title="{{.User.Username}}" aria-label="{{.T "base.account"}}"><span class="avatar" aria-hidden="true">{{initial .User.Username}}</span></a>{{end}}
