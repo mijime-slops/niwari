@@ -951,8 +951,8 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 			env["NODE_EXTRA_CA_CERTS"] = secretproxy.CAContainerPath
 			env["NIWAC_CA_FILE"] = secretproxy.CAContainerPath
 			// Local loopback services must not be sent through the host
-			// proxy; every other destination stays subject to the route
-			// allow-list.
+			// proxy; other destinations go through route interception or the
+			// configured passthrough allow-list.
 			env["no_proxy"] = "localhost,127.0.0.1,::1"
 			env["NO_PROXY"] = "localhost,127.0.0.1,::1"
 			configFiles = append(configFiles, runtime.ConfigFile{Target: secretproxy.CAContainerPath, Content: string(m.secretProxy.CAPEM()), Mode: 0o644})

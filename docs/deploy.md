@@ -284,7 +284,7 @@ changed**):
 | `~/.config/niwari/gateway.env` | 0600 | `EnvironmentFile` for `niwari.service`. Holds `NIWARI_LLM_API_KEY`, `NIWARI_OTARI_MASTER_KEY`, `NIWARI_OTARI_SIGNIN_PASSWORD` and other secrets together with DB/BaseURL settings. `deploy/otari-model-sync.py` also reads it |
 | `~/.config/niwari/services.toml` | 0600 | Container service definitions. `env` may hold service secrets; proxy `password_env` references a variable name in `gateway.env` |
 | `~/.config/niwari/niwari-admin.txt`, `otari-admin.txt` | 0600 | Initial admin/operator records (not read by the service) |
-| `~/.config/niwari/niwac.toml` | 0644 | `niwac` secret-proxy route allow-list (hosts, paths, methods, secret names; never secret values) |
+| `~/.config/niwari/niwac.toml` | 0644 | `niwac` secret-proxy route/passthrough configuration (hosts, paths, methods, secret names, optional passthrough allow-list; never secret values) |
 | `~/.local/share/niwari/niwac/` | 0700 | `niwac` dedicated CA (`ca.pem` 0644, `ca-key.pem` 0600) and proxy token key (`token.key` 0600) |
 | `~/.local/share/niwari/master.key` | 0600 | Key encrypting credentials in `gateway.db` (target of `NIWARI_MASTER_KEY`) |
 | `~/.local/share/niwari/gateway.db` | 0600 | Sessions, encrypted backend secrets, registered secrets, per-user LLM keys |

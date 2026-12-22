@@ -86,7 +86,7 @@ and verification are in [docs/setup.md](docs/setup.md). In short:
 | [docs/configuration.md](docs/configuration.md) | Environment variable reference, secrets and state paths, `services.toml`, LLM/Otari setup, OpenTelemetry, shared directory |
 | [docs/operations.md](docs/operations.md) | Screens, routes, PWA, service behavior, multilingual UI, passkeys, view-as, control panel, transfer API, idle/retention, creating users |
 | [docs/security.md](docs/security.md) | Trust boundaries, security assumptions, limitations, RBAC, roles, permissions, audit, deployment threat model |
-| [docs/niwac-secret-proxy.md](docs/niwac-secret-proxy.md) | `niwac` route TOML, injection formats, approvals, secret storage/RBAC, container environment, security assumptions |
+| [docs/niwac-secret-proxy.md](docs/niwac-secret-proxy.md) | `niwac` route and passthrough TOML, injection formats, approvals, secret storage/RBAC, container environment, security assumptions |
 | [docs/deploy.md](docs/deploy.md) | Installing and migrating `unitgate`, Niwari adapter integration, approval flow, host credential migration, unitdeploy migration runbook |
 | [docs/development.md](docs/development.md) | Static analysis/hooks, Go/Rapid tests, Podman integration tests, E2E, Quint, self-hosting Niwari through Niwari |
 | [deploy/README.md](deploy/README.md) | Deployment asset index for units, Containerfiles, network and timers |

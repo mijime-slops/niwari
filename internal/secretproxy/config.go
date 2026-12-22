@@ -1,9 +1,10 @@
 // Package secretproxy implements niwac, the host-side HTTPS intercepting proxy
 // that injects Niwari-managed secrets into requests from a user's containers.
 //
-// The proxy is an explicit allow-list, not a general egress proxy: every
-// requested host, path and method must match a configured route, otherwise
-// the request is denied. Each user authenticates with an opaque proxy token
+// Requests matching a configured route are intercepted (TLS terminated) so
+// secrets can be injected after route, path and method checks. Non-route hosts
+// are passed through as opaque CONNECT tunnels (optionally restricted by a
+// host-pattern allow-list). Each user authenticates with an opaque proxy token
 // and can only use secrets registered for that same user.
 package secretproxy
 
@@ -29,11 +30,16 @@ const (
 	DefaultSecretKind      = "bearer"
 	DefaultInjectHeader    = "Authorization"
 	DefaultInjectFormat    = "Bearer {secret}"
-	CAFileName             = "ca.pem"
-	CAKeyFileName          = "ca-key.pem"
-	tokenKeyFileName       = "token.key"
-	CAContainerPath        = "/etc/niwac-ca.pem"
-	BinContainerPath       = "/usr/local/bin/niwac"
+	// Passthrough connections are audited by host and user by default; the
+	// tunnel is never decrypted, so only host-level metadata is available.
+	DefaultPassthroughAudit = PassthroughAuditHost
+	PassthroughAuditHost    = "host"
+	PassthroughAuditNone    = "none"
+	CAFileName              = "ca.pem"
+	CAKeyFileName           = "ca-key.pem"
+	tokenKeyFileName        = "token.key"
+	CAContainerPath         = "/etc/niwac-ca.pem"
+	BinContainerPath        = "/usr/local/bin/niwac"
 )
 
 var (
@@ -47,8 +53,16 @@ var (
 type Config struct {
 	ApprovalTimeout time.Duration
 	ApprovalWindow  time.Duration
-	Secrets         []SecretDef
-	Routes          []Route
+	// Passthrough holds normalized host patterns allowed to tunnel without
+	// interception when PassthroughConfigured is true. An unconfigured list
+	// allows every non-route host to pass through.
+	Passthrough           []string
+	PassthroughConfigured bool
+	// PassthroughAudit is "host" (default) or "none". Passthrough tunnels are
+	// never decrypted, so only the target host and user can be audited.
+	PassthroughAudit string
+	Secrets          []SecretDef
+	Routes           []Route
 }
 
 // SecretDef declares a secret name and kind a route may reference. Values are
@@ -82,10 +96,12 @@ type Route struct {
 }
 
 type fileConfig struct {
-	ApprovalTimeout string       `toml:"approval_timeout"`
-	ApprovalWindow  string       `toml:"approval_window"`
-	Secrets         []fileSecret `toml:"secrets"`
-	Routes          []fileRoute  `toml:"routes"`
+	ApprovalTimeout  string       `toml:"approval_timeout"`
+	ApprovalWindow   string       `toml:"approval_window"`
+	Passthrough      []string     `toml:"passthrough"`
+	PassthroughAudit string       `toml:"passthrough_audit"`
+	Secrets          []fileSecret `toml:"secrets"`
+	Routes           []fileRoute  `toml:"routes"`
 }
 
 type fileSecret struct {
@@ -110,8 +126,8 @@ type fileRoute struct {
 }
 
 // LoadConfig reads a niwac configuration file. A missing file is not an error:
-// it yields an empty configuration with default timeouts, which denies every
-// proxied request.
+// it yields an empty configuration with default timeouts, no secret-injecting
+// routes, and unrestricted (host-audited) passthrough for non-route hosts.
 func LoadConfig(path string) (Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return DefaultConfig(), nil
@@ -130,9 +146,15 @@ func LoadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
-// DefaultConfig is the empty deny-all configuration.
+// DefaultConfig has no secret-injecting routes. Non-route hosts pass through
+// by default because PassthroughConfigured is false, and each tunnel is
+// audited with its host and user.
 func DefaultConfig() Config {
-	return Config{ApprovalTimeout: DefaultApprovalTimeout, ApprovalWindow: DefaultApprovalWindow}
+	return Config{
+		ApprovalTimeout:  DefaultApprovalTimeout,
+		ApprovalWindow:   DefaultApprovalWindow,
+		PassthroughAudit: DefaultPassthroughAudit,
+	}
 }
 
 // ParseConfig decodes and strictly validates a niwac TOML document.
@@ -158,6 +180,27 @@ func ParseConfig(data []byte) (Config, error) {
 		if err != nil || cfg.ApprovalWindow <= 0 {
 			return Config{}, fmt.Errorf("approval_window must be a positive duration")
 		}
+	}
+	if file.Passthrough != nil {
+		cfg.PassthroughConfigured = true
+		cfg.Passthrough = make([]string, 0, len(file.Passthrough))
+		for i, raw := range file.Passthrough {
+			pattern, err := normalizePassthroughPattern(raw)
+			if err != nil {
+				return Config{}, fmt.Errorf("passthrough #%d: %w", i+1, err)
+			}
+			cfg.Passthrough = append(cfg.Passthrough, pattern)
+		}
+	}
+	auditMode := strings.ToLower(strings.TrimSpace(file.PassthroughAudit))
+	if auditMode == "" {
+		auditMode = DefaultPassthroughAudit
+	}
+	switch auditMode {
+	case PassthroughAuditHost, PassthroughAuditNone:
+		cfg.PassthroughAudit = auditMode
+	default:
+		return Config{}, fmt.Errorf("passthrough_audit must be %q or %q", PassthroughAuditHost, PassthroughAuditNone)
 	}
 	declared := make(map[string]string, len(file.Secrets))
 	for i, entry := range file.Secrets {
@@ -277,6 +320,92 @@ func normalizeRoute(entry fileRoute, declared map[string]string) (Route, error) 
 		Inject: Inject{Header: header, Format: format, tmpl: injectTmpl}, Approval: approval, Audit: audit,
 		pathPatterns: patterns,
 	}, nil
+}
+
+// normalizePassthroughPattern validates a host pattern for the passthrough
+// allow-list. Patterns match the CONNECT target hostname (ports are ignored):
+// "*" matches any sequence, so "*.opencode.ai" matches subdomains but not the
+// apex "opencode.ai". IPv4/IPv6 literals (optionally bracketed for IPv6) match
+// exactly.
+func normalizePassthroughPattern(raw string) (string, error) {
+	pattern := strings.ToLower(strings.TrimSpace(raw))
+	if pattern == "" {
+		return "", fmt.Errorf("host pattern must not be empty")
+	}
+	if strings.Contains(pattern, "://") || strings.ContainsAny(pattern, "/\\ \t\r\n\x00?#@") {
+		return "", fmt.Errorf("host pattern %q must not contain a scheme, path, port, or whitespace", raw)
+	}
+	if strings.HasPrefix(pattern, "[") && strings.HasSuffix(pattern, "]") {
+		inner := strings.TrimSuffix(strings.TrimPrefix(pattern, "["), "]")
+		ip := net.ParseIP(inner)
+		if ip == nil || ip.To4() != nil {
+			return "", fmt.Errorf("bracketed host pattern %q must be an IPv6 literal", raw)
+		}
+		return inner, nil
+	}
+	if strings.Contains(pattern, ":") {
+		if net.ParseIP(pattern) == nil {
+			return "", fmt.Errorf("host pattern %q must not include a port", raw)
+		}
+		return pattern, nil
+	}
+	for _, r := range pattern {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' || r == '*' {
+			continue
+		}
+		return "", fmt.Errorf("invalid character %q in host pattern %q", r, raw)
+	}
+	return pattern, nil
+}
+
+// AllowsPassthrough reports whether host may be tunneled without TLS
+// interception. When no passthrough list was configured, every non-route host
+// is allowed.
+func (c Config) AllowsPassthrough(host string) bool {
+	if !c.PassthroughConfigured {
+		return true
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	for _, pattern := range c.Passthrough {
+		if matchHostPattern(pattern, host) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchHostPattern matches a lowercased host against a validated pattern where
+// "*" matches any sequence of characters (including dots).
+func matchHostPattern(pattern, host string) bool {
+	if !strings.Contains(pattern, "*") {
+		return pattern == host
+	}
+	parts := strings.Split(pattern, "*")
+	if !strings.HasPrefix(pattern, "*") {
+		if !strings.HasPrefix(host, parts[0]) {
+			return false
+		}
+		host = host[len(parts[0]):]
+		parts = parts[1:]
+	} else {
+		parts = parts[1:]
+	}
+	if !strings.HasSuffix(pattern, "*") {
+		last := parts[len(parts)-1]
+		if !strings.HasSuffix(host, last) {
+			return false
+		}
+		host = host[:len(host)-len(last)]
+		parts = parts[:len(parts)-1]
+	}
+	for _, part := range parts {
+		idx := strings.Index(host, part)
+		if idx < 0 {
+			return false
+		}
+		host = host[idx+len(part):]
+	}
+	return true
 }
 
 // validateRouteHost accepts a hostname or IP literal with an optional port.

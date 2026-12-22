@@ -2,6 +2,7 @@ package secretproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -140,6 +141,11 @@ func (f *proxyFixture) putSecretDisabled(userID, name, value string, disabled bo
 
 func (f *proxyFixture) client(userID string, timeout time.Duration) *http.Client {
 	f.t.Helper()
+	return f.clientWithRoots(userID, f.caPool, timeout)
+}
+
+func (f *proxyFixture) clientWithRoots(userID string, roots *x509.CertPool, timeout time.Duration) *http.Client {
+	f.t.Helper()
 	proxyURL, err := url.Parse(f.svc.ClientURL(userID))
 	if err != nil {
 		f.t.Fatal(err)
@@ -149,7 +155,7 @@ func (f *proxyFixture) client(userID string, timeout time.Duration) *http.Client
 		Transport: &http.Transport{
 			Proxy:             http.ProxyURL(proxyURL),
 			ForceAttemptHTTP2: false,
-			TLSClientConfig:   &tls.Config{RootCAs: f.caPool, MinVersion: tls.VersionTLS12},
+			TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		},
 	}
 }
@@ -432,16 +438,19 @@ func TestProxyOverwriteTakesEffectAndCorruptCiphertextFailsClosed(t *testing.T) 
 	}
 }
 
-func TestProxyRequiresAuthAndDeniesUnknownHost(t *testing.T) {
-	var upstreamHost string
+func TestProxyRequiresAuthForConnectAndPassthrough(t *testing.T) {
 	f, _, _ := newFixture(t, func(host string) string {
-		upstreamHost = host
 		return routeConfig(host, "")
 	})
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unauthenticated request reached the passthrough upstream")
+	}))
+	t.Cleanup(upstream.Close)
+	authority := upstream.Listener.Addr().String()
 	addr := f.svc.Addr()
 	alice := f.users["alice"]
 
-	rawConnect := func(authHeader, host string) string {
+	rawConnect := func(authHeader, authority string) string {
 		t.Helper()
 		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
 		if err != nil {
@@ -449,7 +458,7 @@ func TestProxyRequiresAuthAndDeniesUnknownHost(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-		request := "CONNECT " + host + ":443 HTTP/1.1\r\nHost: " + host + ":443\r\n"
+		request := "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n"
 		if authHeader != "" {
 			request += "Proxy-Authorization: " + authHeader + "\r\n"
 		}
@@ -464,16 +473,19 @@ func TestProxyRequiresAuthAndDeniesUnknownHost(t *testing.T) {
 		return strings.TrimSpace(line)
 	}
 
-	if line := rawConnect("", "unmatched.example.test"); !strings.Contains(line, "407") {
+	if line := rawConnect("", authority); !strings.Contains(line, "407") {
 		t.Fatalf("unauthenticated CONNECT status line = %q", line)
 	}
 	token := f.svc.Token(alice)
 	authHeader := "Basic " + base64.StdEncoding.EncodeToString([]byte("niwac:"+token))
-	if line := rawConnect(authHeader, "unmatched.example.test"); !strings.Contains(line, "403") {
-		t.Fatalf("unknown host CONNECT status line = %q", line)
-	}
-	if line := rawConnect("Basic "+base64.StdEncoding.EncodeToString([]byte("niwac:wrong")), "127.0.0.1"); !strings.Contains(line, "407") {
+	if line := rawConnect("Basic "+base64.StdEncoding.EncodeToString([]byte("niwac:wrong")), "127.0.0.1:443"); !strings.Contains(line, "407") {
 		t.Fatalf("wrong token CONNECT status line = %q", line)
+	}
+	if line := rawConnect("Basic "+base64.StdEncoding.EncodeToString([]byte("niwac:wrong")), authority); !strings.Contains(line, "407") {
+		t.Fatalf("wrong token passthrough CONNECT status line = %q", line)
+	}
+	if line := rawConnect(authHeader, authority); !strings.Contains(line, "200") {
+		t.Fatalf("authenticated passthrough CONNECT status line = %q", line)
 	}
 
 	// Control requests also require proxy authentication.
@@ -490,7 +502,207 @@ func TestProxyRequiresAuthAndDeniesUnknownHost(t *testing.T) {
 	if resp.StatusCode != http.StatusProxyAuthRequired {
 		t.Fatalf("control without auth = %d", resp.StatusCode)
 	}
-	_ = upstreamHost
+}
+
+func TestProxyPassthroughForNonRouteHostPreservesUpstreamCertificateAndAuditsHostOnly(t *testing.T) {
+	const secretValue = "route-secret-must-not-leak"
+	f, _, routeRec := newFixture(t, func(host string) string {
+		return routeConfig(host, "")
+	})
+	alice := f.users["alice"]
+	f.putSecret(alice, "api_token", secretValue)
+
+	passRec := &upstreamRecorder{}
+	passthrough := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		passRec.record(r)
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	t.Cleanup(passthrough.Close)
+	host := passthrough.Listener.Addr().String()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(passthrough.Certificate())
+	client := f.clientWithRoots(alice, roots, 5*time.Second)
+	target := "https://" + host + "/v1/models?token=query-secret"
+	resp, err := client.Get(target)
+	if err != nil {
+		t.Fatalf("GET %s: %v", target, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(body) != "upstream-ok" {
+		t.Fatalf("passthrough response = %d %q", resp.StatusCode, string(body))
+	}
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+		t.Fatal("passthrough response has no TLS peer certificate")
+	}
+	if !bytes.Equal(resp.TLS.PeerCertificates[0].Raw, passthrough.Certificate().Raw) {
+		t.Fatal("passthrough upstream certificate was replaced by the proxy CA")
+	}
+	calls, header, _, path := passRec.snapshot()
+	if calls != 1 || path != "/v1/models" {
+		t.Fatalf("passthrough upstream saw calls=%d path=%q", calls, path)
+	}
+	if got := header.Get("Authorization"); got != "" {
+		t.Fatalf("route secret leaked into passthrough Authorization: %q", got)
+	}
+	if header.Get("Proxy-Authorization") != "" {
+		t.Fatal("proxy credentials leaked into passthrough upstream")
+	}
+	if routeRec.count() != 0 {
+		t.Fatal("route upstream was reached by passthrough request")
+	}
+	client.CloseIdleConnections()
+
+	logs, err := f.db.ListAudit(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var passthroughAudits, denied int
+	for _, entry := range logs {
+		switch entry.Action {
+		case "secret_proxy_passthrough":
+			passthroughAudits++
+			if entry.UserID != alice || entry.Target != host || entry.TargetName != host {
+				t.Fatalf("passthrough audit identity = %+v", entry)
+			}
+			if entry.Detail != "" {
+				t.Fatalf("passthrough audit detail should be empty (host-only), got %q", entry.Detail)
+			}
+		case "secret_proxy_denied":
+			denied++
+		}
+		for _, leaked := range []string{secretValue, "/v1/models", "query-secret"} {
+			if strings.Contains(entry.Detail, leaked) {
+				t.Fatalf("passthrough audit leaked %q in %q", leaked, entry.Detail)
+			}
+		}
+	}
+	if passthroughAudits != 1 || denied != 0 {
+		t.Fatalf("passthrough audit counts passthrough=%d denied=%d logs=%+v", passthroughAudits, denied, logs)
+	}
+}
+
+func TestProxyPassthroughAllowlistRejectsUnlistedHost(t *testing.T) {
+	f, _, _ := newFixture(t, func(host string) string {
+		return fmt.Sprintf(`
+passthrough = ["*.opencode.ai"]
+approval_timeout = "3s"
+approval_window = "10m"
+
+[[secrets]]
+name = "api_token"
+
+[[routes]]
+name = "example-api"
+secret = "api_token"
+host = %q
+paths = ["/v1/*"]
+methods = ["GET"]
+`, host)
+	})
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("disallowed passthrough request reached upstream")
+	}))
+	t.Cleanup(upstream.Close)
+	authority := upstream.Listener.Addr().String()
+	alice := f.users["alice"]
+	token := f.svc.Token(alice)
+	authHeader := "Basic " + base64.StdEncoding.EncodeToString([]byte("niwac:"+token))
+
+	conn, err := net.DialTimeout("tcp", f.svc.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.WriteString(conn, "CONNECT "+authority+" HTTP/1.1\r\nHost: "+authority+"\r\nProxy-Authorization: "+authHeader+"\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(line, "403") {
+		t.Fatalf("disallowed passthrough CONNECT status line = %q", line)
+	}
+
+	logs, err := f.db.ListAudit(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied int
+	for _, entry := range logs {
+		if entry.Action == "secret_proxy_passthrough" {
+			t.Fatalf("disallowed host was audited as passthrough: %+v", entry)
+		}
+		if entry.Action == "secret_proxy_denied" {
+			denied++
+			if entry.UserID != alice || entry.Target != authority || !strings.Contains(entry.Detail, "status=403") ||
+				!strings.Contains(entry.Detail, "reason=passthrough_denied") {
+				t.Fatalf("passthrough denial audit = %+v", entry)
+			}
+		}
+	}
+	if denied != 1 {
+		t.Fatalf("passthrough denial audit entries = %d, logs=%+v", denied, logs)
+	}
+}
+
+func TestProxyPassthroughAllowlistAllowsMatchingHost(t *testing.T) {
+	const hostPattern = "127.0.0.*"
+	f, _, _ := newFixture(t, func(host string) string {
+		return fmt.Sprintf(`
+passthrough = [%q]
+
+[[secrets]]
+name = "api_token"
+
+[[routes]]
+name = "example-api"
+secret = "api_token"
+host = %q
+paths = ["/v1/*"]
+methods = ["GET"]
+`, hostPattern, host)
+	})
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	t.Cleanup(upstream.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+	client := f.clientWithRoots(f.users["alice"], roots, 5*time.Second)
+	defer client.CloseIdleConnections()
+	status, body := getStatus(t, client, "https://"+upstream.Listener.Addr().String()+"/anything")
+	if status != http.StatusOK || body != "upstream-ok" {
+		t.Fatalf("allowlisted passthrough response = %d %q", status, body)
+	}
+}
+
+func TestProxyPassthroughAuditCanBeDisabled(t *testing.T) {
+	f, upstream, rec := newFixture(t, func(string) string {
+		return `passthrough_audit = "none"`
+	})
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+	client := f.clientWithRoots(f.users["alice"], roots, 5*time.Second)
+	defer client.CloseIdleConnections()
+	status, body := getStatus(t, client, "https://"+upstream.Listener.Addr().String()+"/v1/models")
+	if status != http.StatusOK || body != "upstream-ok" {
+		t.Fatalf("passthrough response = %d %q", status, body)
+	}
+	if rec.count() != 1 {
+		t.Fatalf("upstream calls = %d", rec.count())
+	}
+	logs, err := f.db.ListAudit(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 0 {
+		t.Fatalf("passthrough_audit=none still wrote audit rows: %+v", logs)
+	}
 }
 
 func TestProxyControlStatusAndEnvAreUserScopedAndExcludeSecretValues(t *testing.T) {

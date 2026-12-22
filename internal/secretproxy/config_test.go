@@ -92,6 +92,59 @@ methods = ["GET"]
 	}
 }
 
+func TestParseConfigPassthroughSettings(t *testing.T) {
+	cfg, err := ParseConfig([]byte(`
+passthrough = ["*.OpenCode.ai", "api.example.test", "[2001:db8::1]"]
+passthrough_audit = "none"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.PassthroughConfigured || cfg.PassthroughAudit != PassthroughAuditNone {
+		t.Fatalf("passthrough config = configured:%v audit:%q", cfg.PassthroughConfigured, cfg.PassthroughAudit)
+	}
+	wantPatterns := []string{"*.opencode.ai", "api.example.test", "2001:db8::1"}
+	if len(cfg.Passthrough) != len(wantPatterns) {
+		t.Fatalf("passthrough patterns = %v", cfg.Passthrough)
+	}
+	for i, want := range wantPatterns {
+		if cfg.Passthrough[i] != want {
+			t.Fatalf("passthrough pattern %d = %q, want %q", i, cfg.Passthrough[i], want)
+		}
+	}
+	for _, allowed := range []string{"models.opencode.ai", "a.b.opencode.ai", "API.EXAMPLE.TEST", "2001:db8::1", "[2001:db8::1]"} {
+		if !cfg.AllowsPassthrough(allowed) {
+			t.Errorf("AllowsPassthrough(%q) = false", allowed)
+		}
+	}
+	for _, denied := range []string{"opencode.ai", "evilopencode.ai", "models.opencode.ai.evil.test", "other.example.test", "2001:db8::2"} {
+		if cfg.AllowsPassthrough(denied) {
+			t.Errorf("AllowsPassthrough(%q) = true", denied)
+		}
+	}
+
+	// Omitted passthrough means allow all hosts; explicitly empty means deny
+	// all non-route hosts. Passthrough auditing defaults to host-only.
+	def := DefaultConfig()
+	if def.PassthroughConfigured || def.PassthroughAudit != PassthroughAuditHost || !def.AllowsPassthrough("anything.example.test") {
+		t.Fatalf("default passthrough = %+v", def)
+	}
+	empty, err := ParseConfig([]byte("passthrough = []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !empty.PassthroughConfigured || empty.AllowsPassthrough("anything.example.test") || empty.PassthroughAudit != PassthroughAuditHost {
+		t.Fatalf("empty passthrough = %+v", empty)
+	}
+	wild, err := ParseConfig([]byte("passthrough = [\"*\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wild.AllowsPassthrough("any.example.test") || !wild.AllowsPassthrough("127.0.0.1") {
+		t.Fatal(`"*" should allow every host`)
+	}
+}
+
 func TestParseConfigExplicitHostPort(t *testing.T) {
 	cfg, err := ParseConfig([]byte(`
 [[secrets]]
@@ -186,6 +239,11 @@ methods = ["GET"]
 		"unknown top field": "bogus = 1\n" + base,
 		"unknown route key": base + "bogus = 1\n",
 		"audit disabled":    base + "audit = false\n",
+		"bad pass scheme":   "passthrough = [\"https://example.test\"]\n",
+		"bad pass port":     "passthrough = [\"example.test:443\"]\n",
+		"bad pass path":     "passthrough = [\"example.test/x\"]\n",
+		"bad pass empty":    "passthrough = [\"\"]\n",
+		"bad pass audit":    "passthrough_audit = \"full\"\n",
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -215,7 +273,7 @@ func TestLoadConfigDefaultsOnMissingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cfg.Routes) != 0 || cfg.ApprovalTimeout != DefaultApprovalTimeout {
-		t.Fatalf("missing config should be deny-all defaults: %+v", cfg)
+		t.Fatalf("missing config should have no routes and allow passthrough: %+v", cfg)
 	}
 	empty, err := LoadConfig("")
 	if err != nil || len(empty.Routes) != 0 {

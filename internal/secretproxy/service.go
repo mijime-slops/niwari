@@ -118,6 +118,12 @@ func NewService(cfg Config, opts Options, db *store.DB, cipher *auth.Cipher, log
 	if cfg.ApprovalWindow <= 0 {
 		cfg.ApprovalWindow = DefaultApprovalWindow
 	}
+	if cfg.PassthroughAudit == "" {
+		cfg.PassthroughAudit = DefaultPassthroughAudit
+	}
+	if cfg.PassthroughAudit != PassthroughAuditHost && cfg.PassthroughAudit != PassthroughAuditNone {
+		return nil, fmt.Errorf("invalid passthrough audit mode %q", cfg.PassthroughAudit)
+	}
 	if opts.StateDir == "" {
 		return nil, fmt.Errorf("niwac state directory is required")
 	}
@@ -555,8 +561,7 @@ func (s *Service) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	routes := s.routesForHost(host, port)
 	if len(routes) == 0 {
-		s.audit(r.Context(), userID, "secret_proxy_denied", net.JoinHostPort(host, port), net.JoinHostPort(host, port), "method=CONNECT; path=; status=403; reason=no_route")
-		http.Error(w, "niwac: no route for host", http.StatusForbidden)
+		s.handlePassthrough(w, r, userID, host, port)
 		return
 	}
 	cert, err := s.certForHost(host)
@@ -623,6 +628,78 @@ func (s *Service) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// handlePassthrough tunnels a CONNECT request for a host without a matching
+// route. TLS is not terminated, so the upstream certificate reaches the client
+// unchanged and only the target host/user are visible to the proxy.
+func (s *Service) handlePassthrough(w http.ResponseWriter, r *http.Request, userID, host, port string) {
+	target := net.JoinHostPort(host, port)
+	if !s.cfg.AllowsPassthrough(host) {
+		s.audit(r.Context(), userID, "secret_proxy_denied", target, target, "method=CONNECT; path=; status=403; reason=passthrough_denied")
+		http.Error(w, "niwac: host is not allowed for passthrough", http.StatusForbidden)
+		return
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	upstream, err := dialer.DialContext(r.Context(), "tcp", target)
+	if err != nil {
+		http.Error(w, "niwac: upstream connection failed", http.StatusBadGateway)
+		return
+	}
+	defer upstream.Close()
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "niwac: hijacking unsupported", http.StatusInternalServerError)
+		return
+	}
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if s.cfg.PassthroughAudit != PassthroughAuditNone {
+		s.audit(r.Context(), userID, "secret_proxy_passthrough", target, target, "")
+	}
+	if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	if err := rw.Flush(); err != nil {
+		return
+	}
+	var clientReader io.Reader = conn
+	if buffered := rw.Reader.Buffered(); buffered > 0 {
+		prefix := make([]byte, buffered)
+		if _, err := io.ReadFull(rw.Reader, prefix); err != nil {
+			return
+		}
+		clientReader = &prefixConn{Conn: conn, prefix: prefix}
+	}
+	relayTunnel(conn, clientReader, upstream)
+}
+
+// relayTunnel copies bytes in both directions until both halves close,
+// preserving TCP half-close semantics for protocols inside the tunnel.
+func relayTunnel(client net.Conn, clientReader io.Reader, upstream net.Conn) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	halfClose := func(c net.Conn) {
+		if tcp, ok := c.(*net.TCPConn); ok {
+			_ = tcp.CloseWrite()
+			return
+		}
+		_ = c.Close()
+	}
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(upstream, clientReader)
+		halfClose(upstream)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(client, upstream)
+		halfClose(client)
+	}()
+	wg.Wait()
 }
 
 func (s *Service) handleTunnelRequest(ctx context.Context, w io.Writer, req *http.Request, userID, host, port, connectTarget string, routes []Route) bool {

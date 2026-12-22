@@ -7,7 +7,7 @@ This document describes the design and trade-offs for the `niwac` companion to t
 | Component | Location | Responsibility |
 |---|---|---|
 | Gateway daemon | `cmd/niwari` | Loads `niwac.toml`, starts the proxy, passes the per-user proxy URL and CA into every container spec, serves the UI/API |
-| Proxy service | `internal/secretproxy` | Route allow-list, proxy authentication, CA/leaf certificates, header injection, approvals, control API, mandatory auditing |
+| Proxy service | `internal/secretproxy` | Route interception and passthrough allow-list, proxy authentication, CA/leaf certificates, header injection, approvals, control API, mandatory route auditing |
 | Container CLI | `cmd/niwac` (`bin/niwac`) | `niwac status` and `niwac env`; talks only to the control API and never reads secrets |
 | Web UI/API | `internal/server/secrets.go` | Secret registration/overwrite/disable/enable/delete, approval decisions, initial environment CRUD, RBAC and UI audit entries |
 | Storage | `internal/store` | Encrypted `user_secrets` rows and plaintext `user_env_vars` rows; metadata queries never select ciphertext |
@@ -29,11 +29,13 @@ gateway's `master.key`, never in this directory or in `niwac.toml`.
 
 ## Route configuration (`niwac.toml`)
 
-`~/.config/niwari/niwac.toml` (override with `NIWARI_NIWAC_CONFIG`) lists secret names, hosts, paths, methods, injection headers, and approval modes — never secret values — so it is safe to commit. A missing config file is valid and denies all requests.
+`~/.config/niwari/niwac.toml` (override with `NIWARI_NIWAC_CONFIG`) lists secret names, hosts, paths, methods, injection headers, approval modes, and an optional passthrough host allow-list — never secret values — so it is safe to commit. A missing config file is valid: no secret-injecting routes are configured, and non-route hosts are passed through by default.
 
 ```toml
 approval_timeout = "60s"   # how long a request waits for a human decision
 approval_window  = "15m"   # how long a "once" approval remains valid
+passthrough = ["*.opencode.ai"]  # optional host patterns for non-route CONNECT; omitted = allow all
+passthrough_audit = "host"       # "host" (default) or "none"
 
 [[secrets]]
 name = "api_token"
@@ -50,23 +52,24 @@ approval = "none"          # "none", "once", or "always"
 audit = true               # accepted for clarity; auditing is mandatory
 ```
 
-- Defaults: `approval_timeout = "60s"`, `approval_window = "15m"`, `kind = "bearer"`, `header = "Authorization"`, `format = "Bearer {secret}"`, `approval = "none"`, and `name = "<secret>@<host>"` when omitted.
-- Strict parsing rejects unknown TOML fields, duplicate or unknown secret names, unsupported kinds, invalid hosts/ports/paths/methods, invalid headers/formats, and `audit = false` at startup.
+- Defaults: `approval_timeout = "60s"`, `approval_window = "15m"`, `kind = "bearer"`, `header = "Authorization"`, `format = "Bearer {secret}"`, `approval = "none"`, `passthrough` unset (all non-route hosts allowed), `passthrough_audit = "host"`, and `name = "<secret>@<host>"` when omitted.
+- Strict parsing rejects unknown TOML fields, duplicate or unknown secret names, unsupported kinds, invalid hosts/ports/paths/methods, invalid headers/formats, invalid passthrough host patterns or audit modes, and `audit = false` at startup.
 - Path patterns use the absolute request path; a pattern without a leading `/` is normalized by adding one. Path matching rejects dot segments and backslashes before matching, so `/v1/../other` cannot slip past a `/v1/*` allow-list.
-- Only HTTPS `CONNECT` tunnels are proxied. Plain HTTP requests (except the reserved control API) and unmatched hosts, paths, or methods receive `403`.
-- Each allowed host gets a short-lived leaf certificate signed by `niwac`'s dedicated CA in the state directory, and the upstream connection is verified against the system root store.
+- The proxy accepts only `CONNECT` tunnels (HTTPS). Plain HTTP requests (except the reserved control API) receive `403`. Hosts matching a route are TLS-terminated and matched by path and method. Other hosts are passed through as opaque CONNECT tunnels unless a configured `passthrough` allow-list excludes them; excluded hosts receive `403` and an audited denial with `reason=passthrough_denied`.
+- Each route-matched host gets a short-lived leaf certificate signed by `niwac`'s dedicated CA in the state directory, and the upstream connection is verified against the system root store.
 - Host entries are case-insensitive. A route host without a port matches the hostname on any port; a host with an explicit port requires that port too. IPv6 literals must be bracketed.
+- Passthrough patterns match the CONNECT target hostname with the port ignored, are case-insensitive, and use `*` as a wildcard for any sequence of characters including dots. For example, `*.opencode.ai` matches `models.opencode.ai` but not the apex `opencode.ai`; `*` matches every host. Patterns cannot contain a scheme, path, or port. An explicitly empty `passthrough = []` denies every non-route host.
 
 ## Request path and routing
 
 1. A container process uses `https_proxy`/`HTTPS_PROXY` with the per-user URL (`http://niwac:<token>@host.containers.internal:<port>`).
 2. The proxy authenticates the Basic token. Tokens are deterministic HMACs of the user ID keyed by a persisted random 32-byte `token.key` (0600); no per-user token table needs to be stored.
-3. `CONNECT host:port` is matched against configured routes. If no route has that host, the tunnel is refused (`403`) and audited. Otherwise the proxy terminates TLS with a leaf certificate for that host signed by the dedicated CA (ECDSA P-256, 10-year CA persisted in the state directory; CA key 0600, certificate 0644).
-4. Inside the tunnel, the HTTP request is matched by path and method against the host's routes. Requests that do not match are denied and audited. Dot segments, backslashes and control characters are rejected before matching so path normalization cannot escape an allow-list.
+3. `CONNECT host:port` is matched against configured routes. If a route matches, the proxy terminates TLS with a leaf certificate for that host signed by the dedicated CA (ECDSA P-256, 10-year CA persisted in the state directory; CA key 0600, certificate 0644). If no route matches, the host is checked against the optional `passthrough` allow-list (unset allows all non-route hosts): disallowed hosts receive `403` and an audited `secret_proxy_denied` entry with `reason=passthrough_denied`; allowed hosts are connected to directly and tunneled as raw TCP without terminating TLS, so the upstream certificate reaches the client unchanged. Proxy authentication is required before either path.
+4. Inside a route-matched tunnel, the HTTP request is matched by path and method against that host's routes. Requests that do not match are denied and audited. Dot segments, backslashes and control characters are rejected before matching so path normalization cannot escape an allow-list.
 5. After approval, the current secret ciphertext is loaded from the database, decrypted in memory, injected into the configured header using `format`, and forwarded upstream over a verified TLS connection using the system root store.
-6. Every proxied request writes a `secret_request` audit row; every denial writes `secret_proxy_denied`. Details contain the secret **name**, method, path, status and reason, never the value or injected header.
+6. Every route-proxied request writes a `secret_request` audit row; route-level denials write `secret_proxy_denied`. Details contain the secret **name**, method, path, status and reason, never the value or injected header. Passthrough tunnels are opaque, so when `passthrough_audit = "host"` is enabled (the default) they write `secret_proxy_passthrough` with only the authenticated user and target `host:port`; `passthrough_audit = "none"` disables those rows. Paths, request/response contents, and injected headers are never recorded for passthrough.
 
-Only HTTPS `CONNECT` is supported. Plain HTTP requests other than the reserved control API are denied. Host routes omit a port to match any port, or include `host:port` to require one; IPv6 literals must be bracketed. Path patterns without a leading `/` are normalized to absolute paths.
+Only `CONNECT` tunnels are supported. Plain HTTP requests other than the reserved control API are denied with `403` and are not passed through. Host routes omit a port to match any port, or include `host:port` to require one; IPv6 literals must be bracketed. Path patterns without a leading `/` are normalized to absolute paths.
 
 ### Inject format templates
 
@@ -168,22 +171,24 @@ Both commands read the control API on the reserved `niwac.internal` host through
 
 ## Audit
 
-Auditing is mandatory for proxied requests, so although `audit` is accepted in `niwac.toml` for readability, `audit = false` is rejected at startup. The `Route.Audit` field is always true.
+Auditing is mandatory for route-intercepted requests, so although `audit` is accepted in `niwac.toml` for readability, `audit = false` is rejected at startup. The `Route.Audit` field is always true.
 
-Recorded for proxied requests: user, secret name, host (target), method, path, upstream status (or denial reason/timeout/client cancellation). Not recorded: secret value, `Authorization`/injected header, request body, response body. Audit writes use a short detached context so a canceled client request still leaves a record.
+For route-intercepted requests, recorded fields are: user, secret name, host (target), method, path, upstream status (or denial reason/timeout/client cancellation). Not recorded: secret value, `Authorization`/injected header, request body, response body. Audit writes use a short detached context so a canceled client request still leaves a record.
+
+For passthrough tunnels, only the user and target host:port are recorded (`secret_proxy_passthrough`), because TLS is not terminated and the proxy cannot see paths or contents. Set `passthrough_audit = "none"` to disable passthrough connection rows; denials from a configured passthrough allow-list (`secret_proxy_denied`, `reason=passthrough_denied`) are still recorded.
 
 ## Security assumptions and limitations
 
-- The proxy listens on `0.0.0.0:38127` by default so rootless containers can reach it through `host.containers.internal`. It authenticates every connection with the per-user token and denies non-control plain HTTP and unmatched CONNECT hosts. Host firewalls / tailnet ACLs should still restrict who can reach the port. Set `NIWARI_NIWAC_LISTEN` to narrow the bind address if needed, or change `NIWARI_NIWAC_ADVERTISE_HOST` if the container-to-host hostname differs.
-- The proxy URL embedded in container environment variables is a bearer credential for that user's proxy identity. Anything running inside the container can read it and use the proxy, but only within the configured routes and only with that user's own registered secrets. A user cannot use another user's secrets.
+- The proxy listens on `0.0.0.0:38127` by default so rootless containers can reach it through `host.containers.internal`. It authenticates every connection with the per-user token, denies non-control plain HTTP, and denies non-route CONNECT hosts excluded by a configured `passthrough` allow-list. When `passthrough` is unset, non-route hosts are tunneled by default, so configure `passthrough` if you want host-level egress restrictions. Host firewalls / tailnet ACLs should still restrict who can reach the port. Set `NIWARI_NIWAC_LISTEN` to narrow the bind address if needed, or change `NIWARI_NIWAC_ADVERTISE_HOST` if the container-to-host hostname differs.
+- The proxy URL embedded in container environment variables is a bearer credential for that user's proxy identity. Anything running inside the container can read it and use the proxy: for configured routes with that user's own registered secrets, and for allowed passthrough hosts without secret injection. A user cannot use another user's secrets.
 - The dedicated CA private key (`ca-key.pem`) is as sensitive as the gateway's ability to issue trusted intercepted certificates. It is stored 0600 in a 0700 directory; do not copy it into containers. Losing state causes a new CA to be generated, and existing containers must be recreated to receive the new CA file.
-- The proxy terminates container TLS for allowed hosts, so it sees request headers/bodies in plaintext on the host (in memory). It must not log them; current code does not log request bodies, query strings are reduced to `URL.Path` in audit.
+- The proxy terminates container TLS for route-matched hosts, so it sees request headers/bodies in plaintext on the host (in memory) for those hosts. It must not log them; current code does not log request bodies, query strings are reduced to `URL.Path` in audit. Passthrough hosts are not decrypted by the proxy and keep their upstream certificates; the tunnel audit contains only the user and target host:port.
 - Path allow-lists are simple glob patterns (`*` matches any characters including `/`), not full URL policy. Use specific prefixes rather than `*` where possible.
-- Only HTTPS upstreams are supported; plain HTTP upstream requests are denied.
+- Plain HTTP proxy requests (other than the reserved control API) are denied. CONNECT tunnels to non-route hosts pass raw TCP bytes without inspecting the encapsulated protocol.
 - Loopback addresses bypass the proxy via `no_proxy`. Host loopback services are not reachable from rootless containers through the container's own `127.0.0.1`; this is to avoid breaking local services.
 - `niwac.toml` has no secrets and is safe to commit. The database and `master.key` are not.
 
 ## Verification and known gaps
 
-- Unit/integration tests cover config parsing/strict validation, route matching (including traversal and IPv6), proxy injection/default deny, per-user isolation, proxy auth, control API scoping, encryption-at-rest, overwrite/disable/delete invalidation, approval once/window/always/timeout/reject/reload-after-decision, CA/token persistence across restart, UI/RBAC/audit flows, CLI output/failure modes, manager spec injection and runtime mount/mode/env-file behavior.
+- Unit/integration tests cover config parsing/strict validation, route matching (including traversal and IPv6), proxy injection, passthrough certificate preservation and host-only audit, passthrough authentication and allow-list denials, per-user isolation, proxy auth, control API scoping, encryption-at-rest, overwrite/disable/delete invalidation, approval once/window/always/timeout/reject/reload-after-decision, CA/token persistence across restart, UI/RBAC/audit flows, CLI output/failure modes, manager spec injection and runtime mount/mode/env-file behavior.
 - A loopback HTTPS upstream exercises the real proxy service and built `niwac` binary; running a real Podman container smoke test and full host deployment are environment-dependent and should be verified on the target host with `make build`, `go test ./...`, and the checks described in the main README.

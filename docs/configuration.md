@@ -13,7 +13,7 @@ repository. Back up what you need; never commit these files.
 |---|---|---|
 | `~/.config/niwari/gateway.env` | 0600 | Process environment for `niwari.service`: `NIWARI_BASE_URL`, LLM/Otari endpoints and credentials, `NIWARI_OTARI_MASTER_KEY`, `NIWARI_OTARI_SIGNIN_PASSWORD`, etc. `deploy/otari-model-sync.py` also reads this file |
 | `~/.config/niwari/services.toml` | Recommended 0600 | Service definitions. Container `env` can contain secrets; keep proxy Basic-auth passwords in `gateway.env` and reference them with `password_env` instead of writing them here |
-| `~/.config/niwari/niwac.toml` | 0644 | Secret-proxy route allow-list (TOML). Holds secret **names**, hosts, paths, methods and approval mode — never secret values — so it is safe to commit |
+| `~/.config/niwari/niwac.toml` | 0644 | Secret-proxy route/passthrough configuration (TOML): secret **names**, intercepted hosts, paths, methods, approval modes, and optional passthrough host allow-list — never secret values — so it is safe to commit |
 | `~/.config/niwari/image-update.env` | 0600 | Optional pins and overrides for `deploy/image-update.py` |
 | `~/.local/share/niwari/master.key` | Auto-created 0600 | Random 32-byte AES key used to encrypt backend credentials, per-user LLM keys and registered secret values stored in `gateway.db` |
 | `~/.local/share/niwari/gateway.db` | 0600 | SQLite database: users, sessions, roles, audit log, deploy requests, encrypted credentials, registered secrets and per-user LLM keys |
@@ -98,7 +98,7 @@ Gateway settings are read from the process environment (normally loaded from
 | `NIWARI_CPUS` | `2` | CPU limit per container |
 | `NIWARI_PIDS` | `512` | PID limit per container |
 | `NIWARI_SERVICES_FILE` | `~/.config/niwari/services.toml` | Service definition file (TOML; built-in defaults when omitted) |
-| `NIWARI_NIWAC_CONFIG` | `~/.config/niwari/niwac.toml` | `niwac` route configuration file (TOML). Missing file = deny all routes |
+| `NIWARI_NIWAC_CONFIG` | `~/.config/niwari/niwac.toml` | `niwac` route/passthrough configuration file (TOML). Missing file = no secret-injecting routes; non-route hosts pass through by default |
 | `NIWARI_NIWAC_LISTEN` | `0.0.0.0:38127` | `niwac` secret-proxy listen address (containers reach the host through `host.containers.internal`) |
 | `NIWARI_NIWAC_ADVERTISE_HOST` | `host.containers.internal` | Host name embedded in per-user `https_proxy` URLs handed to containers |
 | `NIWARI_NIWAC_STATE_DIR` | `~/.local/share/niwari/niwac` | State directory for the dedicated CA and proxy token key (0700) |
@@ -128,16 +128,24 @@ present. Remove it and the old second `tailscale serve` entry.
 ## Secret-injecting proxy (`niwac`)
 
 Niwari runs a host-side HTTPS-inspecting proxy, `niwac`, that adds registered
-secrets to allow-listed requests from containers. It is **not** a general
-egress proxy: only requests matching a configured route are forwarded, and
-everything else is denied. The route allow-list is read from
-`~/.config/niwari/niwac.toml` (override with `NIWARI_NIWAC_CONFIG`); a
-missing file is valid and denies all requests. The file holds secret names,
-hosts, paths, methods, and approval modes, never secret values, so it is safe
-to commit.
+secrets to allow-listed requests from containers. Requests to hosts with a
+configured route are TLS-terminated, matched by path and method, and injected
+with the user's secret. Requests to hosts without a route are passed through
+as opaque authenticated CONNECT tunnels without TLS termination, so the
+upstream certificate reaches the client unchanged; by default any non-route
+host is allowed, and an optional `passthrough = ["*.opencode.ai", ...]`
+host-pattern allow-list in `niwac.toml` restricts egress (unlisted hosts
+receive `403` and an audited `reason=passthrough_denied`). Proxy
+authentication is required for both routes and passthrough. The configuration
+is read from `~/.config/niwari/niwac.toml` (override with
+`NIWARI_NIWAC_CONFIG`); a missing file is valid, with no secret-injecting
+routes and default passthrough. The file holds secret names, hosts, paths,
+methods, approval modes, and passthrough settings, never secret values, so it
+is safe to commit. Plain HTTP proxy requests other than the reserved control
+API are still denied with `403`.
 
-The route TOML reference, format template helpers, control API,
-secret/RBAC/audit behavior, approval flow, container environment, initial
+The route and passthrough TOML reference, format template helpers, control
+API, secret/RBAC/audit behavior, approval flow, container environment, initial
 environment-variable rules, and security assumptions are maintained in
 [niwac-secret-proxy.md](niwac-secret-proxy.md). The screen
 `/niwari/home/env` manages non-secret initial environment variables for every
