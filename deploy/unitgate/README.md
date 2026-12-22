@@ -285,8 +285,10 @@ Existing storage locations (a deployment survey; **values are not shown or chang
 | `~/.config/niwari/gateway.env` | 0600 | `EnvironmentFile` for `niwari.service`. Holds `NIWARI_LLM_API_KEY`, `NIWARI_OTARI_MASTER_KEY`, `NIWARI_OTARI_SIGNIN_PASSWORD` and other secrets together with DB/BaseURL settings. `deploy/otari-model-sync.py` also reads it |
 | `~/.config/niwari/services.toml` | 0600 | Container service definitions. `env` may hold service secrets; proxy `password_env` references a variable name in `gateway.env` |
 | `~/.config/niwari/niwari-admin.txt`, `otari-admin.txt` | 0600 | Initial admin/operator records (not read by the service) |
+| `~/.config/niwari/niwac.toml` | 0644 | `niwac` secret-proxy route allow-list (hosts, paths, methods, secret names; never secret values) |
+| `~/.local/share/niwari/niwac/` | 0700 | `niwac` dedicated CA (`ca.pem` 0644, `ca-key.pem` 0600) and proxy token key (`token.key` 0600) |
 | `~/.local/share/niwari/master.key` | 0600 | Key encrypting credentials in `gateway.db` (target of `NIWARI_MASTER_KEY`) |
-| `~/.local/share/niwari/gateway.db` | 0600 | Sessions, encrypted backend secrets, per-user LLM keys |
+| `~/.local/share/niwari/gateway.db` | 0600 | Sessions, encrypted backend secrets, registered secrets, per-user LLM keys |
 | Podman volume `otari` | Managed by Podman | Otari provider API keys and database |
 
 Migration approach (**staged migration that does not break existing files or
@@ -409,7 +411,7 @@ lingering enabled. The unit example assumes the repository is at
 
 ```bash
 cd ~/src/niwari
-make build   # builds static bin/niwari and bin/unitgate (CGO_ENABLED=0)
+make build   # builds static bin/niwari, bin/niwac, and bin/unitgate (CGO_ENABLED=0)
 ./bin/unitgate --help
 ```
 
@@ -418,6 +420,7 @@ Or build static binaries individually:
 ```bash
 CGO_ENABLED=0 go build -o bin/unitgate ./cmd/unitgate
 CGO_ENABLED=0 go build -o bin/niwari ./cmd/niwari
+CGO_ENABLED=0 go build -o bin/niwac ./cmd/niwac
 ```
 
 The `build =` command in `services/niwari.toml.example` runs `go build` directly through unitgate and bypasses the Makefile, so it must set `CGO_ENABLED=0` itself (the example uses `["env","CGO_ENABLED=0","go","build",...]`).
@@ -543,9 +546,9 @@ Include `operator` in the grants yourself if needed, for example
    Apply with `systemctl --user restart niwari.service`.
 3. Confirm that `/niwari/home/deploy` (members, own requests/request form)
    and `/niwari/admin/deploy` (administrators, global controls/requests/jobs)
-   are visible after login. The old screen paths `/niwari/deploy` and
-   `/niwari/deploy/{subpath}` intentionally return 404; only the existing JSON
-   API at `/niwari/deploy/api/*` is unchanged.
+   are visible after login. Retired pre-split screen paths under `/niwari/`
+   intentionally return 404; only the existing JSON API at
+   `/niwari/deploy/api/*` is unchanged.
 
 ### 7. Approval flow example (curl)
 
@@ -741,8 +744,8 @@ in the untouched old state directory and will not appear in the new service.
    moving `gateway.env` to the rendered drop-in, leave the existing
    `EnvironmentFile=%h/.config/niwari/gateway.env` in place.
 
-6. From `~/src/niwari` on the new revision, build both binaries and switch the
-   unit. `make build` creates `bin/niwari` and `bin/unitgate`:
+6. From `~/src/niwari` on the new revision, build the binaries and switch the
+   unit. `make build` creates `bin/niwari`, `bin/niwac`, and `bin/unitgate`:
 
    ```bash
    cd ~/src/niwari

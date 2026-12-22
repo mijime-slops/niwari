@@ -390,7 +390,7 @@ Installation order in brief (full details, including secret migration, are in
 [`unitgate/README.md`](unitgate/README.md)):
 
 1. Build with `make build` from the repository root (static `CGO_ENABLED=0`
-   `bin/niwari` and `bin/unitgate`), and make sure `go` is available to the
+   `bin/niwari`, `bin/niwac`, and `bin/unitgate`), and make sure `go` is available to the
    service through `PATH` (by default via `~/.local/share/mise/shims`). Note
    that the `build =` command in `deploy/unitgate/services/niwari.toml.example`
    bypasses the Makefile and sets `CGO_ENABLED=0` explicitly for static builds.
@@ -420,8 +420,9 @@ Installation order in brief (full details, including secret migration, are in
 
 5. Confirm `/niwari/home/deploy` (members) and `/niwari/admin/deploy`
    (administrators) are available after login and check
-   `journalctl --user -u unitgate.service` if they are not. The old screen
-   path `/niwari/deploy` returns 404; `/niwari/deploy/api/*` is unchanged.
+   `journalctl --user -u unitgate.service` if they are not. Retired
+   pre-split screen paths under `/niwari/` return 404; `/niwari/deploy/api/*`
+   is unchanged.
 
 The default socket in the examples is
 `/run/user/1000/unitgate/unitgate.sock` and the example
@@ -432,7 +433,7 @@ The default socket in the examples is
 
 These instructions were checked against the unit files in this repository.
 Starting the Quadlet/service units, enabling lingering, configuring rootless
-Podman and Tailscale Serve, and running the timers were **not** executed in a
-clean host environment as part of this documentation change. Verify each
-step with `systemctl --user status <unit>`, `systemctl --user list-timers`,
-and the unit logs (`journalctl --user -u <unit>`) on the target host.
+Podman and Tailscale Serve, and running the timers depend on the target host
+environment. Verify each step with `systemctl --user status <unit>`,
+`systemctl --user list-timers`, and the unit logs
+(`journalctl --user -u <unit>`) on that host.

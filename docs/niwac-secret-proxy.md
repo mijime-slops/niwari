@@ -1,6 +1,6 @@
 # niwac: secret-injecting proxy and per-user initial environment
 
-This note records the design and trade-offs for the `niwac` companion added alongside the gateway. It covers how secrets are stored and injected, how approvals work, how the container environment is assembled, and the security assumptions.
+This document describes the design and trade-offs for the `niwac` companion to the gateway. It covers route configuration, how secrets are stored and injected, how approvals work, how the container environment is assembled, and the security assumptions.
 
 ## Components
 
@@ -13,7 +13,37 @@ This note records the design and trade-offs for the `niwac` companion added alon
 | Storage | `internal/store` | Encrypted `user_secrets` rows and plaintext `user_env_vars` rows; metadata queries never select ciphertext |
 | Container spec | `internal/manager`, `internal/runtime` | Injects proxy/CA/initial environment variables, CA config file (0644), and the `niwac` binary mount |
 
-No new third-party dependency was added: TOML uses the existing `github.com/pelletier/go-toml/v2`, encryption uses the existing `auth.Cipher` (AES-256-GCM), and the proxy/CLI use the Go standard library.
+No additional third-party dependency is required: TOML uses the existing `github.com/pelletier/go-toml/v2`, encryption uses the existing `auth.Cipher` (AES-256-GCM), and the proxy/CLI use the Go standard library.
+
+## Route configuration (`niwac.toml`)
+
+`~/.config/niwari/niwac.toml` (override with `NIWARI_NIWAC_CONFIG`) lists secret names, hosts, paths, methods, injection headers, and approval modes — never secret values — so it is safe to commit. A missing config file is valid and denies all requests.
+
+```toml
+approval_timeout = "60s"   # how long a request waits for a human decision
+approval_window  = "15m"   # how long a "once" approval remains valid
+
+[[secrets]]
+name = "api_token"
+kind = "bearer"            # only "bearer" is currently supported
+
+[[routes]]
+name = "example-api"
+secret = "api_token"
+host = "api.example.test"  # host[:port]; port omitted matches any port
+paths = ["/v1/*"]          # "*" wildcard; absolute path pattern (leading "/" is added if omitted)
+methods = ["GET", "POST"]
+inject = { header = "Authorization", format = "Bearer {secret}" }  # text/template; legacy {secret} still works
+approval = "none"          # "none", "once", or "always"
+audit = true               # accepted for clarity; auditing is mandatory
+```
+
+- Defaults: `approval_timeout = "60s"`, `approval_window = "15m"`, `kind = "bearer"`, `header = "Authorization"`, `format = "Bearer {secret}"`, `approval = "none"`, and `name = "<secret>@<host>"` when omitted.
+- Strict parsing rejects unknown TOML fields, duplicate or unknown secret names, unsupported kinds, invalid hosts/ports/paths/methods, invalid headers/formats, and `audit = false` at startup.
+- Path patterns use the absolute request path; a pattern without a leading `/` is normalized by adding one. Path matching rejects dot segments and backslashes before matching, so `/v1/../other` cannot slip past a `/v1/*` allow-list.
+- Only HTTPS `CONNECT` tunnels are proxied. Plain HTTP requests (except the reserved control API) and unmatched hosts, paths, or methods receive `403`.
+- Each allowed host gets a short-lived leaf certificate signed by `niwac`'s dedicated CA in the state directory, and the upstream connection is verified against the system root store.
+- Host entries are case-insensitive. A route host without a port matches the hostname on any port; a host with an explicit port requires that port too. IPv6 literals must be bracketed.
 
 ## Request path and routing
 
@@ -92,7 +122,7 @@ Grants are intentionally in memory: restarting `niwari` forgets them and pending
 - Gateway/proxy-owned names are reserved and rejected: `HOME`, `PATH`, `TMPDIR`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, XDG directories, proxy variables, CA variables, `NIWARI_LLM_API_KEY`, `OPENCODE_PASSWORD`, `OPENCODE_CONFIG_CONTENT`, `NIWARI_PORT`, `NIWARI_PUBLIC_URL`, `NIWARI_TRUSTED_HOST`. The manager also skips reserved or malformed rows defensively if an older database contains them.
 - `specWithKey` loads the variables and injects them into the container env file alongside service defaults, then adds proxy/CA variables last so user variables cannot override them. Per-user variables apply to all services of that user.
 - **Restart semantics:** environment variables and config files are only applied when a container is created/started. `specHash` includes the env and CA file, so once a container is stopped, the next `Ensure` sees the changed hash, removes the old container and recreates it with the new environment while keeping the `/data` volume. A currently running container is not mutated; the UI and docs tell users to stop and restart the instance.
-- RBAC: users view/edit their own variables at `/niwari/home/env`. Admins with `user.manage` can view and delete another user's variables on the account detail page. There is deliberately no admin edit endpoint; the admin form was removed to match "admins view/delete others' via `user.manage`". A request to the old `POST /niwari/admin/users/{id}/env` path returns `404`. The old screen paths (`/niwari/env`, `/niwari/secrets`, `/niwari/files`, `/niwari/deploy`) and their subpaths return `404` without redirects.
+- RBAC: users view/edit their own variables at `/niwari/home/env`. Admins with `user.manage` can view and delete another user's variables on the account detail page. There is deliberately no admin edit endpoint; the admin form was removed to match "admins view/delete others' via `user.manage`". Retired pre-split environment-edit and screen paths under `/niwari/` return `404` without redirects.
 - Audit entries `user_env_update` / `user_env_delete` include the key and target, not the value.
 
 ## Container setup details
@@ -104,6 +134,18 @@ Grants are intentionally in memory: restarting `niwari` forgets them and pending
 - The CA certificate is written as a host config file with mode 0644 and mounted read-only at `/etc/niwac-ca.pem`. `runtime.ConfigFile.Mode` was added; existing config files default to 0600.
 - `NiwacBin` (from `NIWARI_NIWAC_BIN`, or auto-detected as the sibling `niwac` of the `niwari` executable) is validated as an absolute path without `:`/newlines and mounted read-only at `/usr/local/bin/niwac`. It is omitted from the spec JSON when empty so existing container hashes stay stable when the feature is not deployed.
 - The proxy validates the upstream TLS certificate with system roots. Tests replace the root pool with a loopback test CA.
+
+## Container CLI (`niwac`)
+
+`bin/niwac` is mounted read-only at `/usr/local/bin/niwac`. Inside a container:
+
+```bash
+niwac status   # proxy reachability, CA fingerprint match, visible routes and env keys
+niwac env      # shell export lines for the proxy/CA and the user's initial variables
+eval "$(niwac env)"
+```
+
+Both commands read the control API on the reserved `niwac.internal` host through the authenticated proxy. `niwac status` reports route names, hosts, secret names, paths, methods, approval mode, CA status, and environment keys without printing secret values, and exits non-zero when the proxy is unreachable or the CA is missing, corrupt, or does not match the proxy's CA. `niwac env` prints the exported proxy/CA variables and the user's initial environment variables.
 
 ## Audit
 
@@ -125,5 +167,4 @@ Recorded for proxied requests: user, secret name, host (target), method, path, u
 ## Verification and known gaps
 
 - Unit/integration tests cover config parsing/strict validation, route matching (including traversal and IPv6), proxy injection/default deny, per-user isolation, proxy auth, control API scoping, encryption-at-rest, overwrite/disable/delete invalidation, approval once/window/always/timeout/reject/reload-after-decision, CA/token persistence across restart, UI/RBAC/audit flows, CLI output/failure modes, manager spec injection and runtime mount/mode/env-file behavior.
-- A real Podman container smoke test was not run in this environment because `podman` is not installed. The equivalent behavior was verified with a loopback HTTPS upstream and the real proxy service plus the built `niwac` binary; see the implementation report for the smoke-test evidence.
-- No deployment was performed.
+- A loopback HTTPS upstream exercises the real proxy service and built `niwac` binary; running a real Podman container smoke test and full host deployment are environment-dependent and should be verified on the target host with `make build`, `go test ./...`, and the checks described in the main README.

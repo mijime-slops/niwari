@@ -10,7 +10,7 @@ Niwari is a small, single-host Go gateway that keeps AI agents from working dire
 - **Humans decide users and permissions** — An administrator creates users and decides who can do what through roles (a default role plus additional roles) and per-user allow/deny overrides. Deny always wins, and only explicitly permitted operations pass. Agents log in with a user account, so what an agent can do is bounded by that account's permissions. There is no separate permission model for agents.
 - **Files move through the transfer space** — To exchange files with an agent, use each instance's `/data/transfer/` directory through the `/niwari/transfer` API or the `/niwari/home/files` screen; the whole workspace is not exposed through the API. This is only for passing files to and from agents, not a feature for sharing files between users.
 - **Production changes go through human approval** — Deployments follow the flow "request → human approval → fixed-menu execution". For deployment, agents and members can only submit requests, and execution happens only when an administrator approves. On the host, `unitgate` is a generic core that executes only the systemd user units and operations allowed by a manifest through a fixed menu. Niwari is one adapter that provides authentication, UI, approval, and auditing for it; arbitrary commands and arbitrary `systemctl` arguments are not accepted.
-- **Tailnet-only, single host** — The gateway listens on `127.0.0.1` and is published only inside the tailnet via Tailscale Serve, with reachability restricted by Tailscale ACLs. The design fits on a single host with small Go binaries (`niwari` and `unitgate`), SQLite, and rootless Podman.
+- **Tailnet-only, single host** — The gateway listens on `127.0.0.1` and is published only inside the tailnet via Tailscale Serve, with reachability restricted by Tailscale ACLs. The design fits on a single host with small static Go binaries (`niwari`, `niwac`, and `unitgate`), SQLite, and rootless Podman.
 
 ### What it does not do (boundaries)
 
@@ -23,13 +23,15 @@ Niwari is a small, single-host Go gateway that keeps AI agents from working dire
 ## Main features
 
 - Administrators create users and issue one-time setup URLs
-- Username/password authentication (Argon2id)
+- Username/password authentication (Argon2id), with optional passkeys (WebAuthn)
+- Separate user home screens (`/niwari/home/*`) and administrator screens (`/niwari/admin/*`), with an installable PWA manifest
 - One persistent instance per user and service
 - Start and stop containers with rootless Podman
 - Backends are published only on random `127.0.0.1` ports
 - Automatic stop when idle
 - Published only inside the tailnet via Tailscale Serve
 - Reverse proxy for HTTP, WebSocket, and SSE
+- Host-side `niwac` secret-injecting HTTPS proxy with allow-listed routes, human approvals, auditing, and per-user initial environment variables
 - Quint state models and Rapid Go property-based tests
 
 ## Service switching
@@ -39,13 +41,18 @@ After login, choose a service at `/niwari/home`.
 | URL | Service |
 |---|---|
 | `/niwari/home` | Service selection screen |
+| `/niwari/home/settings` | Account settings, initial env/secrets links, passkeys, language, and logout |
 | `/niwari/home/env` | The user's initial environment variables |
 | `/niwari/home/secrets` | The user's secrets and own pending approvals (`secret.read` / `secret.update` / `secret.delete` / `secret.admin`) |
 | `/niwari/home/files` | File transfer (`transfer.list`) |
 | `/niwari/home/deploy` | The user's own deploy requests and job details (`deploy.request` and related permissions) |
 | `/niwari/login` | Login |
+| `/niwari/setup` | One-time password setup (`?token=...`) |
 | `/niwari/admin` | Admin screen (administrators only) |
+| `/niwari/admin/users` | User list and creation (`user.read` / `user.manage` / `role.manage` / `secret.admin`) |
+| `/niwari/admin/audit` | Audit log (`logs.view`) |
 | `/niwari/admin/approvals` | All pending secret-proxy approvals (`secret.admin`) |
+| `/niwari/admin/roles` | Role list, creation (`/new`), and editing (`/<id>`) (`role.manage`) |
 | `/niwari/admin/deploy` | Global deploy controls, requests and jobs (deploy admin permissions) |
 | `/` | The user's default root service (OpenCode initially) |
 | `/opencode` | Make OpenCode the default root and open `/` |
@@ -53,9 +60,9 @@ After login, choose a service at `/niwari/home`.
 | `/hermes` | Make Hermes Agent the default root and open `/` |
 | `/otari` | Make the Otari dashboard the default root and open `/` (administrators only; added automatically when the LLM backend is otari) |
 
-Niwari's own screens are grouped under `/niwari/*`; all other paths are proxied. Legacy paths (`/login`, `/home`, `/admin`, `/setup?token=...`) redirect to `/niwari/*`, so setup URLs already issued keep working.
+Niwari's own screens are grouped under `/niwari/*`; all other paths are proxied. Member screens live under `/niwari/home/*` and administrator screens under `/niwari/admin/*`. Legacy paths (`/login`, `/home`, `/admin`, `/setup?token=...`) redirect to `/niwari/*`, so setup URLs already issued keep working.
 
-The home/admin screen split removed the old HTML screen paths: `/niwari/env`, `/niwari/secrets`, `/niwari/files`, `/niwari/deploy` and their subpaths now return **404** explicitly (no compatibility redirects), so the generic gateway catch-all cannot redirect them to `/niwari/home`. Externally called endpoints keep their existing paths: `/niwari/transfer*`, `/niwari/deploy/api/*`, `/niwari/shell/exec`, `/niwari/passkey/*`, `/niwari/login`, `/niwari/logout`, `/niwari/setup`, `/niwari/lang`, and `/niwari/static/*`.
+Retired pre-split screen paths under `/niwari/` return **404** explicitly (no compatibility redirects), so the generic gateway catch-all cannot redirect them to `/niwari/home`. Documented endpoints keep their paths: `/niwari/transfer*`, `/niwari/deploy/api/*`, `/niwari/shell/exec`, `/niwari/passkey/*`, `/niwari/home/secrets`, `/niwari/login`, `/niwari/logout`, `/niwari/setup`, `/niwari/lang`, `/niwari/healthz`, `/niwari/manifest.json`, and `/niwari/static/*`. Other authenticated `GET` requests under `/niwari/` redirect to `/niwari/home`.
 
 **PWA manifest**: `GET /niwari/manifest.json` is served publicly (no login required) and every gateway page includes `<link rel="manifest" href="/niwari/manifest.json">`. The manifest names the app `Niwari`, uses `start_url` `/niwari/home`, `display` `standalone`, and serves `niwari-icon-192.png` / `niwari-icon-512.png` from `/niwari/static/` (the 512 icon is also declared `maskable`). Niwari does not register its own root service worker; the `/sw.js` passthrough below remains.
 
@@ -88,7 +95,7 @@ Hermes Agent is added as a root service (its dashboard serves root-absolute asse
 Niwari's own screens (login, setup, home, admin, error pages, and the control panel injected into proxied HTML) support Japanese and English.
 
 - On first access the language is chosen from the browser's `Accept-Language` header, falling back to Japanese when no supported language matches.
-- Choosing a language from the top-right switcher (日本語 / English) stores it for one year in the `niwari_lang` cookie.
+- Choosing Japanese or English from the top-right switcher stores it for one year in the `niwari_lang` cookie.
 - Completion messages and errors for admin operations are also shown in the selected language.
 - Recorded data itself, such as audit-log action names and target IDs, is not translated.
 
@@ -161,7 +168,7 @@ The image is pinned to the upstream `v0.23.6` manifest digest. To follow upstrea
 
 ## Build
 
-The examples assume the repository is checked out at `~/src/niwari`; substitute your checkout path if different.
+The examples assume the repository is checked out at `~/src/niwari`; substitute your checkout path if different. The Go module path is `github.com/mijime-slops/niwari`.
 
 ```bash
 cd ~/src/niwari
@@ -274,83 +281,15 @@ Niwari keeps runtime configuration, secrets, and mutable state outside the repos
 
 ## Secret-injecting proxy (`niwac`) and initial environment
 
-Niwari runs a host-side HTTPS-inspecting proxy, `niwac`, that adds registered secrets to allow-listed requests from containers. It is **not** a general egress proxy: only requests matching a configured route are forwarded, and everything else is denied.
+Niwari runs a host-side HTTPS-inspecting proxy, `niwac`, that adds registered secrets to allow-listed requests from containers. It is **not** a general egress proxy: only requests matching a configured route are forwarded, and everything else is denied. The route allow-list is read from `~/.config/niwari/niwac.toml` (override with `NIWARI_NIWAC_CONFIG`); a missing file is valid and denies all requests. The file holds secret names, hosts, paths, methods, and approval modes, never secret values, so it is safe to commit.
 
-### Route configuration (`niwac.toml`)
+- **Secrets and RBAC**: Users with `secret.read` open **`/niwari/home/secrets`** to see their own secret names, kind, status, registration time, and provenance ("registered by user" or "registered by administrator"); values are never shown or downloadable. `secret.update` lets the owner register/overwrite, disable/enable, and decide pending approvals for their own secrets. `secret.delete` lets the owner delete them; `secret.admin` lets an administrator manage another user's secrets from `/niwari/admin/users/<id>` and view/decide all pending approvals at `/niwari/admin/approvals`. The default `member` role has no `secret.*` permission, so grant them explicitly (the built-in `admin` role has them via `*`).
+- **Storage and audit**: Secret values are encrypted at rest with AES-256-GCM using `master.key`; after registration nobody can read the value back. Registration, overwrite, enable/disable, deletion, and approval decisions are audited with actor, target, secret name, and time, never the value.
+- **Approvals**: A route's `approval` is `none` (forward without prompting), `once` (the first request waits for an owner or `secret.admin` approval, then that user and route are allowed for `approval_window`), or `always` (every request waits for a decision). Pending requests time out with `504` after `approval_timeout`; rejection returns `403`. Overwriting, disabling, or deleting a secret invalidates existing grants, and pending requests reload the current secret after the decision so a stale value is never injected. The proxy is default-deny and audits every proxied request (`secret_request`) and denial (`secret_proxy_denied`) with user, secret name, host, method, path, and upstream status; values and injected headers are never recorded.
+- **Container environment**: Containers receive `https_proxy`/`HTTPS_PROXY` pointing at the per-user proxy URL, trust the proxy CA at `/etc/niwac-ca.pem` through `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, and `NIWAC_CA_FILE`, and exclude loopback addresses from `no_proxy`/`NO_PROXY`. `bin/niwac` is mounted read-only at `/usr/local/bin/niwac` (`niwac status`, `niwac env`, `eval "$(niwac env)"`). It reports route metadata and environment keys through the reserved `niwac.internal` control API and never reads or prints secret values. `NIWARI_LLM_NETWORK` can be combined with `niwac`: only HTTPS proxy variables point at the proxy, while plain HTTP LLM traffic uses the shared network directly.
+- **Initial environment variables**: **`/niwari/home/env`** manages non-secret variables injected into every container of the logged-in user (for example `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`). Values are visible and editable and stored unencrypted, so do not put secrets here. Keys must match `[A-Za-z_][A-Za-z0-9_]*` (max 128 characters) and values must be a single line of at most 4096 characters. Gateway-owned names (`PATH`, `HOME`, `TMPDIR`, proxy/CA variables, `NIWARI_LLM_API_KEY`, `OPENCODE_*`, `NIWARI_PORT`, `NIWARI_PUBLIC_URL`, `NIWARI_TRUSTED_HOST`, etc.) are reserved and rejected. Changes apply when a container is next created or started; stop and start a running instance to apply them (the volume is kept). Administrators with `user.manage` can view and delete another user's variables on that account's detail page; only the user edits their own list. `user_env_update` / `user_env_delete` audit entries record the key and target, not the value.
 
-`~/.config/niwari/niwac.toml` (override with `NIWARI_NIWAC_CONFIG`) describes secret names and routes, never secret values, so it is safe to commit:
-
-```toml
-approval_timeout = "60s"   # how long a request waits for a human decision
-approval_window  = "15m"   # how long a "once" approval remains valid
-
-[[secrets]]
-name = "api_token"
-kind = "bearer"            # only "bearer" is currently supported
-
-[[routes]]
-name = "example-api"
-secret = "api_token"
-host = "api.example.test"  # host[:port]; port omitted matches any port
-paths = ["/v1/*"]          # "*" wildcard; absolute path per pattern (leading "/" is added if omitted)
-methods = ["GET", "POST"]
-inject = { header = "Authorization", format = "Bearer {secret}" }  # text/template; legacy {secret} still works
-approval = "none"          # "none", "once", or "always"
-audit = true               # accepted for clarity; auditing is mandatory
-```
-
-- A missing config file is valid and denies all requests.
-- Unknown TOML fields, unknown secrets, invalid hosts/paths/methods and `audit = false` are rejected at startup.
-- `inject.format` is a `text/template` evaluated with only `.Secret` as data and only two custom helpers: `basic USERNAME SECRET` (`base64(username:secret)`) and `b64 VALUE` (Base64). Legacy `{secret}` is converted to `{{ .Secret }}`. For GitHub git smart-HTTP, use one PAT secret with `format = 'Basic {{ basic "x-access-token" .Secret }}'`. Parse errors, unknown functions, formats without `.Secret`, and raw or rendered CR/LF/NUL are rejected; runtime evaluation failures return `403` and are audited without values.
-- Path patterns use the absolute request path; a pattern without a leading `/` is normalized by adding one. Path matching rejects dot segments and backslashes before matching, so `/v1/../other` cannot slip past a `/v1/*` allow-list.
-- Only HTTPS `CONNECT` tunnels are proxied. Plain HTTP requests (except the reserved control API) and unmatched hosts, paths or methods receive `403`.
-- Each allowed host gets a short-lived leaf certificate signed by `niwac`'s dedicated CA in the state directory, and the upstream connection is verified against the system root store.
-
-### Registering and managing secrets
-
-- Users with `secret.read` open **`/niwari/home/secrets`** to see their own secret names, kind, status, registration time, and whether each entry was registered by the user or an administrator. Values are never shown or downloadable.
-- Users with `secret.update` can register or overwrite a secret and disable/enable it; `secret.delete` can delete it. The default `member` role has no `secret.*` permission, so grant these explicitly (the built-in admin role has them via `*`).
-- An administrator with `secret.admin` can register, disable/enable, or delete a secret for another user from `/niwari/admin/users/<id>`. The target user sees the "registered by administrator" provenance and can disable or delete the entry themselves.
-- Values are encrypted at rest with AES-256-GCM using `master.key`; after registration nobody — not the owner, not an administrator — can read the value back. Overwriting replaces the ciphertext (and re-enables the entry). Registration, overwrite, enable/disable, deletion and approval decisions are audited with actor, target, secret name and time, never the value.
-- `secret.update` lets the owner decide pending approvals for their own secret on `/niwari/home/secrets`; that page only lists/decides the caller's own pending requests. `secret.admin` can view and decide all pending approvals on `/niwari/admin/approvals` (and still cannot decide another user's approval through the home route). `secret.read` alone is metadata-only.
-
-### Approvals
-
-| `approval` | Behavior |
-|---|---|
-| `none` | The injected request is forwarded without prompting |
-| `once` | The first request waits for an approval in `/niwari/home/secrets` (owner) or `/niwari/admin/approvals` (`secret.admin`); after approval that user+route combination is allowed without prompting for `approval_window` |
-| `always` | Every request waits for its own decision |
-
-A pending request is held up to `approval_timeout`, then returns `504`. Rejection returns `403`. Overwriting, disabling or deleting the secret invalidates existing grants and pending requests reload the current secret after the decision, so a stale value is never injected. The proxy is default-deny and audits every proxied request (`secret_request`) and denial (`secret_proxy_denied`) with user, secret name, host, method, path and upstream status; secret values and injected headers are never recorded.
-
-### Container environment and the `niwac` CLI
-
-Containers receive:
-
-- `https_proxy` and `HTTPS_PROXY` pointing at the per-user proxy URL (token embedded)
-- `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `NIWAC_CA_FILE` pointing at `/etc/niwac-ca.pem`
-- `no_proxy` / `NO_PROXY` for loopback addresses so local services are not sent to the proxy
-
-`bin/niwac` is mounted read-only at `/usr/local/bin/niwac`. Inside a container:
-
-```bash
-niwac status   # proxy reachability, CA fingerprint match, visible routes and env keys
-niwac env      # shell export lines for the proxy/CA and the user's initial variables
-eval "$(niwac env)"
-```
-
-Both commands read the control API on the reserved `niwac.internal` host through the authenticated proxy. They show route names, hosts, secret names, paths, methods, approval mode, CA status and environment keys; they never read or print secret values. `niwac status` exits non-zero when the proxy is unreachable or the CA is missing, corrupt or does not match the proxy's CA.
-
-`NIWARI_LLM_NETWORK` (for example `niwari-llm` to reach Otari at `http://otari:8000/api/v1`) can be enabled together with `niwac`. The per-instance bridge network stays first in the container's Podman `--network` list, so `host.containers.internal` continues to reach the host proxy, while only `https_proxy`/`HTTPS_PROXY` point at `niwac`; plain HTTP LLM traffic goes directly over the shared network and is not sent to the proxy.
-
-### Initial environment variables
-
-**`/niwari/home/env`** manages non-secret variables injected into every container of the logged-in user (for example `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`). Values are visible and editable; they are stored unencrypted, so do not put secrets here. Keys must match `[A-Za-z_][A-Za-z0-9_]*` (max 128 characters) and values must be a single line of at most 4096 characters. Gateway-owned names (`PATH`, `HOME`, `https_proxy`, `HTTPS_PROXY`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `NIWAC_CA_FILE`, `NIWARI_LLM_API_KEY`, `OPENCODE_*`, etc.) are reserved and rejected.
-
-Changes apply when a container is next created or started. A running container keeps its old environment: stop the instance and start it again (the gateway recreates it with the new values while keeping its volume). Administrators with `user.manage` can view and delete another user's initial variables on that account's detail page; only the user edits their own list. `user_env_update` / `user_env_delete` audit entries record the key and target, not the value.
-
-See [`docs/niwac-secret-proxy.md`](docs/niwac-secret-proxy.md) for design decisions, RBAC trade-offs and security assumptions.
+See [`docs/niwac-secret-proxy.md`](docs/niwac-secret-proxy.md) for the route TOML reference, format template helpers, control API, storage/RBAC details, and security assumptions.
 
 ## Creating users
 
@@ -416,11 +355,12 @@ Two built-in roles are created at startup. Existing users' `users.role` values a
 
 ### Admin pages
 
-- `/niwari/admin` — Summary rows for users (`user.read` / `user.manage` / `role.manage`) and the audit log (`logs.view`). Each section is shown according to permissions
+- `/niwari/admin` — Summary rows for users (`user.read` / `user.manage` / `role.manage`), roles (`role.manage`), approvals (`secret.admin`), deploy (`logs.view` / deploy permissions), and the audit log (`logs.view`). Each section is shown according to permissions
+- `/niwari/admin/users` — User list with create form (`user.manage`), opening `/niwari/admin/users/<id>` for account state, role and per-user permission overrides, budget overrides, instance actions, passkey-free credential reset via one-time setup URLs, and user secrets/env deletion according to permissions
+- `/niwari/admin/audit` — Audit log view (`logs.view`)
 - `/niwari/admin/approvals` — All pending secret-proxy approvals with approve/reject controls (`secret.admin`). The home screen `/niwari/home/secrets` shows only the caller's own pending approvals and decisions, even for `secret.admin`
 - `/niwari/admin/roles` — Role list summary rows. Create at `/niwari/admin/roles/new`, edit name, description, and permissions (searchable collapsible groups) at `/niwari/admin/roles/<id>`, and delete custom roles
-- `/niwari/admin/users/<id>` — In the "Permissions" section, set the default role and additional roles (multiple); per-user overrides show only explicit exceptions (allow / deny). Add via the picker; returning to `Inherited` removes the override. Effective permissions can be reviewed in a collapsed view
-- `/niwari/admin/deploy` — Global deployment controls (start/rollback) and every requester's requests and jobs. `/niwari/home/deploy` only offers the caller's own request form, requests, and owned job details
+- `/niwari/admin/deploy` — Global deployment controls (start/rollback) and every requester's requests and jobs, with job details at `/niwari/admin/deploy/jobs/<id>`. `/niwari/home/deploy` only offers the caller's own request form, requests, and owned job details at `/niwari/home/deploy/jobs/<id>`
 
 The built-in `admin` is read-only, and `member` allows editing permissions only. Custom roles are managed by users with `role.manage`.
 
@@ -479,7 +419,7 @@ In the admin screen, open "Details" for a user row and press "Open" on an instan
 
 ## Control panel (injected into proxied HTML)
 
-A garden-motif icon button is injected at the top center of OpenCode and dsh screens (HTML navigations). Pressing it opens a menu with "Service selection", "Admin" (administrators only), and "Logout" for all users, plus "Exit `<user>`" while in view-as. The icon can be dragged, and its position is stored in `localStorage` (shared across services because the origin is the same).
+An icon button is injected at the top center of OpenCode and dsh screens (HTML navigations). Pressing it opens a menu with "Service selection", "Admin" (administrators only), and "Logout" for all users, plus "Exit `<user>`" while in view-as. The icon can be dragged, and its position is stored in `localStorage` (shared across services because the origin is the same).
 
 - Only `200` responses with `Content-Type: text/html` navigations are targeted. API/JSON/SSE/WebSocket traffic passes through untouched
 - HTML over 4MiB and compressed responses are passed through without injection
