@@ -45,7 +45,7 @@ Resolution order: (1) combine permissions of default role (`users.role`, `admin`
 | `instance.delete` | Delete instances |
 | `instance.access` | View another user's container (view-as) |
 | `user.read` | View user list/details |
-| `user.manage` | Create users, issue setup URLs, enable/disable/delete users |
+| `user.manage` | Create users, issue setup URLs, enable/disable/delete users, issue/revoke/delete other users' API tokens |
 | `role.manage` | Manage roles, assign roles, set per-user overrides |
 | `secret.read` | View secret names/metadata/provenance (never values) |
 | `secret.update` | Register/overwrite, enable/disable, approve owns secrets; per-user grants self-service |
@@ -54,6 +54,8 @@ Resolution order: (1) combine permissions of default role (`users.role`, `admin`
 | `service.open` | Use home service cards and the proxy |
 
 `deploy.*` powers deployment integration. `secret.read`/`update`/`delete` control a user's own secrets at `/niwari/home/secrets`; `secret.admin` lets an admin manage another account's secrets, see/decide all pending approvals at `/niwari/admin/approvals`. Default `member` has no `secret.*`; grant explicitly for member self-service. `/niwari/home/env` is self-service for any authenticated user and needs no `secret.*`. The `niwamon` secret store is separate and never exposed to the Niwari adapter.
+
+API tokens are stored only as SHA-256 hashes; the plaintext is shown once at issuance and never logged. Optional expiry (`30d`/`90d`; default and pre-existing tokens are unlimited) is checked on every authentication, and expired/revoked tokens are rejected like unknown ones. Owners can list, revoke, and delete their own tokens; `user.manage` extends the same operations to other accounts. Issuance records the issuer and whether it was an admin proxy issuance, mirroring secret provenance. Revocation disables a token immediately while keeping the row visible; deletion removes only inactive (revoked or expired) records, so deleting and revoking stay distinct.
 
 ### Built-in roles (migration)
 
@@ -69,7 +71,7 @@ Created at startup; existing `users.role` values are unchanged and resolved as d
 ### Admin pages
 
 - `/niwari/admin`: summary rows for users (`user.read`/`user.manage`/ `role.manage`), roles (`role.manage`), approvals (`secret.admin`), deploy (`logs.view`/deploy permissions), audit (`logs.view`), each per permission.
-- `/niwari/admin/users`: list/create (`user.manage`); `/niwari/admin/users/<id>` for account state, role/per-user overrides, budget overrides, instance actions, passkey-free credential reset via one-time setup URLs, secret/env deletion per permissions.
+- `/niwari/admin/users`: list/create (`user.manage`); `/niwari/admin/users/<id>` for account state, role/per-user overrides, budget overrides, instance actions, passkey-free credential reset via one-time setup URLs, API token issuance/revocation/deletion (`user.manage`), secret/env deletion per permissions.
 - `/niwari/admin/audit` (`logs.view`), `/niwari/admin/approvals` (`secret.admin`; home `/niwari/home/secrets` shows only caller's own pending/decisions even for `secret.admin`).
 - `/niwari/admin/roles`: list summary; `/new` create, `/<id>` edit name, description, permissions (searchable collapsible groups), delete custom roles (`role.manage`).
 - `/niwari/admin/deploy`: global controls/requests/jobs with job details at `/niwari/admin/deploy/jobs/<id>`; `/niwari/home/deploy` only caller's request form/requests/own job details at `/niwari/home/deploy/jobs/<id>`.
@@ -97,6 +99,7 @@ Protecting administrative permissions: changes removing the last `role.manage` h
 - Basic-auth proxy access writes `basic_auth_access` with method, path, remote address, result (`allowed`, `forbidden`, `rejected`, `no_default_service`, `service_disabled`), and resolved service; token values and Authorization headers are never recorded. Failed authentication returns `401` and logs only remote/method/path without credentials.
 - Secret registration/overwrite/enable/disable/delete, approval decisions, and proxied secret requests/denials are audited without values ([niwac-secret-proxy.md](niwac-secret-proxy.md#audit)).
 - Initial env changes: `user_env_update`/`user_env_delete` include key and target, not value.
+- API token lifecycle: `api_token_create`/`api_token_revoke`/`api_token_delete` record the token ID, name, issuer, and target; token values and hashes are never recorded.
 - Other actions: user lifecycle and session/account events; passkey (`passkey_registered`, `passkey_deleted`, `passkey_login`); instance lifecycle and retention (`instance_start`, `instance_stop`, `instance_delete`, `instance_retention_delete`); view-as (`admin_instance_access`, `admin_instance_access_end`); transfer (`transfer_upload`, `transfer_download`, `transfer_list`, `transfer_delete`); deployment (`deploy_start`, `deploy_start_failed`, `deploy_rollback`, `deploy_rollback_failed`, `deploy_request_create`, `deploy_request_approve`, `deploy_request_approve_failed`, `deploy_request_reject`).
 - Audit records never contain secret values, injected headers, file contents, or request bodies.
 

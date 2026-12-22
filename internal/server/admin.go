@@ -175,6 +175,12 @@ func (s *Server) fillAdminUser(r *http.Request, data *viewData, user *store.User
 		} else {
 			data.AdminEnvVars = vars
 		}
+		tokens, err := s.store.ListAPITokensByUser(ctx, user.ID)
+		if err != nil {
+			s.log.Warn("list target api tokens failed", "user", user.ID, "error", err)
+		} else {
+			data.AdminTokens = s.tokenRows(ctx, tokens)
+		}
 		if s.cfg.LLMBackend == "otari" {
 			data.AdminLLMBudgetEnabled = true
 			data.AdminLLMBudgetDefaultUSD = s.cfg.LLMUserBudgetUSD
@@ -807,9 +813,9 @@ func auditTargetKind(action string) string {
 
 func auditTone(action string) string {
 	switch action {
-	case "user_disable", "user_delete", "instance_delete", "instance_retention_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete", "secret_delete", "secret_proxy_denied", "secret_approval_reject":
+	case "user_disable", "user_delete", "instance_delete", "instance_retention_delete", "transfer_delete", "csrf_reject", "passkey_deleted", "role_delete", "secret_delete", "secret_proxy_denied", "secret_approval_reject", "api_token_revoke", "api_token_delete":
 		return "danger"
-	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update", "user_budget_update", "secret_register", "secret_overwrite", "secret_approval_approve":
+	case "user_create", "instance_start", "admin_instance_access", "passkey_registered", "role_create", "user_permissions_update", "user_budget_update", "secret_register", "secret_overwrite", "secret_approval_approve", "api_token_create":
 		return "accent"
 	}
 	return ""

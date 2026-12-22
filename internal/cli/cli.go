@@ -416,6 +416,10 @@ Commands:
   env list
   env set <key> <value>
   env rm <key>
+  token list [--user <username>]
+  token create [<name>] [--user <username>] [--expiry 30d|90d|unlimited]
+  token revoke <id> [--user <username>]
+  token rm <id> [--user <username>]
   approvals [list]
   approvals approve <id>
   approvals reject <id>
@@ -439,6 +443,8 @@ func dispatch(client *apiClient, opts Options, jsonMode bool, args []string) err
 		return cmdSecret(client, opts, jsonMode, args[1:])
 	case "env":
 		return cmdEnv(client, opts, jsonMode, args[1:])
+	case "token":
+		return cmdToken(client, opts, jsonMode, args[1:])
 	case "approvals":
 		return cmdApprovals(client, opts, jsonMode, args[1:])
 	default:

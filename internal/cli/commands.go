@@ -144,6 +144,48 @@ type approvalDecisionResponse struct {
 	Approved bool   `json:"approved"`
 }
 
+type tokenRow struct {
+	ID            string `json:"id"`
+	UserID        string `json:"user_id"`
+	Name          string `json:"name"`
+	Status        string `json:"status"`
+	IssuedBy      string `json:"issued_by"`
+	IssuedByAdmin bool   `json:"issued_by_admin"`
+	CreatedAt     int64  `json:"created_at"`
+	LastUsedAt    int64  `json:"last_used_at"`
+	RevokedAt     int64  `json:"revoked_at"`
+	ExpiresAt     int64  `json:"expires_at"`
+	RemainingDays int    `json:"remaining_days"`
+	Expired       bool   `json:"expired"`
+}
+
+type tokenListResponse struct {
+	UserID   string     `json:"user_id"`
+	Username string     `json:"username"`
+	Tokens   []tokenRow `json:"tokens"`
+}
+
+type tokenCreateResponse struct {
+	Token         string `json:"token"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	UserID        string `json:"user_id"`
+	Username      string `json:"username"`
+	Status        string `json:"status"`
+	IssuedBy      string `json:"issued_by"`
+	IssuedByAdmin bool   `json:"issued_by_admin"`
+	CreatedAt     int64  `json:"created_at"`
+	ExpiresAt     int64  `json:"expires_at"`
+	RemainingDays int    `json:"remaining_days"`
+}
+
+type tokenMutationResponse struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Revoked bool   `json:"revoked"`
+	Deleted bool   `json:"deleted"`
+}
+
 // ---------- Output helpers ----------
 
 func humanTime(ts int64) string {
@@ -964,4 +1006,195 @@ func approvalDecideCommand(client *apiClient, opts Options, jsonMode bool, id st
 		verb = "Approved"
 	}
 	return writeString(opts.Stdout, verb+" approval "+textCell(result.ID)+".\n")
+}
+
+// ---------- API tokens ----------
+
+func tokenUserQuery(user string) string {
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return ""
+	}
+	return "?user=" + url.QueryEscape(user)
+}
+
+func cmdToken(client *apiClient, opts Options, jsonMode bool, args []string) error {
+	if len(args) == 0 {
+		return &usageError{message: "token requires a subcommand: list, create, revoke, rm"}
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "list":
+		positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
+		if err != nil {
+			return err
+		}
+		if len(positionals) != 0 {
+			return &usageError{message: fmt.Sprintf("token list expects 0 argument(s), got %d", len(positionals))}
+		}
+		return tokenListCommand(client, opts, jsonMode, flags["user"])
+	case "create":
+		positionals, flags, err := parseCommandArgs(rest, map[string]string{
+			"--user": "user", "--expiry": "expiry", "--name": "name",
+		})
+		if err != nil {
+			return err
+		}
+		if len(positionals) > 1 {
+			return &usageError{message: fmt.Sprintf("token create expects at most 1 argument, got %d", len(positionals))}
+		}
+		name := strings.TrimSpace(flags["name"])
+		if len(positionals) == 1 {
+			if name != "" {
+				return &usageError{message: "token create takes a name either as an argument or --name, not both"}
+			}
+			name = strings.TrimSpace(positionals[0])
+		}
+		if name == "" {
+			name = "cli"
+		}
+		return tokenCreateCommand(client, opts, jsonMode, name, flags["expiry"], flags["user"])
+	case "revoke":
+		positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
+		if err != nil {
+			return err
+		}
+		if len(positionals) != 1 {
+			return &usageError{message: fmt.Sprintf("token revoke expects 1 argument(s), got %d", len(positionals))}
+		}
+		return tokenRevokeCommand(client, opts, jsonMode, positionals[0], flags["user"])
+	case "rm", "delete":
+		positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
+		if err != nil {
+			return err
+		}
+		if len(positionals) != 1 {
+			return &usageError{message: fmt.Sprintf("token rm expects 1 argument(s), got %d", len(positionals))}
+		}
+		return tokenDeleteCommand(client, opts, jsonMode, positionals[0], flags["user"])
+	default:
+		return &usageError{message: fmt.Sprintf("unknown token subcommand %q", sub)}
+	}
+}
+
+func tokenListCommand(client *apiClient, opts Options, jsonMode bool, user string) error {
+	resp, err := client.do(http.MethodGet, "/niwari/api/tokens"+tokenUserQuery(user), nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if jsonMode {
+		return emitRawJSON(opts.Stdout, resp)
+	}
+	if err := checkResponse(resp); err != nil {
+		return err
+	}
+	var list tokenListResponse
+	if err := decodeResponse(resp, &list); err != nil {
+		return err
+	}
+	if len(list.Tokens) == 0 {
+		return writeString(opts.Stdout, "No API tokens.\n")
+	}
+	rows := make([][]string, 0, len(list.Tokens))
+	for _, token := range list.Tokens {
+		issuer := token.IssuedBy
+		if issuer == "" {
+			issuer = "-"
+		}
+		if token.IssuedByAdmin {
+			issuer += " (admin)"
+		}
+		expires := "never"
+		remaining := "-"
+		if token.ExpiresAt > 0 {
+			expires = humanTime(token.ExpiresAt)
+			if token.Status == "expired" || token.Expired {
+				remaining = "expired"
+			} else {
+				remaining = fmt.Sprintf("%dd", token.RemainingDays)
+			}
+		}
+		rows = append(rows, []string{
+			token.ID, token.Name, token.Status, issuer, expires, remaining,
+		})
+	}
+	return writeTable(opts.Stdout,
+		[]string{"ID", "NAME", "STATUS", "ISSUED BY", "EXPIRES", "REMAINING"}, rows)
+}
+
+func tokenCreateCommand(client *apiClient, opts Options, jsonMode bool, name, expiry, user string) error {
+	payload := map[string]string{"name": name}
+	if expiry = strings.TrimSpace(expiry); expiry != "" {
+		payload["expiry"] = expiry
+	}
+	body, err := jsonBody(payload)
+	if err != nil {
+		return err
+	}
+	resp, err := client.do(http.MethodPost, "/niwari/api/tokens"+tokenUserQuery(user), body, "application/json")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if jsonMode {
+		return emitRawJSON(opts.Stdout, resp)
+	}
+	if err := checkResponse(resp); err != nil {
+		return err
+	}
+	var result tokenCreateResponse
+	if err := decodeResponse(resp, &result); err != nil {
+		return err
+	}
+	issuer := "owner"
+	if result.IssuedByAdmin {
+		issuer = "admin " + textCell(result.IssuedBy)
+	}
+	expires := "never"
+	if result.ExpiresAt > 0 {
+		expires = fmt.Sprintf("%s (%d days remaining)", humanTime(result.ExpiresAt), result.RemainingDays)
+	}
+	message := fmt.Sprintf("Issued API token %s for %s (%s).\nExpires: %s\nToken: %s\nStore it now; it will not be shown again.\n",
+		textCell(result.Name), textCell(result.Username), issuer, expires, result.Token)
+	return writeString(opts.Stdout, message)
+}
+
+func tokenRevokeCommand(client *apiClient, opts Options, jsonMode bool, id, user string) error {
+	resp, err := client.do(http.MethodPost, "/niwari/api/tokens/"+url.PathEscape(id)+"/revoke"+tokenUserQuery(user), nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if jsonMode {
+		return emitRawJSON(opts.Stdout, resp)
+	}
+	if err := checkResponse(resp); err != nil {
+		return err
+	}
+	var result tokenMutationResponse
+	if err := decodeResponse(resp, &result); err != nil {
+		return err
+	}
+	return writeString(opts.Stdout, "Revoked API token "+textCell(result.ID)+" ("+textCell(result.Name)+").\n")
+}
+
+func tokenDeleteCommand(client *apiClient, opts Options, jsonMode bool, id, user string) error {
+	resp, err := client.do(http.MethodDelete, "/niwari/api/tokens/"+url.PathEscape(id)+tokenUserQuery(user), nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if jsonMode {
+		return emitRawJSON(opts.Stdout, resp)
+	}
+	if err := checkResponse(resp); err != nil {
+		return err
+	}
+	var result tokenMutationResponse
+	if err := decodeResponse(resp, &result); err != nil {
+		return err
+	}
+	return writeString(opts.Stdout, "Deleted API token "+textCell(result.ID)+" ("+textCell(result.Name)+").\n")
 }

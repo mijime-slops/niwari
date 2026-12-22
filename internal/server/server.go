@@ -120,7 +120,7 @@ type viewData struct {
 	Budget          *budgetView
 	Passkeys        []store.WebAuthnCredential
 	PasskeyEnabled  bool
-	APITokens       []store.APIToken
+	APITokens       []apiTokenRow
 	NewToken        string
 	NewTokenName    string
 	ViewAs          *store.User
@@ -150,16 +150,19 @@ type viewData struct {
 
 	// Authorization. These mirror the session's resolved permission set so
 	// templates only decide what to draw; every endpoint checks again.
-	CanSecretRead    bool
-	CanSecretUpdate  bool
-	CanSecretDelete  bool
-	CanSecretAdmin   bool
-	NavSecrets       bool
-	Secrets          []secretRow
-	PendingApprovals []approvalRow
-	EnvVars          []store.UserEnvVar
-	AdminSecrets     []secretRow
-	AdminEnvVars     []store.UserEnvVar
+	CanSecretRead     bool
+	CanSecretUpdate   bool
+	CanSecretDelete   bool
+	CanSecretAdmin    bool
+	NavSecrets        bool
+	Secrets           []secretRow
+	PendingApprovals  []approvalRow
+	EnvVars           []store.UserEnvVar
+	AdminSecrets      []secretRow
+	AdminEnvVars      []store.UserEnvVar
+	AdminTokens       []apiTokenRow
+	AdminNewToken     string
+	AdminNewTokenName string
 	// Per-user LLM budget editor on the account detail page. Only shown to
 	// user.manage actors when the Otari per-user backend is configured.
 	AdminLLMBudgetEnabled      bool
@@ -306,6 +309,7 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("GET /niwari/home/settings", s.requireUser(s.handleSettings))
 	mux.HandleFunc("POST /niwari/home/tokens", s.requireUser(s.requireCSRF(s.handleTokenCreate)))
 	mux.HandleFunc("POST /niwari/home/tokens/{id}/revoke", s.requireUser(s.requireCSRF(s.handleTokenRevoke)))
+	mux.HandleFunc("POST /niwari/home/tokens/{id}/delete", s.requireUser(s.requireCSRF(s.handleTokenDelete)))
 	mux.HandleFunc("GET /niwari/home/env", s.requireUser(s.handleEnvPage))
 	mux.HandleFunc("POST /niwari/home/env", s.requireUser(s.requireCSRF(s.handleEnvSaveSelf)))
 	mux.HandleFunc("POST /niwari/home/env/{key}/delete", s.requireUser(s.requireCSRF(s.handleEnvDeleteSelf)))
@@ -367,6 +371,10 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("GET /niwari/api/env", s.requireAPIUser(s.handleAPIEnvList))
 	mux.HandleFunc("PUT /niwari/api/env/{key}", s.requireAPIUser(s.requireAPICSRF(s.handleAPIEnvSet)))
 	mux.HandleFunc("DELETE /niwari/api/env/{key}", s.requireAPIUser(s.requireAPICSRF(s.handleAPIEnvDelete)))
+	mux.HandleFunc("GET /niwari/api/tokens", s.requireAPIUser(s.handleAPITokenList))
+	mux.HandleFunc("POST /niwari/api/tokens", s.requireAPIUser(s.requireAPICSRF(s.handleAPITokenCreate)))
+	mux.HandleFunc("POST /niwari/api/tokens/{id}/revoke", s.requireAPIUser(s.requireAPICSRF(s.handleAPITokenRevoke)))
+	mux.HandleFunc("DELETE /niwari/api/tokens/{id}", s.requireAPIUser(s.requireAPICSRF(s.handleAPITokenDelete)))
 	mux.HandleFunc("GET /niwari/api/approvals", s.requireAPIUser(s.handleAPIApprovals))
 	mux.HandleFunc("POST /niwari/api/approvals/{id}/approve", s.requireAPIUser(s.requireAnyAPIPermission([]string{perms.SecretUpdate, perms.SecretAdmin}, s.requireAPICSRF(s.handleAPIApprovalApprove))))
 	mux.HandleFunc("POST /niwari/api/approvals/{id}/reject", s.requireAPIUser(s.requireAnyAPIPermission([]string{perms.SecretUpdate, perms.SecretAdmin}, s.requireAPICSRF(s.handleAPIApprovalReject))))
@@ -398,6 +406,9 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 	mux.HandleFunc("POST /niwari/admin/users/{id}/secrets/{name}/delete", s.requirePermissionCSRF(perms.SecretAdmin, s.handleAdminSecretDelete))
 	mux.HandleFunc("POST /niwari/admin/users/{id}/env", http.NotFound)
 	mux.HandleFunc("POST /niwari/admin/users/{id}/env/{key}/delete", s.requirePermissionCSRF(perms.UserManage, s.handleAdminEnvDelete))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/tokens", s.requirePermissionCSRF(perms.UserManage, s.handleAdminTokenCreate))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/tokens/{tokenID}/revoke", s.requirePermissionCSRF(perms.UserManage, s.handleAdminTokenRevoke))
+	mux.HandleFunc("POST /niwari/admin/users/{id}/tokens/{tokenID}/delete", s.requirePermissionCSRF(perms.UserManage, s.handleAdminTokenDelete))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/start", s.requirePermissionCSRF(perms.InstanceStart, s.handleInstanceStart))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/stop", s.requirePermissionCSRF(perms.InstanceStop, s.handleInstanceStop))
 	mux.HandleFunc("POST /niwari/admin/instances/{id}/delete", s.requirePermissionCSRF(perms.InstanceDelete, s.handleInstanceDelete))

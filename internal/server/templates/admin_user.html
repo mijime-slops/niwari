@@ -120,6 +120,57 @@
   <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/delete" class="inline" data-confirm-user="{{.AdminUser.Username}}" data-confirm-message="{{.TF "admin.users.delete_confirm" .AdminUser.Username}}"><input type="hidden" name="view" value="user">{{.CSRF}}<button class="button danger" type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{.T "admin.action.delete"}}</span></button></form>
 </section>{{end}}
 
+{{if .AdminNewToken}}<section class="card secret-card">
+  <div class="section-head">
+    <div><h2>{{.T "settings.tokens.once_label"}}{{if .AdminNewTokenName}} · {{.AdminNewTokenName}}{{end}}</h2></div>
+    <span class="badge warn">{{.T "settings.tokens.once"}}</span>
+  </div>
+  <div class="secret-row">
+    <input id="new-admin-api-token" class="mono" value="{{.AdminNewToken}}" readonly onclick="this.select()">
+    <button type="button" class="button ghost" data-copy="{{.AdminNewToken}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span class="btn-label">{{.T "admin.setup.copy"}}</span></button>
+  </div>
+</section>{{end}}
+
+{{if .CanUserManage}}<section class="card" id="user-api-tokens">
+  <div class="section-head">
+    <div><h2>{{.T "admin.user.tokens.heading"}}</h2></div>
+    <span class="count-chip">{{len .AdminTokens}}</span>
+  </div>
+  {{if .AdminTokens}}
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr>
+      <th>{{.T "settings.tokens.col.name"}}</th>
+      <th>{{.T "settings.tokens.col.issuer"}}</th>
+      <th>{{.T "settings.tokens.col.status"}}</th>
+      <th>{{.T "settings.tokens.col.expires"}}</th>
+      <th>{{.T "settings.tokens.col.created"}}</th>
+      <th>{{.T "settings.tokens.col.last_used"}}</th>
+      <th>{{.T "settings.tokens.col.actions"}}</th>
+    </tr></thead>
+    <tbody>{{range .AdminTokens}}<tr>
+      <td><span class="row-title">{{.Name}}</span></td>
+      <td>{{if .IssuedByAdmin}}<span class="badge warn">{{$.T "tokens.issued_by_admin"}}</span>{{else}}<span class="badge">{{$.T "tokens.issued_by_self"}}</span>{{end}}{{if .IssuedBy}} <span class="muted">{{.IssuedBy}}</span>{{end}}</td>
+      <td>{{if eq .Status "active"}}<span class="badge active">{{$.T "settings.tokens.status.active"}}</span>{{else if eq .Status "expired"}}<span class="badge warn">{{$.T "settings.tokens.status.expired"}}</span>{{else}}<span class="badge disabled">{{$.T "settings.tokens.status.revoked"}}</span>{{end}}</td>
+      <td>{{if .ExpiresAt}}<span class="ts">{{time .ExpiresAt}}</span> · {{if .Expired}}<span class="badge warn">{{$.T "tokens.expiry.expired"}}</span>{{else}}<span class="muted">{{$.TF "tokens.expiry.remaining" .RemainingDays}}</span>{{end}}{{else}}<span class="muted">{{$.T "tokens.expiry.unlimited"}}</span>{{end}}</td>
+      <td><span class="ts">{{time .CreatedAt}}</span></td>
+      <td><span class="ts">{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{$.T "settings.tokens.never"}}{{end}}</span></td>
+      <td class="actions">{{if .Active}}<form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/tokens/{{.ID}}/revoke" class="inline" data-confirm="{{$.T "settings.tokens.revoke_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "settings.tokens.revoke"}}" aria-label="{{$.T "settings.tokens.revoke"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-ban"/></svg><span class="btn-label">{{$.T "settings.tokens.revoke"}}</span></button></form>{{else}}<form method="post" action="/niwari/admin/users/{{$.AdminUser.ID}}/tokens/{{.ID}}/delete" class="inline" data-confirm="{{$.T "tokens.delete_confirm"}}">{{$.CSRF}}<button class="act danger" type="submit" title="{{$.T "tokens.action.delete"}}" aria-label="{{$.T "tokens.action.delete"}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span class="btn-label">{{$.T "tokens.action.delete"}}</span></button></form>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty">{{.T "admin.user.tokens.empty"}}</div>{{end}}
+  <div class="section-head"><div><h3>{{.T "admin.user.tokens.issue_heading"}}</h3></div></div>
+  <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/tokens" class="create-form" autocomplete="off">
+    {{.CSRF}}
+    <label class="field"><span>{{.T "settings.tokens.name"}}</span><input name="name" maxlength="80" required autocomplete="off"></label>
+    <label class="field"><span>{{.T "tokens.form.expiry"}}</span><select name="expiry">
+      <option value="unlimited">{{.T "tokens.expiry.unlimited"}}</option>
+      <option value="30d">{{.T "tokens.expiry.30d"}}</option>
+      <option value="90d">{{.T "tokens.expiry.90d"}}</option>
+    </select></label>
+    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-key"/></svg><span class="btn-label">{{.T "admin.user.tokens.issue_submit"}}</span></button>
+  </form>
+</section>{{end}}
+
 {{if .CanSecretAdmin}}<section class="card">
   <div class="section-head">
     <div><h2>{{.T "admin.user.secrets.heading"}}</h2></div>

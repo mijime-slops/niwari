@@ -28,6 +28,10 @@ var (
 	// ErrBuiltinRole is returned when a caller tries to remove a role that
 	// the deployment relies on. Built-in roles may be renamed only by code.
 	ErrBuiltinRole = errors.New("builtin role")
+	// ErrTokenActive is returned when a caller tries to delete an API token
+	// that has not been revoked or expired yet. Active tokens are revoked
+	// first so a deletion cannot silently retire a live credential.
+	ErrTokenActive = errors.New("api token is still active")
 )
 
 // auditRetentionSeconds bounds audit-log growth by expiring old rows.
@@ -128,6 +132,11 @@ type APIToken struct {
 	LastUsedAt int64  `json:"last_used_at"`
 	RevokedAt  int64  `json:"revoked_at,omitempty"`
 	ExpiresAt  int64  `json:"expires_at,omitempty"`
+	// CreatedBy records the account that issued the token and
+	// CreatedByAdmin marks an administrator issuing it for another user,
+	// mirroring secret registration provenance.
+	CreatedBy      string `json:"created_by,omitempty"`
+	CreatedByAdmin bool   `json:"created_by_admin,omitempty"`
 }
 
 type SetupToken struct {
@@ -346,6 +355,12 @@ func (db *DB) migrate() error {
 	if err := db.addColumn("instances", "stopped_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	if err := db.addColumn("api_tokens", "created_by", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := db.addColumn("api_tokens", "created_by_admin", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	// Existing stopped rows predate stopped_at. Their updated_at is the last
 	// state change, so use it as the best available stop timestamp instead of
 	// treating the container as never stopped (or as stopped since epoch).
@@ -492,7 +507,9 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   created_at INTEGER NOT NULL,
   last_used_at INTEGER NOT NULL DEFAULT 0,
   revoked_at INTEGER NOT NULL DEFAULT 0,
-  expires_at INTEGER NOT NULL DEFAULT 0
+  expires_at INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_by_admin INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id, created_at DESC);
@@ -1100,9 +1117,9 @@ func (db *DB) Cleanup(ctx context.Context) error {
 	if _, err := db.conn.ExecContext(ctx, `DELETE FROM webauthn_ceremonies WHERE expires_at<=?`, nowTS); err != nil {
 		return err
 	}
-	if _, err := db.conn.ExecContext(ctx, `DELETE FROM api_tokens WHERE expires_at>0 AND expires_at<=?`, nowTS); err != nil {
-		return err
-	}
+	// Expired API tokens stay listed as inactive rows until the owner or an
+	// administrator explicitly deletes them; authentication already rejects
+	// them in GetAPITokenByTokenHash.
 	_, err := db.conn.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at<?`, nowTS-auditRetentionSeconds)
 	return err
 }
@@ -1117,9 +1134,9 @@ func (db *DB) CreateAPIToken(ctx context.Context, token APIToken) error {
 		token.CreatedAt = now()
 	}
 	_, err := db.conn.ExecContext(ctx, `
-INSERT INTO api_tokens(id,user_id,name,token_hash,created_at,last_used_at,revoked_at,expires_at)
-VALUES(?,?,?,?,?,?,?,?)`,
-		token.ID, token.UserID, token.Name, token.TokenHash, token.CreatedAt, token.LastUsedAt, token.RevokedAt, token.ExpiresAt)
+INSERT INTO api_tokens(id,user_id,name,token_hash,created_at,last_used_at,revoked_at,expires_at,created_by,created_by_admin)
+VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		token.ID, token.UserID, token.Name, token.TokenHash, token.CreatedAt, token.LastUsedAt, token.RevokedAt, token.ExpiresAt, token.CreatedBy, token.CreatedByAdmin)
 	if isUnique(err) {
 		return ErrConflict
 	}
@@ -1127,11 +1144,11 @@ VALUES(?,?,?,?,?,?,?,?)`,
 }
 
 // ListAPITokensByUser returns a user's tokens, newest first, including
-// revoked rows so the settings screen can show their status. Hashes are not
-// selected.
+// revoked and expired rows so either the owner or an administrator can see
+// their state and delete inactive records. Hashes are not selected.
 func (db *DB) ListAPITokensByUser(ctx context.Context, userID string) ([]APIToken, error) {
 	rows, err := db.conn.QueryContext(ctx, `
-SELECT id,user_id,name,created_at,last_used_at,revoked_at,expires_at
+SELECT id,user_id,name,created_at,last_used_at,revoked_at,expires_at,created_by,created_by_admin
 FROM api_tokens WHERE user_id=? ORDER BY created_at DESC, id ASC`, userID)
 	if err != nil {
 		return nil, err
@@ -1140,7 +1157,7 @@ FROM api_tokens WHERE user_id=? ORDER BY created_at DESC, id ASC`, userID)
 	var tokens []APIToken
 	for rows.Next() {
 		var token APIToken
-		if err := rows.Scan(&token.ID, &token.UserID, &token.Name, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt); err != nil {
+		if err := rows.Scan(&token.ID, &token.UserID, &token.Name, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt, &token.CreatedBy, &token.CreatedByAdmin); err != nil {
 			return nil, err
 		}
 		tokens = append(tokens, token)
@@ -1148,14 +1165,31 @@ FROM api_tokens WHERE user_id=? ORDER BY created_at DESC, id ASC`, userID)
 	return tokens, rows.Err()
 }
 
+// GetAPIToken returns one token owned by userID. Foreign and missing IDs are
+// both ErrNotFound.
+func (db *DB) GetAPIToken(ctx context.Context, userID, id string) (APIToken, error) {
+	var token APIToken
+	err := db.conn.QueryRowContext(ctx, `
+SELECT id,user_id,name,created_at,last_used_at,revoked_at,expires_at,created_by,created_by_admin
+FROM api_tokens WHERE id=? AND user_id=?`, id, userID).
+		Scan(&token.ID, &token.UserID, &token.Name, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt, &token.CreatedBy, &token.CreatedByAdmin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return token, ErrNotFound
+	}
+	if err != nil {
+		return token, err
+	}
+	return token, nil
+}
+
 // GetAPITokenByTokenHash resolves a presented token. Revoked or expired rows
 // are returned as ErrInvalidToken, matching an unknown token.
 func (db *DB) GetAPITokenByTokenHash(ctx context.Context, tokenHash string) (APIToken, error) {
 	var token APIToken
 	err := db.conn.QueryRowContext(ctx, `
-SELECT id,user_id,name,token_hash,created_at,last_used_at,revoked_at,expires_at
+SELECT id,user_id,name,token_hash,created_at,last_used_at,revoked_at,expires_at,created_by,created_by_admin
 FROM api_tokens WHERE token_hash=?`, tokenHash).
-		Scan(&token.ID, &token.UserID, &token.Name, &token.TokenHash, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt)
+		Scan(&token.ID, &token.UserID, &token.Name, &token.TokenHash, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt, &token.CreatedBy, &token.CreatedByAdmin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return token, ErrNotFound
 	}
@@ -1169,13 +1203,43 @@ FROM api_tokens WHERE token_hash=?`, tokenHash).
 }
 
 // RevokeAPIToken marks one of a user's tokens revoked. Tokens are owner
-// scoped: a caller cannot revoke somebody else's row.
+// scoped: a caller cannot revoke somebody else's row. Revocation is the
+// disable action; the record stays visible until deleted.
 func (db *DB) RevokeAPIToken(ctx context.Context, userID, id string) error {
 	res, err := db.conn.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at=0`, now(), id, userID)
 	if err != nil {
 		return err
 	}
 	return requireAffected(res)
+}
+
+// DeleteAPIToken removes an inactive (revoked or expired) token record for
+// its owner. Deleting an active token is refused with ErrTokenActive so the
+// caller must revoke it first; foreign and missing rows are ErrNotFound.
+func (db *DB) DeleteAPIToken(ctx context.Context, userID, id string) error {
+	nowTS := now()
+	res, err := db.conn.ExecContext(ctx, `
+DELETE FROM api_tokens
+WHERE id=? AND user_id=? AND (revoked_at>0 OR (expires_at>0 AND expires_at<=?))`, id, userID, nowTS)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	var revokedAt, expiresAt int64
+	err = db.conn.QueryRowContext(ctx, `SELECT revoked_at, expires_at FROM api_tokens WHERE id=? AND user_id=?`, id, userID).Scan(&revokedAt, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return ErrTokenActive
 }
 
 // TouchAPIToken records the last use of a token. Callers may throttle writes;
