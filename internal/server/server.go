@@ -444,16 +444,16 @@ func New(cfg config.Config, db *store.DB, m *manager.Manager, logger *slog.Logge
 				rootRegistered = true
 			}
 			for _, alias := range def.Aliases {
-				mux.HandleFunc("GET "+alias, s.requireUser(s.handleRootSwitch(def)))
-				mux.HandleFunc("GET "+alias+"/{rest...}", s.requireUser(s.handleRootSwitch(def)))
+				mux.HandleFunc("GET "+alias, s.requireProxyUser(s.handleRootSwitch(def)))
+				mux.HandleFunc("GET "+alias+"/{rest...}", s.requireProxyUser(s.handleRootSwitch(def)))
 			}
 			continue
 		}
-		mux.HandleFunc("GET "+def.StripPrefix(), s.requireUser(s.handleServiceEntry(def.Path)))
+		mux.HandleFunc("GET "+def.StripPrefix(), s.requireProxyUser(s.handleServiceEntry(def.Path)))
 		mux.HandleFunc(def.Path, s.requireProxyUser(s.handleProxy))
 		for _, alias := range def.Aliases {
-			mux.HandleFunc("GET "+alias, s.requireUser(s.handleServiceAlias(def.Path)))
-			mux.HandleFunc("GET "+alias+"/{rest...}", s.requireUser(s.handleServiceAlias(def.Path)))
+			mux.HandleFunc("GET "+alias, s.requireProxyUser(s.handleServiceAlias(def.Path)))
+			mux.HandleFunc("GET "+alias+"/{rest...}", s.requireProxyUser(s.handleServiceAlias(def.Path)))
 		}
 	}
 	s.http = &http.Server{
@@ -732,9 +732,25 @@ func (s *Server) requireAPIUser(next http.HandlerFunc) http.HandlerFunc {
 
 // requireProxyUser gates the reverse proxy to OpenCode and DSH. Browser
 // navigations without a session land on the login page, while API clients
-// (fetch/XHR/curl) get a JSON 401 instead of an HTML redirect.
+// (fetch/XHR/curl) get a JSON 401 instead of an HTML redirect. HTTP Basic
+// with an API token as password is accepted here (and only on proxy routes);
+// account passwords never authenticate.
 func (s *Server) requireProxyUser(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if isBasicAuthRequest(r) {
+			session, service, err := s.sessionFromBasicAuth(r)
+			if err != nil {
+				s.log.Warn("basic auth failed", "remote", s.clientIP(r), "method", r.Method, "path", r.URL.Path)
+				writeUnauthorized(w)
+				return
+			}
+			ctx := context.WithValue(r.Context(), sessionKey{}, session)
+			if service != "" {
+				ctx = context.WithValue(ctx, basicServiceKey{}, service)
+			}
+			next(w, r.WithContext(ctx))
+			return
+		}
 		session, err := s.currentSession(r)
 		if err != nil {
 			if isNavigation(r) && !hasAuthHeader(r) {
@@ -1170,10 +1186,20 @@ func (s *Server) handleServiceAlias(path string) http.HandlerFunc {
 
 // handleRootSwitch makes a root service the user's default and drops the
 // browser at "/", which now routes there. Root-service aliases are the
-// entry points users click from the launcher.
+// entry points users click from the launcher. A stateless Basic-auth request
+// routes straight to the aliased service with the alias prefix stripped and
+// never changes the user's saved default.
 func (s *Server) handleRootSwitch(def config.ServiceDef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
+		if session.AuthViaBasic {
+			path := stripRootAlias(r.URL.Path, def.Aliases)
+			req := r.Clone(context.WithValue(r.Context(), basicAliasServiceKey{}, def.Name))
+			req.URL.Path = path
+			req.URL.RawPath = ""
+			s.handleProxy(w, req)
+			return
+		}
 		// The permission and role gates run before the preference is
 		// written so a member can never pin their root to a service they
 		// may not open.
@@ -1206,12 +1232,18 @@ func (s *Server) handleRootSwitch(def config.ServiceDef) http.HandlerFunc {
 
 // resolveService maps a request to the service that should answer it.
 // Path mounts always win. At the root, an explicit X-Niwari-Service header
-// (API/automation) wins over the session user's default root, which falls
-// back to the global root_default service. matchedMount reports whether the
-// service was reached through its own path mount (and therefore expects its
-// prefix stripped before forwarding).
+// (API/automation) or the Basic-auth username service suffix wins over the
+// session user's default root, which falls back to the global root_default
+// service. matchedMount reports whether the service was reached through its
+// own path mount (and therefore expects its prefix stripped before forwarding).
 func (s *Server) resolveService(r *http.Request, session *store.Session) (config.ServiceDef, string, bool, string) {
 	path := r.URL.Path
+	if name := basicAliasServiceFrom(r); name != "" {
+		// A Basic request through a root alias proxies straight to that
+		// service; only the alias prefix was stripped from path.
+		def, reason := s.explicitBasicService(name)
+		return def, path, false, reason
+	}
 	var best config.ServiceDef
 	bestLen := -1
 	trimmed := ""
@@ -1244,6 +1276,10 @@ func (s *Server) resolveService(r *http.Request, session *store.Session) (config
 			return config.ServiceDef{}, "", false, "service " + name + " is disabled"
 		}
 		return def, path, false, ""
+	}
+	if name := basicServiceFrom(r); name != "" {
+		def, reason := s.explicitBasicService(name)
+		return def, path, false, reason
 	}
 	if session != nil && session.ViewAsUser != nil && session.ViewAsService != "" {
 		// An admin opened a specific instance; keep routing the root to
@@ -1278,6 +1314,29 @@ func actorRoles(session *store.Session) []string {
 		return nil
 	}
 	return session.RoleNames
+}
+
+// stripRootAlias removes the longest matching root-service alias from path,
+// mapping the bare alias to "/". It is used for stateless Basic-auth alias
+// routing so the request keeps its original service prefix behavior.
+func stripRootAlias(path string, aliases []string) string {
+	best := ""
+	for _, alias := range aliases {
+		if path != alias && !strings.HasPrefix(path, alias+"/") {
+			continue
+		}
+		if len(alias) > len(best) {
+			best = alias
+		}
+	}
+	if best == "" {
+		return path
+	}
+	trimmed := strings.TrimPrefix(path, best)
+	if trimmed == "" {
+		return "/"
+	}
+	return trimmed
 }
 
 // handleRootServiceWorker answers the PWA service worker URL of root services
