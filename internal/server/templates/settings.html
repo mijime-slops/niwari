@@ -45,7 +45,7 @@
   {{else}}<div class="empty">{{.T "home.passkey.empty"}}</div>{{end}}
   <form id="passkey-register-form" class="create-form passkey-form" method="post" action="/niwari/passkey/register/begin">
     {{.CSRF}}
-    <label class="field"><span>{{.T "home.passkey.name"}}</span><input name="name" maxlength="64" autocomplete="off" placeholder="{{.T "home.passkey.name_placeholder"}}"></label>
+    <label class="field"><span>{{.T "home.passkey.name"}}</span><input name="name" maxlength="64" autocomplete="off"></label>
     <label class="field"><span>{{.T "home.passkey.password"}}</span><input name="password" type="password" autocomplete="current-password" required></label>
     <button type="submit" id="passkey-register-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "home.passkey.add"}}</span></button>
   </form>

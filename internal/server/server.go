@@ -89,10 +89,9 @@ type rateEntry struct {
 }
 
 type serviceLink struct {
-	Title       string
-	Description string
-	Path        string // entry URL: alias for root services, mount for path services
-	IsDefault   bool
+	Title     string
+	Path      string // entry URL: alias for root services, mount for path services
+	IsDefault bool
 }
 
 // budgetView is the per-user spend summary shown on the home page, fed by
@@ -989,7 +988,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 			entry = def.Aliases[0]
 			isDefault = def.Name == current
 		}
-		data.Services = append(data.Services, serviceLink{Title: def.Title, Description: def.Description, Path: entry, IsDefault: isDefault})
+		data.Services = append(data.Services, serviceLink{Title: def.Title, Path: entry, IsDefault: isDefault})
 	}
 	data.Budget = s.budgetViewFor(r.Context(), user.ID)
 	s.render(w, r, http.StatusOK, "home.html", data)

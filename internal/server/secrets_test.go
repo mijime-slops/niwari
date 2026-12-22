@@ -209,13 +209,13 @@ func TestDefaultMemberNeedsExplicitSecretPermissionButCanEditOwnEnv(t *testing.T
 	}
 
 	// Initial environment variables are self-service for every authenticated
-	// user and carry the restart note on the page.
+	// user.
 	resp, body = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home/env", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("env page = %d body=%s", resp.StatusCode, body)
 	}
-	if !strings.Contains(body, "次回起動") {
-		t.Fatal("env page does not explain that changes apply on next start")
+	if strings.Contains(body, "次回起動") {
+		t.Fatal("env page still renders the removed restart note")
 	}
 	csrf = metaCSRF(t, client, e.server.URL)
 	resp, body = doRequest(t, client, http.MethodPost, e.server.URL+"/niwari/home/env", url.Values{

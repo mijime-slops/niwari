@@ -56,7 +56,7 @@
           {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
         </select>
       </label>
-      <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" placeholder="feature/..." required></label>
+      <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" required></label>
       <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-play"/></svg><span class="btn-label">{{.T "deploy.start"}}</span></button>
     </form>
   </section>{{end}}
@@ -89,10 +89,10 @@
         {{range .DeployServices}}<option value="{{.Name}}">{{.Name}} ({{.TargetBranch}})</option>{{end}}
       </select>
       {{else}}
-      <input name="service" placeholder="niwari" required>
+      <input name="service" required>
       {{end}}
     </label>
-    <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" placeholder="feature/..." required></label>
+    <label class="field"><span>{{.T "deploy.col.branch"}}</span><input name="branch" required></label>
     <label class="field"><span>{{.T "deploy.request.reason"}}</span><input name="reason" maxlength="500"></label>
     <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"/></svg><span class="btn-label">{{.T "deploy.request.submit"}}</span></button>
   </form>

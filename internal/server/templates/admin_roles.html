@@ -12,7 +12,7 @@
   {{.CSRF}}
   <section class="card">
     <div class="role-meta">
-      <label class="field"><span>{{.T "roles.col.name"}}</span><input name="name" placeholder="ops" pattern="[a-z][a-z0-9_\-]{1,31}" required></label>
+      <label class="field"><span>{{.T "roles.col.name"}}</span><input name="name" pattern="[a-z][a-z0-9_\-]{1,31}" required></label>
       <label class="field"><span>{{.T "roles.col.description"}}</span><input name="description" maxlength="200"></label>
     </div>
   </section>
@@ -114,9 +114,6 @@
 </div>
 
 <section class="card">
-  <div class="section-head">
-    <div><h2>{{.T "roles.list.heading"}}</h2></div>
-  </div>
   <div class="summary-list">
     {{range .Roles}}<a class="summary-row" href="/niwari/admin/roles/{{.ID}}">
       <span class="summary-main">

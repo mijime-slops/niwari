@@ -46,7 +46,7 @@
   </summary>
   <form method="post" action="/niwari/admin/users" class="create-form">
     {{.CSRF}}
-    <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" placeholder="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
+    <label class="field"><span>{{.T "admin.create.username"}}</span><input name="username" pattern="[a-zA-Z0-9_.\-]{3,32}" required></label>
     <label class="field"><span>{{.T "admin.create.role"}}</span><select name="role"><option value="member">{{.T "role.member"}}</option><option value="admin">{{.T "role.admin"}}</option></select></label>
     <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span class="btn-label">{{.T "admin.create.submit"}}</span></button>
   </form>

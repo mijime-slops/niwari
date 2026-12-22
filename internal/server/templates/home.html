@@ -1,11 +1,5 @@
 {{define "title"}}{{.T "home.title"}}{{end}}
 {{define "content"}}
-<div class="page-head">
-  <div>
-    <h1>{{.T "home.heading"}}</h1>
-  </div>
-</div>
-
 {{if .Budget}}<section class="card budget-card">
   <h2>{{.T "home.budget.heading"}}</h2>
   <div class="stats">
@@ -21,7 +15,6 @@
     {{range .Services}}<a class="card service-card tappable-card" href="{{.Path}}">
       <span class="card-copy">
         <h2>{{.Title}}</h2>
-        {{if .Description}}<p>{{.Description}}</p>{{end}}
       </span>
       <span class="chevron" aria-hidden="true"><svg class="icon" focusable="false"><use href="#i-chevron"/></svg></span>
     </a>{{else}}<div class="empty">{{.T "home.empty"}}</div>{{end}}

@@ -32,15 +32,14 @@
 
 {{if and .CanUserManage .AdminLLMBudgetEnabled}}<section class="card">
   <div class="section-head">
-    <div><h2>{{.T "admin.user.budget.heading"}}</h2><p class="muted">{{.T "admin.user.budget.sub"}}</p></div>
+    <div><h2>{{.T "admin.user.budget.heading"}}</h2></div>
   </div>
   <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/budget" class="create-form">
     {{.CSRF}}
-    <label class="field"><span>{{.T "admin.user.budget.usd"}}</span><input name="budget_usd" type="number" min="0" max="999999999999" step="0.01" inputmode="decimal" value="{{if .AdminLLMBudgetSet}}{{printf "%g" .AdminLLMBudgetUSD}}{{end}}" placeholder="{{printf "%g" .AdminLLMBudgetDefaultUSD}}"></label>
+    <label class="field"><span>{{.T "admin.user.budget.usd"}}</span><input name="budget_usd" type="number" min="0" max="999999999999" step="0.01" inputmode="decimal" value="{{if .AdminLLMBudgetSet}}{{printf "%g" .AdminLLMBudgetUSD}}{{end}}"></label>
     <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><span class="btn-label">{{.T "admin.user.budget.save"}}</span></button>
   </form>
   <p class="muted">{{.TF "admin.user.budget.current" (printf "%.2f" .AdminLLMBudgetEffectiveUSD) (printf "%.2f" .AdminLLMBudgetDefaultUSD) .AdminLLMBudgetResetLabel}}</p>
-  <p class="muted">{{.T "admin.user.budget.note"}}</p>
 </section>{{end}}
 
 {{if .CanUserRead}}<section class="card">
@@ -123,7 +122,7 @@
 
 {{if .CanSecretAdmin}}<section class="card">
   <div class="section-head">
-    <div><h2>{{.T "admin.user.secrets.heading"}}</h2><p class="muted">{{.T "admin.user.secrets.sub"}}</p></div>
+    <div><h2>{{.T "admin.user.secrets.heading"}}</h2></div>
     <span class="count-chip">{{len .AdminSecrets}}</span>
   </div>
   {{if .AdminSecrets}}
@@ -149,7 +148,7 @@
     </tr>{{end}}</tbody>
   </table></div>
   {{else}}<div class="empty">{{.T "admin.user.secrets.empty"}}</div>{{end}}
-  <div class="section-head"><div><h3>{{.T "admin.user.secrets.register_heading"}}</h3><p class="muted">{{.T "secrets.note.no_value"}}</p></div></div>
+  <div class="section-head"><div><h3>{{.T "admin.user.secrets.register_heading"}}</h3></div></div>
   <form method="post" action="/niwari/admin/users/{{.AdminUser.ID}}/secrets" class="create-form" autocomplete="off">
     {{.CSRF}}
     <label class="field"><span>{{.T "secrets.form.name"}}</span><input name="name" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" maxlength="64" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
@@ -161,7 +160,7 @@
 
 {{if .CanUserManage}}<section class="card">
   <div class="section-head">
-    <div><h2>{{.T "admin.user.env.heading"}}</h2><p class="muted">{{.T "admin.user.env.sub"}}</p></div>
+    <div><h2>{{.T "admin.user.env.heading"}}</h2></div>
     <span class="count-chip">{{len .AdminEnvVars}}</span>
   </div>
   {{if .AdminEnvVars}}
@@ -182,7 +181,6 @@
     </tr>{{end}}</tbody>
   </table></div>
   {{else}}<div class="empty">{{.T "admin.user.env.empty"}}</div>{{end}}
-  <p class="muted">{{.T "env.note_restart"}}</p>
 </section>{{end}}
 
 {{if .CanLogsView}}<section class="card">
