@@ -220,6 +220,20 @@ func writeTable(w io.Writer, headers []string, rows [][]string) error {
 	return tw.Flush()
 }
 
+type deleteResponse struct {
+	Name    string `json:"name"`
+	Key     string `json:"key"`
+	Deleted bool   `json:"deleted"`
+}
+
+func deleteResource(client *apiClient, opts Options, jsonMode bool, path string) (deleteResponse, error) {
+	var result deleteResponse
+	if done, err := client.callJSON(opts, jsonMode, http.MethodDelete, path, nil, "", &result); done || err != nil {
+		return deleteResponse{}, err
+	}
+	return result, nil
+}
+
 func jsonBody(value any) (io.Reader, error) {
 	data, err := json.Marshal(value)
 	if err != nil {

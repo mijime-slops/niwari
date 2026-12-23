@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mijime-slops/niwari/internal/deployer"
+	"github.com/mijime-slops/niwari/internal/deployer/client"
 )
 
 func deployClientCommand(ctx context.Context, args []string) error {
@@ -98,21 +99,29 @@ func statusClientCommand(ctx context.Context, args []string) error {
 	return nil
 }
 
-func logsClientCommand(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+// printSingleResult runs a client command that takes one positional ID and
+// prints the returned text verbatim.
+func printSingleResult(name, usage string, args []string, fetch func(*client.Client, string) (string, error)) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	c, _, rest, err := newClient(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(rest) != 1 {
-		return errors.New("usage: logs <job-id>")
+		return errors.New(usage)
 	}
-	logs, err := c.Logs(ctx, rest[0])
+	value, err := fetch(c, rest[0])
 	if err != nil {
 		return err
 	}
-	fmt.Print(logs)
+	fmt.Print(value)
 	return nil
+}
+
+func logsClientCommand(ctx context.Context, args []string) error {
+	return printSingleResult("logs", "usage: logs <job-id>", args, func(c *client.Client, id string) (string, error) {
+		return c.Logs(ctx, id)
+	})
 }
 
 func jobsClientCommand(ctx context.Context, args []string) error {
@@ -251,20 +260,9 @@ func secretSetCommand(ctx context.Context, args []string) error {
 }
 
 func secretGetCommand(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("secret get", flag.ContinueOnError)
-	c, _, rest, err := newClient(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(rest) != 1 {
-		return errors.New("usage: secret get <name>")
-	}
-	value, err := c.GetSecret(ctx, rest[0])
-	if err != nil {
-		return err
-	}
-	fmt.Print(value)
-	return nil
+	return printSingleResult("secret get", "usage: secret get <name>", args, func(c *client.Client, name string) (string, error) {
+		return c.GetSecret(ctx, name)
+	})
 }
 
 func secretDeleteCommand(ctx context.Context, args []string) error {

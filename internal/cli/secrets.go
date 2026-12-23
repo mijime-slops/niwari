@@ -106,11 +106,8 @@ func secretSetCommand(client *apiClient, opts Options, jsonMode bool, args []str
 }
 
 func secretRmCommand(client *apiClient, opts Options, jsonMode bool, name string) error {
-	var result struct {
-		Name    string `json:"name"`
-		Deleted bool   `json:"deleted"`
-	}
-	if done, err := client.callJSON(opts, jsonMode, http.MethodDelete, "/niwari/api/secrets/"+url.PathEscape(name), nil, "", &result); done || err != nil {
+	result, err := deleteResource(client, opts, jsonMode, "/niwari/api/secrets/"+url.PathEscape(name))
+	if err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, "Deleted secret "+textCell(result.Name)+".\n")

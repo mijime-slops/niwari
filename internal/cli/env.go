@@ -68,11 +68,8 @@ func envSetCommand(client *apiClient, opts Options, jsonMode bool, key, value st
 }
 
 func envRmCommand(client *apiClient, opts Options, jsonMode bool, key string) error {
-	var result struct {
-		Key     string `json:"key"`
-		Deleted bool   `json:"deleted"`
-	}
-	if done, err := client.callJSON(opts, jsonMode, http.MethodDelete, "/niwari/api/env/"+url.PathEscape(key), nil, "", &result); done || err != nil {
+	result, err := deleteResource(client, opts, jsonMode, "/niwari/api/env/"+url.PathEscape(key))
+	if err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, "Deleted environment variable "+textCell(result.Key)+".\n")
