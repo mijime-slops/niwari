@@ -349,13 +349,18 @@ func (s *Server) requireAPICSRF(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
 		if !s.csrfOK(r, session) {
-			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.Header.Get("X-CSRF-Token") != "")
-			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
-			writeJSONError(w, http.StatusForbidden, s.tr(r, "error.csrf_invalid"))
+			s.rejectAPICSRF(w, r, session)
 			return
 		}
 		next(w, r)
 	}
+}
+
+// rejectAPICSRF logs and audits a failed JSON/API CSRF check.
+func (s *Server) rejectAPICSRF(w http.ResponseWriter, r *http.Request, session *store.Session) {
+	s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.Header.Get("X-CSRF-Token") != "")
+	_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
+	writeJSONError(w, http.StatusForbidden, s.tr(r, "error.csrf_invalid"))
 }
 
 // requireAnyAPIPermission accepts if any one permission is present.

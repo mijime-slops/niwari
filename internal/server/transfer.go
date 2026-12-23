@@ -41,9 +41,7 @@ func (s *Server) transferRoute(permission string, next http.HandlerFunc) http.Ha
 			return
 		}
 		if !s.csrfHeaderOK(r, session) {
-			s.log.Warn("csrf validation failed", "user", session.User.Username, "user_id", session.UserID, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r), "has_csrf", r.Header.Get("X-CSRF-Token") != "")
-			_ = s.audit(r.Context(), session.UserID, "csrf_reject", r.URL.Path, "", "")
-			writeJSONError(w, http.StatusForbidden, s.tr(r, "error.csrf_invalid"))
+			s.rejectAPICSRF(w, r, session)
 			return
 		}
 		next(w, r)

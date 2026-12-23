@@ -164,34 +164,31 @@ func (s *Server) createAPIToken(ctx context.Context, actor, target store.User, n
 	return value, token, "", nil
 }
 
-// revokeAPIToken disables a token owned by target. The record stays visible
-// so the list can show the revoked state and allow later deletion.
-func (s *Server) revokeAPIToken(ctx context.Context, actor, target store.User, id string) (store.APIToken, error) {
+// mutateAPIToken loads a token owned by target, applies one state change and
+// records the shared provenance audit detail.
+func (s *Server) mutateAPIToken(ctx context.Context, actor, target store.User, id, auditAction string, mutate func(context.Context, string, string) error) (store.APIToken, error) {
 	token, err := s.store.GetAPIToken(ctx, target.ID, id)
 	if err != nil {
 		return store.APIToken{}, err
 	}
-	if err := s.store.RevokeAPIToken(ctx, target.ID, id); err != nil {
+	if err := mutate(ctx, target.ID, id); err != nil {
 		return store.APIToken{}, err
 	}
 	detail := fmt.Sprintf("issued_by=%s; for=%s", actor.Username, target.Username)
-	_ = s.audit(ctx, actor.ID, "api_token_revoke", token.ID, token.Name, detail)
+	_ = s.audit(ctx, actor.ID, auditAction, token.ID, token.Name, detail)
 	return token, nil
+}
+
+// revokeAPIToken disables a token owned by target. The record stays visible
+// so the list can show the revoked state and allow later deletion.
+func (s *Server) revokeAPIToken(ctx context.Context, actor, target store.User, id string) (store.APIToken, error) {
+	return s.mutateAPIToken(ctx, actor, target, id, "api_token_revoke", s.store.RevokeAPIToken)
 }
 
 // deleteAPIToken removes an inactive token record owned by target. Active
 // tokens must be revoked first (store.ErrTokenActive).
 func (s *Server) deleteAPIToken(ctx context.Context, actor, target store.User, id string) (store.APIToken, error) {
-	token, err := s.store.GetAPIToken(ctx, target.ID, id)
-	if err != nil {
-		return store.APIToken{}, err
-	}
-	if err := s.store.DeleteAPIToken(ctx, target.ID, id); err != nil {
-		return store.APIToken{}, err
-	}
-	detail := fmt.Sprintf("issued_by=%s; for=%s", actor.Username, target.Username)
-	_ = s.audit(ctx, actor.ID, "api_token_delete", token.ID, token.Name, detail)
-	return token, nil
+	return s.mutateAPIToken(ctx, actor, target, id, "api_token_delete", s.store.DeleteAPIToken)
 }
 
 func tokenDeleteErrorKey(err error) string {

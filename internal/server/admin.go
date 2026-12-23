@@ -66,16 +66,9 @@ func (s *Server) fillAdminUsers(r *http.Request, data *viewData) {
 // fillAdminAudit loads the global audit log and resolves stored IDs to the
 // names shown in its rows.
 func (s *Server) fillAdminAudit(r *http.Request, data *viewData) {
-	ctx := r.Context()
-	session := sessionFrom(r)
-	if !sessionCan(session, perms.LogsView) {
+	ctx, users, instances, ok := s.adminLogContext(r)
+	if !ok {
 		return
-	}
-	var users []store.User
-	var instances []store.InstanceView
-	if sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin) {
-		users, _ = s.store.ListUsers(ctx)
-		instances, _ = s.store.ListInstanceViews(ctx)
 	}
 	logs, _ := s.store.ListAudit(ctx, 50)
 	data.Audit = s.auditEntries(r, logs, users, instances)
@@ -84,19 +77,29 @@ func (s *Server) fillAdminAudit(r *http.Request, data *viewData) {
 // fillAdminAccess loads the global access log and resolves stored IDs to the
 // names shown in its rows. Access rows stay out of the audit page and vice versa.
 func (s *Server) fillAdminAccess(r *http.Request, data *viewData) {
-	ctx := r.Context()
-	session := sessionFrom(r)
-	if !sessionCan(session, perms.LogsView) {
+	ctx, users, instances, ok := s.adminLogContext(r)
+	if !ok {
 		return
 	}
+	logs, _ := s.store.ListAccess(ctx, 50)
+	data.Access = s.accessEntries(r, logs, users, instances)
+}
+
+// adminLogContext resolves the account and instance name sources shared by the
+// audit and access log pages. ok is false when the actor cannot view logs.
+func (s *Server) adminLogContext(r *http.Request) (context.Context, []store.User, []store.InstanceView, bool) {
+	session := sessionFrom(r)
+	if !sessionCan(session, perms.LogsView) {
+		return nil, nil, nil, false
+	}
+	ctx := r.Context()
 	var users []store.User
 	var instances []store.InstanceView
 	if sessionCanAny(session, perms.UserRead, perms.UserManage, perms.RoleManage, perms.SecretAdmin) {
 		users, _ = s.store.ListUsers(ctx)
 		instances, _ = s.store.ListInstanceViews(ctx)
 	}
-	logs, _ := s.store.ListAccess(ctx, 50)
-	data.Access = s.accessEntries(r, logs, users, instances)
+	return ctx, users, instances, true
 }
 
 // adminUserRow is one account summary row on the admin list page. Instances
@@ -552,31 +555,25 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInstanceStart(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := s.instanceForActor(w, r, id); !ok {
-		return
-	}
-	if err := s.manager.Start(r.Context(), id); err != nil {
-		s.adminError(w, r, "admin.error.start_failed", err)
-		return
-	}
-	actor := sessionFrom(r)
-	_ = s.audit(r.Context(), actor.UserID, "instance_start", id, s.instanceAuditTarget(r.Context(), id), "")
-	s.renderAdminAfterInstance(w, r, "admin.flash.instance_started", id)
+	s.handleInstanceLifecycle(w, r, s.manager.Start, "instance_start", "admin.flash.instance_started", "admin.error.start_failed")
 }
 
 func (s *Server) handleInstanceStop(w http.ResponseWriter, r *http.Request) {
+	s.handleInstanceLifecycle(w, r, s.manager.Stop, "instance_stop", "admin.flash.instance_stopped", "admin.error.stop_failed")
+}
+
+func (s *Server) handleInstanceLifecycle(w http.ResponseWriter, r *http.Request, action func(context.Context, string) error, auditAction, flashKey, errorKey string) {
 	id := r.PathValue("id")
 	if _, ok := s.instanceForActor(w, r, id); !ok {
 		return
 	}
-	if err := s.manager.Stop(r.Context(), id); err != nil {
-		s.adminError(w, r, "admin.error.stop_failed", err)
+	if err := action(r.Context(), id); err != nil {
+		s.adminError(w, r, errorKey, err)
 		return
 	}
 	actor := sessionFrom(r)
-	_ = s.audit(r.Context(), actor.UserID, "instance_stop", id, s.instanceAuditTarget(r.Context(), id), "")
-	s.renderAdminAfterInstance(w, r, "admin.flash.instance_stopped", id)
+	_ = s.audit(r.Context(), actor.UserID, auditAction, id, s.instanceAuditTarget(r.Context(), id), "")
+	s.renderAdminAfterInstance(w, r, flashKey, id)
 }
 
 func (s *Server) handleInstanceDelete(w http.ResponseWriter, r *http.Request) {
