@@ -22,14 +22,14 @@ Module path `github.com/mijime-slops/niwari`.
 
 ```bash
 cd ~/src/niwari
-make build   # static bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon via CGO_ENABLED=0
-CGO_ENABLED=0 go build -o bin/niwac ./cmd/niwac      # individually
-CGO_ENABLED=0 go build -o bin/niwamon ./cmd/niwamon
-CGO_ENABLED=0 go build -o bin/niwari-cli ./cmd/niwari-cli
-CGO_ENABLED=0 go build -o bin/niwari ./cmd/niwari
+make build   # static, trimpath bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon via CGO_ENABLED=0
+CGO_ENABLED=0 go build -trimpath -o bin/niwac ./cmd/niwac      # individually
+CGO_ENABLED=0 go build -trimpath -o bin/niwamon ./cmd/niwamon
+CGO_ENABLED=0 go build -trimpath -o bin/niwari-cli ./cmd/niwari-cli
+CGO_ENABLED=0 go build -trimpath -o bin/niwari ./cmd/niwari
 ```
 
-The `build =` command in `deploy/niwamon/services/niwari.toml.example` runs directly bypassing the Makefile, so it must set `CGO_ENABLED=0` and build all three, e.g. `["env","CGO_ENABLED=0","go","build","-o","bin/","./cmd/niwari","./cmd/niwamon","./cmd/niwac"]`. Including `./cmd/niwamon` lets it self-update after an idle deploy. Static binaries avoid host C-library dependencies.
+The `build =` command in `deploy/niwamon/services/niwari.toml.example` runs directly bypassing the Makefile, so it must set `CGO_ENABLED=0`, include `-trimpath` (so binaries do not embed host paths), and build all three, e.g. `["env","CGO_ENABLED=0","go","build","-trimpath","-o","bin/","./cmd/niwari","./cmd/niwamon","./cmd/niwac"]`. Including `./cmd/niwamon` lets it self-update after an idle deploy. Static binaries avoid host C-library dependencies.
 
 `niwari serve` finds `niwac` next to `niwari` by default; override the mounted host path with `NIWARI_NIWAC_BIN` (container `/usr/local/bin/niwac`). With mise, `.mise.toml` pins Go/golangci-lint/lefthook: `mise install`.
 
@@ -96,8 +96,9 @@ NIWARI_OTARI_MASTER_KEY=otari-mk-...
 NIWARI_LLM_KEY_MODE=per-user
 NIWARI_LLM_USER_BUDGET_USD=5
 NIWARI_LLM_USER_BUDGET_RESET=calendar_month
-NIWARI_LLM_MODEL=deepseek-v4.1-flash
-NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,iceman-contributor-free,muse-spark-1.3-contributor
+# Example model IDs; replace with the models served by your LLM gateway.
+NIWARI_LLM_MODEL=<default-model-id>
+NIWARI_LLM_MODELS=<default-model-id>,<another-model-id>
 NIWARI_IDLE_TIMEOUT=2h
 ```
 
@@ -158,8 +159,8 @@ systemctl --user list-timers otari-model-sync.timer
 
 [`deploy/otari-model-sync.py`](../deploy/otari-model-sync.py) behavior:
 
-- Enable every roster model whose id contains `contributor` on the OpenCode Go hosted provider; fill missing prices (`-free` suffix → $0/$0, else $0.10/$0.20; existing prices untouched). Free-tier ids (e.g. `beam-free`) are deliberately not managed: the upstream endpoint rejects them (410/400).
-- Switch serving off for ids in `NIWARI_MODEL_SYNC_EXCLUDE` (`gateway.env`, comma-separated; currently `muse-spark-1.2-contributor`).
+- Enable every roster model whose id contains `contributor` on the OpenCode Go hosted provider; fill missing prices using the script defaults (`-free` suffix → $0/$0, otherwise an example $0.10/$0.20 per 1M; edit `FREE_PRICE`/`CONTRIBUTOR_PRICE` in the script to match your provider's current pricing; existing prices untouched). Free-tier ids are deliberately not managed: the upstream endpoint rejects them (410/400).
+- Switch serving off for ids in `NIWARI_MODEL_SYNC_EXCLUDE` (`gateway.env`, comma-separated; e.g. older contributor model ids to retire).
 - Rewrite `NIWARI_LLM_MODELS` as operator non-matching models + sorted managed set; restart Niwari only if changed; no-op writes nothing.
 
 Check `journalctl --user -u otari-model-sync.service`, or plan with `python3 deploy/otari-model-sync.py --dry-run`. New upstream free/contributor models are picked up next run; retire unwanted ones via the exclude list. Provider name defaults to `OpenCode Go`, override with `NIWARI_MODEL_SYNC_PROVIDER`.

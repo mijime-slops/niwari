@@ -14,7 +14,7 @@ test = ["go", "test", "./..."]
 # CGO_ENABLED=0 explicitly for static binaries. Build all three commands,
 # including bin/niwamon: niwamon re-execs itself after an idle job finishes
 # when its on-disk binary changed.
-build = ["env", "CGO_ENABLED=0", "go", "build", "-o", "bin/", "./cmd/niwari", "./cmd/niwamon", "./cmd/niwac"]
+build = ["env", "CGO_ENABLED=0", "go", "build", "-trimpath", "-o", "bin/", "./cmd/niwari", "./cmd/niwamon", "./cmd/niwac"]
 unit = "niwari.service"
 health_url = "http://127.0.0.1:8080/healthz"
 health_timeout = "30s"

@@ -31,7 +31,7 @@ func TestExampleManifestsLoad(t *testing.T) {
 			continue
 		}
 		joined := strings.Join(m.Build, " ")
-		for _, want := range []string{"CGO_ENABLED=0", "-o bin/", "./cmd/niwari", "./cmd/niwamon", "./cmd/niwac"} {
+		for _, want := range []string{"CGO_ENABLED=0", "-trimpath", "-o bin/", "./cmd/niwari", "./cmd/niwamon", "./cmd/niwac"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("niwari example build = %v, missing %q", m.Build, want)
 			}

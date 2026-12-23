@@ -236,9 +236,9 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	fake := newFakeDeployer(t)
 	e := newDeployTestEnv(t, fake)
 	memberPass := "member password test 123"
-	memberID := addTestUser(t, e, "muse", auth.RoleMember, memberPass)
+	memberID := addTestUser(t, e, "example", auth.RoleMember, memberPass)
 	adminClient := login(t, e, "admin", e.password)
-	memberClient := login(t, e, "muse", memberPass)
+	memberClient := login(t, e, "example", memberPass)
 
 	resp, body := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/home/deploy", nil)
 	if resp.StatusCode != http.StatusOK {
@@ -443,9 +443,9 @@ func TestDeployApprovalFailureReleasesRequest(t *testing.T) {
 	fake := newFakeDeployer(t)
 	e := newDeployTestEnv(t, fake)
 	memberPass := "member password test 123"
-	memberID := addTestUser(t, e, "muse", auth.RoleMember, memberPass)
+	memberID := addTestUser(t, e, "example", auth.RoleMember, memberPass)
 	adminClient := login(t, e, "admin", e.password)
-	memberClient := login(t, e, "muse", memberPass)
+	memberClient := login(t, e, "example", memberPass)
 	_, body := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/home/deploy", nil)
 	memberCSRF := csrfFrom(t, body)
 	resp, body := doJSONRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/home/deploy/requests", memberCSRF, `{"service":"niwari","branch":"feature/fail"}`)

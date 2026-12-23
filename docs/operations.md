@@ -137,7 +137,7 @@ An icon button is injected top-center of OpenCode and dsh screens (HTML navigati
 
 ## Transfer file API (`/niwari/transfer`)
 
-Exchanges files between an external agent (e.g. Muse) and an instance; only `/data/transfer/` inside your own instance is exposed (created on upload if missing), never the whole workspace. Intended to replace base64 pasting into prompts.
+Exchanges files between an external agent (e.g. `example`) and an instance; only `/data/transfer/` inside your own instance is exposed (created on upload if missing), never the whole workspace. Intended to replace base64 pasting into prompts.
 
 | Endpoint | Method | CSRF | Behavior |
 |---|---|---|---|
@@ -156,7 +156,7 @@ Exchanges files between an external agent (e.g. Muse) and an instance; only `/da
 
 ```bash
 BASE=https://niwari.example.ts.net:8443
-curl -fsS -c jar -d 'username=muse&password=…' "$BASE/niwari/login" -o /dev/null
+curl -fsS -c jar -d 'username=example&password=…' "$BASE/niwari/login" -o /dev/null
 CSRF=$(curl -fsS -b jar "$BASE/niwari/home" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p')
 curl -fsS -b jar -H "X-CSRF-Token: $CSRF" -T report.pdf "$BASE/niwari/transfer/report.pdf"
 curl -fsS -b jar -o report.pdf "$BASE/niwari/transfer/report.pdf"

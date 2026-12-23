@@ -169,9 +169,9 @@ func TestHomeAndAdminDeployScope(t *testing.T) {
 	fake := newFakeDeployer(t)
 	e := newDeployTestEnv(t, fake)
 	const memberPass = "member password test 123"
-	aliceID := addTestUser(t, e, "muse", auth.RoleMember, memberPass)
+	aliceID := addTestUser(t, e, "example", auth.RoleMember, memberPass)
 	bobID := addTestUser(t, e, "bob", auth.RoleMember, memberPass)
-	alice := login(t, e, "muse", memberPass)
+	alice := login(t, e, "example", memberPass)
 	bob := login(t, e, "bob", memberPass)
 	admin := login(t, e, "admin", e.password)
 

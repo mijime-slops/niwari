@@ -115,7 +115,7 @@ Niwari keeps two append-only logs in `gateway.db`. Both require `logs.view`, ren
 
 ## niwamon threat model
 
-Assumptions: agent (e.g. Muse) logs in with a Niwari member account, runs in a container, and can modify only its workspace under `~/src`. Restrict agent reachability with Tailscale ACLs. Host gateway Unix user is inside the trust boundary; the generic core does not depend on a specific client's auth scheme.
+Assumptions: agent (e.g. `example`) logs in with a Niwari member account, runs in a container, and can modify only its workspace under `~/src`. Restrict agent reachability with Tailscale ACLs. Host gateway Unix user is inside the trust boundary; the generic core does not depend on a specific client's auth scheme.
 
 | Attack/operation | Result |
 |---|---|

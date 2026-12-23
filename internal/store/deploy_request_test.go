@@ -13,17 +13,17 @@ func TestDeployRequestLifecycle(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.CreateUser(ctx, User{ID: "usr_muse", Username: "muse", Role: "member", Status: "active"}); err != nil {
+	if _, err := db.CreateUser(ctx, User{ID: "usr_example", Username: "example", Role: "member", Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.CreateUser(ctx, User{ID: "usr_admin", Username: "admin", Role: "admin", Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
-	req, err := db.CreateDeployRequest(ctx, DeployRequest{ID: "drq_1", RequesterID: "usr_muse", Service: "niwari", Branch: "feature/x", Reason: "fix"})
+	req, err := db.CreateDeployRequest(ctx, DeployRequest{ID: "drq_1", RequesterID: "usr_example", Service: "niwari", Branch: "feature/x", Reason: "fix"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Status != "pending" || req.RequesterName != "muse" || req.CreatedAt == 0 {
+	if req.Status != "pending" || req.RequesterName != "example" || req.CreatedAt == 0 {
 		t.Fatalf("created = %+v", req)
 	}
 	claimed, err := db.ClaimDeployRequest(ctx, req.ID, "usr_admin")
@@ -60,7 +60,7 @@ func TestDeployRequestLifecycle(t *testing.T) {
 		t.Fatalf("reject approved err = %v", err)
 	}
 
-	req2, err := db.CreateDeployRequest(ctx, DeployRequest{ID: "drq_2", RequesterID: "usr_muse", Service: "otari", Branch: "feature/y"})
+	req2, err := db.CreateDeployRequest(ctx, DeployRequest{ID: "drq_2", RequesterID: "usr_example", Service: "otari", Branch: "feature/y"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestDeployRequestLifecycle(t *testing.T) {
 	if err != nil || len(all) != 2 {
 		t.Fatalf("all = %+v err=%v", all, err)
 	}
-	mine, err := db.ListDeployRequests(ctx, "usr_muse", 10)
+	mine, err := db.ListDeployRequests(ctx, "usr_example", 10)
 	if err != nil || len(mine) != 2 {
 		t.Fatalf("mine = %+v err=%v", mine, err)
 	}

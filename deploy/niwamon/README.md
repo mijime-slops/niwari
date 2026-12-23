@@ -100,7 +100,7 @@ JSON over HTTP on Unix socket; `X-Niwamon-Caller` and `X-Niwamon-Token` auth the
 | `name` | ✓ | `^[a-z][a-z0-9-]{0,31}$` |
 | `repo` | ✓ | Absolute target git repository (`~/` expanded) |
 | `target_branch` | ✓ | Merge target (usually `main`) |
-| `build` | ✓ | Fixed argv array (not shell), e.g. `["env","CGO_ENABLED=0","go","build","-o","bin/","./cmd/niwari","./cmd/niwamon","./cmd/niwac"]`; bypasses Makefile so set `CGO_ENABLED=0`; include `bin/niwamon` for self-update |
+| `build` | ✓ | Fixed argv array (not shell), e.g. `["env","CGO_ENABLED=0","go","build","-trimpath","-o","bin/","./cmd/niwari","./cmd/niwamon","./cmd/niwac"]`; bypasses Makefile so set `CGO_ENABLED=0` and `-trimpath`; include `bin/niwamon` for self-update |
 | `test` | | Optional fixed argv (e.g. `["go","test","./..."]`); runs after merge before build; failure restores commit and aborts without restarting; uses `build_timeout` + allow-listed env |
 | `unit` | ✓ | Primary systemd **user** `.service` unit restarted on deploy |
 | `units` | | Additional units allowed for direct operations (combined with `unit`) |

@@ -6,10 +6,10 @@ QUINT ?= npx --yes @informalsystems/quint
 .PHONY: build test test-race vet lint fmt tidy tidy-check check hooks e2e spec-check spec-test spec-run spec-verify clean
 
 build:
-	CGO_ENABLED=0 $(GO) build -o bin/niwari ./cmd/niwari
-	CGO_ENABLED=0 $(GO) build -o bin/niwari-cli ./cmd/niwari-cli
-	CGO_ENABLED=0 $(GO) build -o bin/niwac ./cmd/niwac
-	CGO_ENABLED=0 $(GO) build -o bin/niwamon ./cmd/niwamon
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/niwari ./cmd/niwari
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/niwari-cli ./cmd/niwari-cli
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/niwac ./cmd/niwac
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/niwamon ./cmd/niwamon
 
 test:
 	$(GO) test ./...

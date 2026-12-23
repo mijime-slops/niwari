@@ -821,10 +821,7 @@ func (s *Server) auditEntries(r *http.Request, logs []store.AuditLog, users []st
 func (s *Server) accessEntries(r *http.Request, logs []store.AccessLog, users []store.User, instances []store.InstanceView) []auditEntry {
 	auditLogs := make([]store.AuditLog, len(logs))
 	for i, log := range logs {
-		auditLogs[i] = store.AuditLog{
-			ID: log.ID, UserID: log.UserID, ActorName: log.ActorName, Action: log.Action,
-			Target: log.Target, TargetName: log.TargetName, Detail: log.Detail, CreatedAt: log.CreatedAt,
-		}
+		auditLogs[i] = store.AuditLog(log)
 	}
 	return s.auditEntries(r, auditLogs, users, instances)
 }

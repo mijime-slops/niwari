@@ -115,7 +115,7 @@ func shellAuditEntries(t *testing.T, e *testEnv) []store.AuditLog {
 
 func TestShellExecReturnsOutputAndWritesAudit(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	const marker = "super-secret-output"
@@ -212,7 +212,7 @@ func TestShellExecAnotherUsersInstanceIsNotFound(t *testing.T) {
 
 func TestShellExecEmptyCommandIsBadRequest(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	shellTestInstance(t, e, userID, "opencode", "running")
 
 	resp, _, raw := doShellExec(t, client, e.server.URL, csrf, map[string]string{"command": "   "})
@@ -233,7 +233,7 @@ func TestShellExecTimeoutReturnsGatewayTimeout(t *testing.T) {
 	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }, func(cfg *config.Config) {
 		cfg.ShellTimeout = 30 * time.Millisecond
 	})
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	e.runtime.mu.Lock()
@@ -268,7 +268,7 @@ func TestShellExecTimeoutReturnsGatewayTimeout(t *testing.T) {
 
 func TestShellExecFlagsTruncatedOutput(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	e.runtime.mu.Lock()
@@ -294,7 +294,7 @@ func TestShellExecFlagsTruncatedOutput(t *testing.T) {
 
 func TestShellExecRuntimeFailureIsBadGateway(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	e.runtime.mu.Lock()

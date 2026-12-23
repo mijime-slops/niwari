@@ -55,7 +55,7 @@ func TestRoleSeedingDoesNotRewriteExistingUsersOrMemberRole(t *testing.T) {
 	if _, err := db.CreateUser(ctx, User{ID: adminID, Username: "root", Role: auth.RoleAdmin, Status: auth.StatusActive}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser(ctx, User{ID: memberID, Username: "muse", Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
+	if _, err := db.CreateUser(ctx, User{ID: memberID, Username: "example", Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
 		t.Fatal(err)
 	}
 	roles := seededRoles(t, db)

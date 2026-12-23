@@ -27,7 +27,7 @@ func tokenRowStatus(t *testing.T, e *testEnv, userID, tokenID string) store.APIT
 
 func TestAdminIssuedTokenProvenanceExpiryAndOwnerRevokeDelete(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
-	memberID, memberPassword := makeMember(t, e, "muse")
+	memberID, memberPassword := makeMember(t, e, "example")
 	adminClient := login(t, e, "admin", e.password)
 
 	// The admin user detail page exposes the token list and issuance form.
@@ -81,12 +81,12 @@ func TestAdminIssuedTokenProvenanceExpiryAndOwnerRevokeDelete(t *testing.T) {
 	// The issued token authenticates as the target user.
 	env := map[string]string{"NIWARI_URL": e.server.URL, "NIWARI_TOKEN": memberToken}
 	code, stdout, stderr := runGatewayCLI(t, env, "", "--json", "status")
-	if code != 0 || !strings.Contains(stdout, `"username":"muse"`) {
+	if code != 0 || !strings.Contains(stdout, `"username":"example"`) {
 		t.Fatalf("admin-issued token status code=%d stdout=%q stderr=%s", code, stdout, stderr)
 	}
 
 	// The target user sees the admin-issued token and can revoke it.
-	memberClient := login(t, e, "muse", memberPassword)
+	memberClient := login(t, e, "example", memberPassword)
 	resp, settingsPage := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/home/settings", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("member settings status=%d", resp.StatusCode)
@@ -150,8 +150,8 @@ func TestAdminIssuedTokenProvenanceExpiryAndOwnerRevokeDelete(t *testing.T) {
 
 func TestTokenExpiryRejectedButListedAndExistingUnlimitedTokensWork(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
-	memberID, memberPassword := makeMember(t, e, "muse")
-	memberClient := login(t, e, "muse", memberPassword)
+	memberID, memberPassword := makeMember(t, e, "example")
+	memberClient := login(t, e, "example", memberPassword)
 
 	_, settings := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/home/settings", nil)
 	csrf := csrfFrom(t, settings)
@@ -252,13 +252,13 @@ func TestTokenExpiryRejectedButListedAndExistingUnlimitedTokensWork(t *testing.T
 
 func TestTokenAdminCLIProvenancePermissionsAndDelete(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
-	memberID, _ := makeMember(t, e, "muse")
+	memberID, _ := makeMember(t, e, "example")
 	adminClient := login(t, e, "admin", e.password)
 	adminToken, adminTokenID := issueTokenViaUI(t, e, adminClient, "admin-cli")
 	adminEnv := map[string]string{"NIWARI_URL": e.server.URL, "NIWARI_TOKEN": adminToken}
 
 	// Admin issues a 30-day token for another user through the CLI.
-	code, stdout, stderr := runGatewayCLI(t, adminEnv, "", "--json", "token", "create", "--user", "muse", "--expiry", "30d", "cli-laptop")
+	code, stdout, stderr := runGatewayCLI(t, adminEnv, "", "--json", "token", "create", "--user", "example", "--expiry", "30d", "cli-laptop")
 	if code != 0 {
 		t.Fatalf("admin cli token create code=%d stderr=%s", code, stderr)
 	}
@@ -272,7 +272,7 @@ func TestTokenAdminCLIProvenancePermissionsAndDelete(t *testing.T) {
 		ExpiresAt     int64  `json:"expires_at"`
 		RemainingDays int    `json:"remaining_days"`
 	}](t, stdout)
-	if created.Token == "" || created.ID == "" || created.Name != "cli-laptop" || created.Username != "muse" || created.IssuedBy != "admin" || !created.IssuedByAdmin {
+	if created.Token == "" || created.ID == "" || created.Name != "cli-laptop" || created.Username != "example" || created.IssuedBy != "admin" || !created.IssuedByAdmin {
 		t.Fatalf("created token payload = %+v", created)
 	}
 	now := time.Now().Unix()
@@ -288,7 +288,7 @@ func TestTokenAdminCLIProvenancePermissionsAndDelete(t *testing.T) {
 	}
 
 	// Admin lists the target user's tokens and sees provenance/expiry.
-	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "list", "--user", "muse")
+	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "list", "--user", "example")
 	if code != 0 {
 		t.Fatalf("admin cli token list code=%d stderr=%s", code, stderr)
 	}
@@ -303,10 +303,10 @@ func TestTokenAdminCLIProvenancePermissionsAndDelete(t *testing.T) {
 			RemainingDays int    `json:"remaining_days"`
 		} `json:"tokens"`
 	}](t, stdout)
-	if list.Username != "muse" || len(list.Tokens) != 1 || list.Tokens[0].ID != created.ID || list.Tokens[0].Status != "active" || list.Tokens[0].IssuedBy != "admin" || !list.Tokens[0].IssuedByAdmin || list.Tokens[0].RemainingDays == 0 {
+	if list.Username != "example" || len(list.Tokens) != 1 || list.Tokens[0].ID != created.ID || list.Tokens[0].Status != "active" || list.Tokens[0].IssuedBy != "admin" || !list.Tokens[0].IssuedByAdmin || list.Tokens[0].RemainingDays == 0 {
 		t.Fatalf("admin cli token list = %+v", list)
 	}
-	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "token", "list", "--user", "muse")
+	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "token", "list", "--user", "example")
 	if code != 0 || !strings.Contains(stdout, "cli-laptop") || !strings.Contains(stdout, "admin (admin)") || !strings.Contains(stdout, "30d") {
 		t.Fatalf("admin cli human token list code=%d stdout=%q stderr=%s", code, stdout, stderr)
 	}
@@ -314,7 +314,7 @@ func TestTokenAdminCLIProvenancePermissionsAndDelete(t *testing.T) {
 	// The admin-issued token authenticates as the member, not the admin.
 	memberEnv := map[string]string{"NIWARI_URL": e.server.URL, "NIWARI_TOKEN": created.Token}
 	code, stdout, stderr = runGatewayCLI(t, memberEnv, "", "--json", "status")
-	if code != 0 || !strings.Contains(stdout, `"username":"muse"`) || strings.Contains(stdout, `"deploy.approve"`) {
+	if code != 0 || !strings.Contains(stdout, `"username":"example"`) || strings.Contains(stdout, `"deploy.approve"`) {
 		t.Fatalf("member status with admin-issued token code=%d stdout=%q stderr=%s", code, stdout, stderr)
 	}
 	// Own list without --user works for the member.
@@ -343,7 +343,7 @@ func TestTokenAdminCLIProvenancePermissionsAndDelete(t *testing.T) {
 		t.Fatalf("revoked token status code=%d stderr=%q", code, stderr)
 	}
 	// Admin deletes the revoked record through the CLI.
-	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "rm", created.ID, "--user", "muse")
+	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "rm", created.ID, "--user", "example")
 	if code != 0 || !strings.Contains(stdout, `"deleted":true`) {
 		t.Fatalf("admin cli token rm code=%d stdout=%q stderr=%s", code, stdout, stderr)
 	}
@@ -353,7 +353,7 @@ func TestTokenAdminCLIProvenancePermissionsAndDelete(t *testing.T) {
 
 	// Admin can revoke and then delete another active token; delete of an
 	// active token is refused to keep revoke and delete distinct.
-	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "create", "second", "--user", "muse")
+	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "create", "second", "--user", "example")
 	if code != 0 {
 		t.Fatalf("admin unlimited token create code=%d stderr=%s", code, stderr)
 	}
@@ -364,15 +364,15 @@ func TestTokenAdminCLIProvenancePermissionsAndDelete(t *testing.T) {
 	if second.ID == "" || second.ExpiresAt != 0 {
 		t.Fatalf("default expiry token = %+v, want unlimited", second)
 	}
-	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "rm", second.ID, "--user", "muse")
+	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "rm", second.ID, "--user", "example")
 	if code != 1 || !strings.Contains(stderr, `"status":409`) {
 		t.Fatalf("admin active delete code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
-	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "revoke", second.ID, "--user", "muse")
+	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "revoke", second.ID, "--user", "example")
 	if code != 0 || !strings.Contains(stdout, `"revoked":true`) {
 		t.Fatalf("admin revoke code=%d stdout=%q stderr=%s", code, stdout, stderr)
 	}
-	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "rm", second.ID, "--user", "muse")
+	code, stdout, stderr = runGatewayCLI(t, adminEnv, "", "--json", "token", "rm", second.ID, "--user", "example")
 	if code != 0 || !strings.Contains(stdout, `"deleted":true`) {
 		t.Fatalf("admin delete revoked code=%d stdout=%q stderr=%s", code, stdout, stderr)
 	}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh the Otari, OpenCode and dsh images on niwari-host.
+"""Refresh the Otari, OpenCode and dsh images on the gateway host.
 
 Run weekly by image-update.timer, or by hand:
 

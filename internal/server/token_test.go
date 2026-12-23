@@ -268,8 +268,8 @@ func TestAPITokenSettingsAndCLIIntegration(t *testing.T) {
 
 	// A member token carries only the member's current permissions.
 	memberPass := "member cli password 123"
-	memberID := addTestUser(t, e, "muse", auth.RoleMember, memberPass)
-	memberClient := login(t, e, "muse", memberPass)
+	memberID := addTestUser(t, e, "example", auth.RoleMember, memberPass)
+	memberClient := login(t, e, "example", memberPass)
 	memberToken, memberTokenID := issueTokenViaUI(t, e, memberClient, "cli-member")
 	memberEnv := map[string]string{"NIWARI_URL": e.server.URL, "NIWARI_TOKEN": memberToken}
 

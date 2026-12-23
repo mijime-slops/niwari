@@ -65,7 +65,7 @@ Makefile also has `spec-check`, `spec-test`, `spec-run`, `spec-verify`. `niwamon
 
 ## Developing Niwari through Niwari
 
-Mount the same host dir (e.g. `~/src`) into OpenCode, dsh, and Hermes workspaces so every service edits one checkout; all users with an instance of the same service (e.g. admin and muse) share **the same working tree**.
+Mount the same host dir (e.g. `~/src`) into OpenCode, dsh, and Hermes workspaces so every service edits one checkout; all users with an instance of the same service (e.g. admin and `example`) share **the same working tree**.
 
 ```bash
 podman build -f deploy/opencode-dev.Containerfile -t localhost/opencode-dev:local .
@@ -81,12 +81,13 @@ idle_timeout = "2h"
 
 [[service.mount]]
 host   = "/home/<user>/src"
+# Example target; adjust to your workspace (the dev images trust /data/workspace for mise).
 target = "/data/workspace/src"
 ```
 
 Add the same `[[service.mount]]` to dsh or Hermes (keep existing settings such as dsh `auth = "token"`), then `systemctl --user restart niwari`. Existing instances recreate on next access (volumes kept; with keep-id file ownership inside the volume aligns with gateway Unix user).
 
-Neither dev image bakes toolchains; both include mise. In the IDE `cd /data/workspace/src/niwari && mise install`, then `go version` matches `.mise.toml` (e.g. 1.26). `.mise.toml` under `/data/workspace` is trusted so `mise trust` is unneeded; without `.mise.toml` it falls back to `PATH`. Install toolchains into `/data` instance volume so they survive recreation. Inside the IDE run `go build ./...`, `go test ./...`, `go test -race ./...`, `git`; edits and commits go straight into the host working tree (set identity with `git -c user.name=muse -c user.email=muse@example commit`; image defaults to `niwari-dev`). `-race` works because the image includes gcc/musl-dev and sets `CGO_ENABLED=1`.
+Neither dev image bakes toolchains; both include mise. In the IDE `cd` to the mounted checkout (e.g. `<target>/niwari`, such as `/data/workspace/src/niwari`) and run `mise install`, then `go version` matches `.mise.toml` (e.g. 1.26). Paths under `/data/workspace` are trusted for mise in the dev images so `mise trust` is unneeded there (run `mise trust` for another mount target); without `.mise.toml` it falls back to `PATH`. Install toolchains into `/data` instance volume so they survive recreation. Inside the IDE run `go build ./...`, `go test ./...`, `go test -race ./...`, `git`; edits and commits go straight into the host working tree (set identity with `git -c user.name=example -c user.email=example@example commit`; image defaults to `niwari-dev`). `-race` works because the image includes gcc/musl-dev and sets `CGO_ENABLED=1`.
 
 - Host terminal and IDE touch **the same checkout**; watch concurrent edits.
 - `NIWARI_OPENCODE_WORKTREE_DIR` (e.g. `/data/worktrees`) controls OpenCode worktree session location; unset uses OpenCode's default relative to primary checkout.

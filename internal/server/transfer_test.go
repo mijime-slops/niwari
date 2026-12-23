@@ -123,7 +123,7 @@ func TestValidTransferName(t *testing.T) {
 
 func TestTransferUploadDownloadRoundTrip(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	content := []byte("niwari transfer \x00\xff payload")
@@ -197,7 +197,7 @@ func TestTransferUploadDownloadRoundTrip(t *testing.T) {
 
 func TestTransferRequiresAuthentication(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	_, _, userID := shellTestUser(t, e, "muse", "member password 123")
+	_, _, userID := shellTestUser(t, e, "example", "member password 123")
 	shellTestInstance(t, e, userID, "opencode", "running")
 	anonymous := e.client(t)
 
@@ -229,7 +229,7 @@ func TestTransferRequiresAuthentication(t *testing.T) {
 
 func TestTransferRequiresCSRFForMutations(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	for _, csrfHeader := range []string{"", "wrong-token"} {
@@ -265,7 +265,7 @@ func TestTransferRequiresCSRFForMutations(t *testing.T) {
 
 func TestTransferRejectsInvalidNames(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	shellTestInstance(t, e, userID, "opencode", "running")
 
 	for _, path := range []string{
@@ -307,7 +307,7 @@ func TestTransferRejectsInvalidNames(t *testing.T) {
 
 func TestTransferUploadTooLarge(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	shellTestInstance(t, e, userID, "opencode", "running")
 
 	// The cap is a package variable so this test can shrink it; restore
@@ -338,7 +338,7 @@ func TestTransferUploadTooLarge(t *testing.T) {
 
 func TestTransferOverwrite(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	shellTestInstance(t, e, userID, "opencode", "running")
 
 	if resp, raw := doTransfer(t, client, http.MethodPut, e.server.URL, "/niwari/transfer/data.bin", "", csrf, strings.NewReader("first")); resp.StatusCode != http.StatusOK {
@@ -355,7 +355,7 @@ func TestTransferOverwrite(t *testing.T) {
 
 func TestTransferListAndDelete(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	for _, name := range []string{"a.bin", "b.bin"} {
@@ -411,7 +411,7 @@ func TestTransferListAndDelete(t *testing.T) {
 
 func TestTransferUploadMultipartBodyStaysIntact(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	// A multipart body is off-contract but must not be silently eaten by
@@ -442,7 +442,7 @@ func TestTransferUploadMultipartBodyStaysIntact(t *testing.T) {
 
 func TestTransferMissingFileIsNotFound(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	shellTestInstance(t, e, userID, "opencode", "running")
 
 	resp, raw := doTransfer(t, client, http.MethodGet, e.server.URL, "/niwari/transfer/ghost.bin", "", "", nil)
@@ -503,7 +503,7 @@ func TestTransferInstanceSelection(t *testing.T) {
 			HealthMethod: "GET", HealthPath: "/api/info", HealthAuth: true, Enabled: true,
 		})
 	})
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	dsh := shellTestInstance(t, e, userID, "dsh", "running")
 	mirror := shellTestInstance(t, e, userID, "mirror", "running")
 
@@ -534,7 +534,7 @@ func TestTransferInstanceSelection(t *testing.T) {
 
 func TestTransferUploadRuntimeFailureIsBadGateway(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	shellTestInstance(t, e, userID, "opencode", "running")
 
 	e.runtime.mu.Lock()
@@ -551,7 +551,7 @@ func TestTransferUploadRuntimeFailureIsBadGateway(t *testing.T) {
 
 func TestTransferListEmptyDirectory(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, _, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, _, userID := shellTestUser(t, e, "example", "member password 123")
 	shellTestInstance(t, e, userID, "opencode", "running")
 
 	resp, raw := doTransfer(t, client, http.MethodGet, e.server.URL, "/niwari/transfer", "", "", nil)
@@ -567,7 +567,7 @@ func TestTransferListEmptyDirectory(t *testing.T) {
 // or later lifecycle operations would be wedged.
 func TestTransferDownloadReleasesSlot(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "running")
 
 	doTransfer(t, client, http.MethodPut, e.server.URL, "/niwari/transfer/one.bin", "", csrf, strings.NewReader("one"))
@@ -584,7 +584,7 @@ func TestTransferDownloadReleasesSlot(t *testing.T) {
 // API relies on.
 func TestTransferColdStartsStoppedInstance(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
 	instance := shellTestInstance(t, e, userID, "opencode", "stopped")
 
 	resp, raw := doTransfer(t, client, http.MethodPut, e.server.URL, "/niwari/transfer/warm.bin", "", csrf, strings.NewReader("warm"))
@@ -611,7 +611,7 @@ func TestTransferPageRequiresAuthentication(t *testing.T) {
 
 func TestTransferPageRendersControlsAndCSRF(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, _ := shellTestUser(t, e, "muse", "member password 123")
+	client, csrf, _ := shellTestUser(t, e, "example", "member password 123")
 
 	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+transferPagePath, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -650,7 +650,7 @@ func TestTransferPageRendersControlsAndCSRF(t *testing.T) {
 
 func TestTransferPageUsesSelectedLanguage(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, _, _ := shellTestUser(t, e, "muse", "member password 123")
+	client, _, _ := shellTestUser(t, e, "example", "member password 123")
 	resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/lang?lang=en&next="+url.QueryEscape(transferPagePath), nil)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != transferPagePath {
 		t.Fatalf("language switch status = %d location = %q", resp.StatusCode, resp.Header.Get("Location"))
@@ -665,7 +665,7 @@ func TestTransferPageUsesSelectedLanguage(t *testing.T) {
 
 func TestTransferPageLinkedFromHome(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, _, _ := shellTestUser(t, e, "muse", "member password 123")
+	client, _, _ := shellTestUser(t, e, "example", "member password 123")
 	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("home status = %d body = %s", resp.StatusCode, body)
@@ -677,7 +677,7 @@ func TestTransferPageLinkedFromHome(t *testing.T) {
 
 func TestTransferScriptIsServed(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, _, _ := shellTestUser(t, e, "muse", "member password 123")
+	client, _, _ := shellTestUser(t, e, "example", "member password 123")
 	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/static/transfer.js", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("script status = %d body = %s", resp.StatusCode, body)

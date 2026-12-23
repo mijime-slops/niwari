@@ -30,12 +30,12 @@ Host prerequisites are in [setup.md](setup.md#requirements); examples assume the
 
 1. **Build**:
    ```bash
-   cd ~/src/niwari && make build   # static bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon
+   cd ~/src/niwari && make build   # static, trimpath bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon
    ./bin/niwamon --help
    # or individually:
-   CGO_ENABLED=0 go build -o bin/niwamon ./cmd/niwamon
+   CGO_ENABLED=0 go build -trimpath -o bin/niwamon ./cmd/niwamon
    ```
-The manifest `build =` runs directly on the host, bypasses the Makefile, and must set `CGO_ENABLED=0` itself. Include all commands: `["env","CGO_ENABLED=0","go","build","-o","bin/","./cmd/niwari","./cmd/niwamon","./cmd/niwac"]` so `bin/niwamon` is refreshed for idle self-update. Optional `test = [...]` (same fixed argv) runs after merge and before build; failure resets `target_branch` and stops without restarting; omit to skip.
+The manifest `build =` runs directly on the host, bypasses the Makefile, and must set `CGO_ENABLED=0` itself. Include `-trimpath` and all commands: `["env","CGO_ENABLED=0","go","build","-trimpath","-o","bin/","./cmd/niwari","./cmd/niwamon","./cmd/niwac"]` so `bin/niwamon` is refreshed for idle self-update and host paths are not embedded. Optional `test = [...]` (same fixed argv) runs after merge and before build; failure resets `target_branch` and stops without restarting; omit to skip.
 2. **Config, tokens, directories** (tokens/toml `0600`, dirs `0700`):
    ```bash
    umask 077
@@ -81,7 +81,7 @@ Apply with `systemctl --user restart niwari.service`. Confirm `/niwari/home/depl
 7. **Approval/API example**:
    ```bash
    BASE=https://niwari.example.ts.net:8443
-   curl -fsS -c jar -d 'username=muse&password=…' "$BASE/niwari/login" -o /dev/null
+   curl -fsS -c jar -d 'username=example&password=…' "$BASE/niwari/login" -o /dev/null
    CSRF=$(curl -fsS -b jar "$BASE/niwari/home" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p')
    curl -fsS -b jar -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
      -d '{"service":"niwari","branch":"feature/my-change","reason":"fix"}' \

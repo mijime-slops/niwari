@@ -58,8 +58,8 @@ Read from the process environment (normally `~/.config/niwari/gateway.env` by `n
 | `NIWARI_OTARI_SIGNIN_EMAIL` | Unset | Operator email for dashboard auto-login (must pair with `_PASSWORD`; with backend `otari`, startup fails if only one is set) |
 | `NIWARI_OTARI_SIGNIN_PASSWORD` | Unset | Operator password for dashboard auto-login (pair with `_EMAIL`) |
 | `NIWARI_OTARI_ALLOWED_MODELS` | Unset | Key-level allow-list of `instance:model` selectors passed verbatim to Otari; not applied when unset |
-| `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | Default model ID (explicit for `opencode-go`) |
-| `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | Models selectable in UI (explicit for `opencode-go`) |
+| `NIWARI_LLM_MODEL` | `deepseek-v4.1-flash` | Default model ID (built-in example default; override for your deployment; explicit for `opencode-go`) |
+| `NIWARI_LLM_MODELS` | `deepseek-v4.1-flash,glm-5.3-flash,glm-5.3` | Models selectable in UI (built-in example list; override to match served models; explicit for `opencode-go`) |
 | `NIWARI_IDLE_TIMEOUT` | `2h` | Automatic-stop idle time (minimum one minute) |
 | `NIWARI_STOPPED_RETENTION` | `168h` (7d) | Time stopped container + `/data` volume kept before deletion; `0` disables |
 | `NIWARI_SHELL_TIMEOUT` | `60s` | Per-command shell API timeout |
@@ -136,8 +136,9 @@ NIWARI_LLM_BASE_URL=http://otari:8000/api/v1
 NIWARI_LLM_NETWORK=niwari-llm
 NIWARI_OTARI_ADMIN_URL=http://127.0.0.1:8000/api/v1
 NIWARI_LLM_API_KEY=tk-...
-NIWARI_LLM_MODEL=deepseek-v4.1-flash
-NIWARI_LLM_MODELS=deepseek-v4.1-flash,glm-5.3-flash,glm-5.3,iceman-contributor-free,muse-spark-1.3-contributor
+# Example model IDs; replace with the models served by your LLM gateway.
+NIWARI_LLM_MODEL=<default-model-id>
+NIWARI_LLM_MODELS=<default-model-id>,<another-model-id>
 ```
 
 Niwari generates an OpenAI provider config for OpenCode and a dsh patch; keys are passed only as env variables, never written to config files.
@@ -173,10 +174,10 @@ With LLM backend `otari`, Niwari adds a built-in proxy service automatically (no
 
 **Auto-login**: with `NIWARI_OTARI_SIGNIN_EMAIL` and `NIWARI_OTARI_SIGNIN_PASSWORD` set to the operator account registered during setup, Niwari signs in server-side and hands over the session cookie in the same response (no Otari login screen); every page open verifies session validity and re-signs if expired. Credentials live in `gateway.env` (0600 recommended) and never reach the browser. Unset or rejected → Otari's own login. Before the operator is claimed, `NIWARI_OTARI_MASTER_KEY` alone can sign in; after claiming with email/password, master-key sign-in is rejected, so use the sign-in pair afterward. `NIWARI_OTARI_PROXY_ADDR` and its second `tailscale serve --https=8444` entry are retired (remove variable and entry; startup warns if present).
 
-### Restrict Otari to DeepSeek Flash / GLM + contributor models
+### Restrict Otari to a selected model set (example)
 
-Two layers; **dashboard Hosted provider serving settings are the primary control** (apply to all keys). `require_pricing` is enabled, so models without prices cannot be enabled.
+The model catalog and prices change upstream; treat the model IDs and rates below as examples and set them from your provider's current dashboard. Two layers; **dashboard Hosted provider serving settings are the primary control** (apply to all keys). `require_pricing` is enabled, so models without prices cannot be enabled.
 
-1. **Provider-level serving** (dashboard, or `PATCH /api/v1/hosted-providers/OpenCode%20Go/models/<row-id>`): enable DeepSeek V4.1 Flash, GLM 5.3 / GLM 5.3 Flash, contributor models (Iceman Contributor, Muse Spark 1.3 Contributor); disable free models (Beam Free, HungerG Free, Hy4 flash Free — OpenCode Go's endpoint rejects them with 410/400), other vendors, DeepSeek V4 Pro, Muse Spark 1.2 Contributor, and `Serve unlisted models`. Set prices on the Pricing screen matching OpenCode Go (Iceman $0; Muse Spark 1.3 $0.10/$0.20 per 1M). Only those five models are callable.
+1. **Provider-level serving** (dashboard, or `PATCH /api/v1/hosted-providers/<provider>/models/<row-id>`, with the provider name URL-encoded): enable only the hosted models you intend to serve (for example your chosen primary/contributor models); disable free, unlisted, unused, and retired models, and `Serve unlisted models`. Set prices on the Pricing screen to match your provider's current rates (for example `$0` for free models, or an example `$0.10/$0.20` per 1M input/output for paid contributor models — check current pricing rather than relying on these values). Only the enabled models are callable.
 2. **Per-key allow-list** (`NIWARI_OTARI_ALLOWED_MODELS`, optional): pushes `allowed_models` to remote user/key. Entries must use Otari's `instance:model` syntax (`openai:gpt-4o`, `openai:*`, catalog `mistralai/mistral-small-3`); bare aliases like `deepseek-v4.1-flash` are invalid. **Limitation**: models served only via Hosted providers registered in the dashboard (DB-managed) cannot be named, so setting rejects all models and container startup fails; leave unset for Hosted provider deployments and restrict via layer 1. Works for any-llm vendor providers or instances declared under `providers:` in `config.yml`.
-3. **Automatic daily contributor sync** (`otari-model-sync.timer`, optional): fetches the roster daily 00:00 local (±10 min, `Persistent=true`) and enables IDs containing `contributor` (free models excluded: 410/400); picks up new contributor models next day. Fills missing prices (`-free` suffix → $0/$0, else $0.10/$0.20; existing prices untouched), switches off IDs in `NIWARI_MODEL_SYNC_EXCLUDE` (comma-separated in `gateway.env`; currently `muse-spark-1.2-contributor`; add older Muse Spark when a new one appears), rewrites `NIWARI_LLM_MODELS` to sorted "operator non-matching models + managed models", restarts `niwari.service` only when the list changes. Logs: `journalctl --user -u otari-model-sync.service`; dry run `python3 deploy/otari-model-sync.py --dry-run`. Installation: [setup.md](setup.md#model-sync-timer).
+3. **Automatic daily contributor sync** (`otari-model-sync.timer`, optional): fetches the roster daily 00:00 local (±10 min, `Persistent=true`) and enables IDs containing `contributor` (free models excluded: 410/400); picks up new contributor models next day. Fills missing prices using the script defaults (`-free` suffix → $0/$0, otherwise an example $0.10/$0.20 per 1M; edit `FREE_PRICE`/`CONTRIBUTOR_PRICE` in the script to match current provider pricing; existing prices untouched), switches off IDs in `NIWARI_MODEL_SYNC_EXCLUDE` (comma-separated in `gateway.env`; e.g. older contributor model ids to retire), rewrites `NIWARI_LLM_MODELS` to sorted "operator non-matching models + managed models", restarts `niwari.service` only when the list changes. Logs: `journalctl --user -u otari-model-sync.service`; dry run `python3 deploy/otari-model-sync.py --dry-run`. Installation: [setup.md](setup.md#model-sync-timer).
