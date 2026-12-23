@@ -238,19 +238,8 @@ func cmdStatus(client *apiClient, opts Options, jsonMode bool, args []string) er
 	if _, err := wantPositionals(args, 0, "status"); err != nil {
 		return err
 	}
-	resp, err := client.do(http.MethodGet, "/niwari/api/status", nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var status statusResponse
-	if err := decodeResponse(resp, &status); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodGet, "/niwari/api/status", nil, "", &status); done || err != nil {
 		return err
 	}
 	roles := status.User.Roles
@@ -331,19 +320,8 @@ func deployRequestCommand(client *apiClient, opts Options, jsonMode bool, args [
 	if err != nil {
 		return err
 	}
-	resp, err := client.do(http.MethodPost, "/niwari/home/deploy/requests", body, "application/json")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var req deployRequest
-	if err := decodeResponse(resp, &req); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodPost, "/niwari/home/deploy/requests", body, "application/json", &req); done || err != nil {
 		return err
 	}
 	lines := []string{
@@ -359,19 +337,8 @@ func deployRequestCommand(client *apiClient, opts Options, jsonMode bool, args [
 }
 
 func deployListCommand(client *apiClient, opts Options, jsonMode bool) error {
-	resp, err := client.do(http.MethodGet, "/niwari/deploy/api/requests", nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var list deployListResponse
-	if err := decodeResponse(resp, &list); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodGet, "/niwari/deploy/api/requests", nil, "", &list); done || err != nil {
 		return err
 	}
 	if len(list.Requests) == 0 {
@@ -392,19 +359,8 @@ func deployListCommand(client *apiClient, opts Options, jsonMode bool) error {
 }
 
 func deployShowCommand(client *apiClient, opts Options, jsonMode bool, id string) error {
-	resp, err := client.do(http.MethodGet, "/niwari/deploy/api/requests/"+url.PathEscape(id), nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var detail deployApproveResponse
-	if err := decodeResponse(resp, &detail); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodGet, "/niwari/deploy/api/requests/"+url.PathEscape(id), nil, "", &detail); done || err != nil {
 		return err
 	}
 	req := detail.Request
@@ -454,26 +410,15 @@ func deployDecideCommand(client *apiClient, opts Options, jsonMode bool, id stri
 		action = "approve"
 	}
 	path := "/niwari/admin/deploy/requests/" + url.PathEscape(id) + "/" + action
-	resp, err := client.do(http.MethodPost, path, nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	if !approve {
 		var req deployRequest
-		if err := decodeResponse(resp, &req); err != nil {
+		if done, err := client.callJSON(opts, jsonMode, http.MethodPost, path, nil, "", &req); done || err != nil {
 			return err
 		}
 		return writeString(opts.Stdout, "Rejected deploy request "+textCell(req.ID)+".\n")
 	}
 	var result deployApproveResponse
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodPost, path, nil, "", &result); done || err != nil {
 		return err
 	}
 	line := "Approved deploy request " + textCell(result.Request.ID) + "."
@@ -539,19 +484,8 @@ func transferPutCommand(client *apiClient, opts Options, jsonMode bool, args []s
 	if info.IsDir() {
 		return fmt.Errorf("%s is a directory", positionals[0])
 	}
-	resp, err := client.do(http.MethodPut, "/niwari/transfer/"+url.PathEscape(remoteName), file, "application/octet-stream")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result transferMutation
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodPut, "/niwari/transfer/"+url.PathEscape(remoteName), file, "application/octet-stream", &result); done || err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, fmt.Sprintf("Uploaded %s (%d bytes) to instance %s.\n",
@@ -626,19 +560,8 @@ func saveTransferFile(body io.Reader, path string) (int64, error) {
 }
 
 func transferListCommand(client *apiClient, opts Options, jsonMode bool) error {
-	resp, err := client.do(http.MethodGet, "/niwari/transfer", nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var list transferListResponse
-	if err := decodeResponse(resp, &list); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodGet, "/niwari/transfer", nil, "", &list); done || err != nil {
 		return err
 	}
 	if len(list.Files) == 0 {
@@ -655,19 +578,8 @@ func transferListCommand(client *apiClient, opts Options, jsonMode bool) error {
 }
 
 func transferRmCommand(client *apiClient, opts Options, jsonMode bool, name string) error {
-	resp, err := client.do(http.MethodDelete, "/niwari/transfer/"+url.PathEscape(name), nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result transferMutation
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodDelete, "/niwari/transfer/"+url.PathEscape(name), nil, "", &result); done || err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, fmt.Sprintf("Deleted %s (%d bytes).\n", textCell(result.Name), result.Size))
@@ -701,19 +613,8 @@ func cmdSecret(client *apiClient, opts Options, jsonMode bool, args []string) er
 }
 
 func secretListCommand(client *apiClient, opts Options, jsonMode bool) error {
-	resp, err := client.do(http.MethodGet, "/niwari/api/secrets", nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var list secretListResponse
-	if err := decodeResponse(resp, &list); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodGet, "/niwari/api/secrets", nil, "", &list); done || err != nil {
 		return err
 	}
 	if len(list.Secrets) == 0 {
@@ -772,19 +673,8 @@ func secretSetCommand(client *apiClient, opts Options, jsonMode bool, args []str
 	if err != nil {
 		return err
 	}
-	resp, err := client.do(http.MethodPut, "/niwari/api/secrets/"+url.PathEscape(positionals[0]), body, "application/json")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result secretSetResponse
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodPut, "/niwari/api/secrets/"+url.PathEscape(positionals[0]), body, "application/json", &result); done || err != nil {
 		return err
 	}
 	message := "Saved secret " + textCell(result.Name) + "."
@@ -795,22 +685,11 @@ func secretSetCommand(client *apiClient, opts Options, jsonMode bool, args []str
 }
 
 func secretRmCommand(client *apiClient, opts Options, jsonMode bool, name string) error {
-	resp, err := client.do(http.MethodDelete, "/niwari/api/secrets/"+url.PathEscape(name), nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result struct {
 		Name    string `json:"name"`
 		Deleted bool   `json:"deleted"`
 	}
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodDelete, "/niwari/api/secrets/"+url.PathEscape(name), nil, "", &result); done || err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, "Deleted secret "+textCell(result.Name)+".\n")
@@ -852,19 +731,8 @@ func cmdEnv(client *apiClient, opts Options, jsonMode bool, args []string) error
 }
 
 func envListCommand(client *apiClient, opts Options, jsonMode bool) error {
-	resp, err := client.do(http.MethodGet, "/niwari/api/env", nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var list envListResponse
-	if err := decodeResponse(resp, &list); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodGet, "/niwari/api/env", nil, "", &list); done || err != nil {
 		return err
 	}
 	if len(list.Env) == 0 {
@@ -882,41 +750,19 @@ func envSetCommand(client *apiClient, opts Options, jsonMode bool, key, value st
 	if err != nil {
 		return err
 	}
-	resp, err := client.do(http.MethodPut, "/niwari/api/env/"+url.PathEscape(key), body, "application/json")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result envSetResponse
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodPut, "/niwari/api/env/"+url.PathEscape(key), body, "application/json", &result); done || err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, "Set "+textCell(result.Key)+"="+textCell(result.Value)+".\n")
 }
 
 func envRmCommand(client *apiClient, opts Options, jsonMode bool, key string) error {
-	resp, err := client.do(http.MethodDelete, "/niwari/api/env/"+url.PathEscape(key), nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result struct {
 		Key     string `json:"key"`
 		Deleted bool   `json:"deleted"`
 	}
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodDelete, "/niwari/api/env/"+url.PathEscape(key), nil, "", &result); done || err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, "Deleted environment variable "+textCell(result.Key)+".\n")
@@ -948,19 +794,8 @@ func cmdApprovals(client *apiClient, opts Options, jsonMode bool, args []string)
 }
 
 func approvalListCommand(client *apiClient, opts Options, jsonMode bool) error {
-	resp, err := client.do(http.MethodGet, "/niwari/api/approvals", nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var list approvalListResponse
-	if err := decodeResponse(resp, &list); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodGet, "/niwari/api/approvals", nil, "", &list); done || err != nil {
 		return err
 	}
 	if len(list.Approvals) == 0 {
@@ -986,19 +821,8 @@ func approvalDecideCommand(client *apiClient, opts Options, jsonMode bool, id st
 	if approve {
 		action = "approve"
 	}
-	resp, err := client.do(http.MethodPost, "/niwari/api/approvals/"+url.PathEscape(id)+"/"+action, nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result approvalDecisionResponse
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodPost, "/niwari/api/approvals/"+url.PathEscape(id)+"/"+action, nil, "", &result); done || err != nil {
 		return err
 	}
 	verb := "Rejected"
@@ -1079,19 +903,8 @@ func cmdToken(client *apiClient, opts Options, jsonMode bool, args []string) err
 }
 
 func tokenListCommand(client *apiClient, opts Options, jsonMode bool, user string) error {
-	resp, err := client.do(http.MethodGet, "/niwari/api/tokens"+tokenUserQuery(user), nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var list tokenListResponse
-	if err := decodeResponse(resp, &list); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodGet, "/niwari/api/tokens"+tokenUserQuery(user), nil, "", &list); done || err != nil {
 		return err
 	}
 	if len(list.Tokens) == 0 {
@@ -1133,19 +946,8 @@ func tokenCreateCommand(client *apiClient, opts Options, jsonMode bool, name, ex
 	if err != nil {
 		return err
 	}
-	resp, err := client.do(http.MethodPost, "/niwari/api/tokens"+tokenUserQuery(user), body, "application/json")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result tokenCreateResponse
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodPost, "/niwari/api/tokens"+tokenUserQuery(user), body, "application/json", &result); done || err != nil {
 		return err
 	}
 	issuer := "owner"
@@ -1162,38 +964,16 @@ func tokenCreateCommand(client *apiClient, opts Options, jsonMode bool, name, ex
 }
 
 func tokenRevokeCommand(client *apiClient, opts Options, jsonMode bool, id, user string) error {
-	resp, err := client.do(http.MethodPost, "/niwari/api/tokens/"+url.PathEscape(id)+"/revoke"+tokenUserQuery(user), nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result tokenMutationResponse
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodPost, "/niwari/api/tokens/"+url.PathEscape(id)+"/revoke"+tokenUserQuery(user), nil, "", &result); done || err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, "Revoked API token "+textCell(result.ID)+" ("+textCell(result.Name)+").\n")
 }
 
 func tokenDeleteCommand(client *apiClient, opts Options, jsonMode bool, id, user string) error {
-	resp, err := client.do(http.MethodDelete, "/niwari/api/tokens/"+url.PathEscape(id)+tokenUserQuery(user), nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if jsonMode {
-		return emitRawJSON(opts.Stdout, resp)
-	}
-	if err := checkResponse(resp); err != nil {
-		return err
-	}
 	var result tokenMutationResponse
-	if err := decodeResponse(resp, &result); err != nil {
+	if done, err := client.callJSON(opts, jsonMode, http.MethodDelete, "/niwari/api/tokens/"+url.PathEscape(id)+tokenUserQuery(user), nil, "", &result); done || err != nil {
 		return err
 	}
 	return writeString(opts.Stdout, "Deleted API token "+textCell(result.ID)+" ("+textCell(result.Name)+").\n")

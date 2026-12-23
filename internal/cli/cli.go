@@ -262,6 +262,23 @@ func (c *apiClient) do(method, path string, body io.Reader, contentType string) 
 // checkResponse turns a non-2xx response into an apiError carrying the
 // gateway's JSON error message when there is one, or the raw status/plain
 // body for routes that answer 404 directly.
+// callJSON performs a JSON API request. It reports done when --json already
+// streamed the raw response, otherwise it checks the status and decodes into out.
+func (c *apiClient) callJSON(opts Options, jsonMode bool, method, path string, body io.Reader, contentType string, out any) (done bool, err error) {
+	resp, err := c.do(method, path, body, contentType)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if jsonMode {
+		return true, emitRawJSON(opts.Stdout, resp)
+	}
+	if err := checkResponse(resp); err != nil {
+		return false, err
+	}
+	return false, decodeResponse(resp, out)
+}
+
 func checkResponse(resp *http.Response) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
