@@ -69,6 +69,21 @@ func doRequestRaw(t *testing.T, client *http.Client, req *http.Request) (*http.R
 	return resp, string(data)
 }
 
+// newDashboardTestEnv builds a gateway backed by the given Otari provider.
+func newDashboardTestEnv(t *testing.T, otariURL string, provider llmkey.Provider, backend http.HandlerFunc) *testEnv {
+	return newTestEnvWith(t, backend,
+		func(cfg *config.Config) {
+			cfg.LLMBackend = "otari"
+			cfg.LLMKeyMode = "per-user"
+			cfg.LLMBaseURL = otariURL + "/api/v1"
+			cfg.OtariAdminURL = otariURL + "/api/v1"
+			cfg.OtariMasterKey = "mk-test-master"
+			if err := config.AppendBuiltinServices(cfg); err != nil {
+				t.Fatal(err)
+			}
+		}, provider)
+}
+
 // TestOtariDashboardService covers the built-in otari proxy service: the
 // home page shows the card to administrators only, members are refused at
 // the alias and over the service header, a member with a stale preference
@@ -98,21 +113,12 @@ func TestOtariDashboardService(t *testing.T) {
 	t.Cleanup(otari.Close)
 
 	provider := &dashboardProviderStub{}
-	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) {
+	e := newDashboardTestEnv(t, otari.URL, provider, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		containerSeen = strings.Contains(r.Header.Get("Cookie"), "otari_dashboard_session")
 		mu.Unlock()
 		_, _ = io.WriteString(w, "ok")
-	}, func(cfg *config.Config) {
-		cfg.LLMBackend = "otari"
-		cfg.LLMKeyMode = "per-user"
-		cfg.LLMBaseURL = otari.URL + "/api/v1"
-		cfg.OtariAdminURL = otari.URL + "/api/v1"
-		cfg.OtariMasterKey = "mk-test-master"
-		if err := config.AppendBuiltinServices(cfg); err != nil {
-			t.Fatal(err)
-		}
-	}, provider)
+	})
 	otariDef, ok := e.gateway.cfg.ServiceByName("otari")
 	if !ok || otariDef.Kind != config.ServiceKindProxy || !otariDef.OtariDashboard || !otariDef.AllowsRole(auth.RoleAdmin) || otariDef.AllowsRole(auth.RoleMember) {
 		t.Fatalf("built-in otari service = %+v ok=%v", otariDef, ok)
@@ -437,16 +443,9 @@ func TestOtariDashboardAutoSignInWithMasterKey(t *testing.T) {
 	provider := &dashboardProviderStub{
 		credential: map[string]any{"master_key": "mk-test-master"},
 	}
-	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }, func(cfg *config.Config) {
-		cfg.LLMBackend = "otari"
-		cfg.LLMKeyMode = "per-user"
-		cfg.LLMBaseURL = otari.URL + "/api/v1"
-		cfg.OtariAdminURL = otari.URL + "/api/v1"
-		cfg.OtariMasterKey = "mk-test-master"
-		if err := config.AppendBuiltinServices(cfg); err != nil {
-			t.Fatal(err)
-		}
-	}, provider)
+	e := newDashboardTestEnv(t, otari.URL, provider, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
 	admin := login(t, e, "admin", e.password)
 
 	// Switch the root to the dashboard first; the sign-in then runs on the

@@ -12,27 +12,26 @@ import (
 	"github.com/mijime-slops/niwari/internal/store"
 )
 
-// makeMember creates an active member and returns its ID and password.
-func makeMember(t *testing.T, e *testEnv, username string) (string, string) {
+func makeUserWithRole(t *testing.T, e *testEnv, username, role string) (string, string) {
 	t.Helper()
 	password := username + " password 123"
 	hash, _ := auth.HashPassword(password)
 	id, _ := ids.New("usr")
-	if _, err := e.db.CreateUser(context.Background(), store.User{ID: id, Username: username, PasswordHash: hash, Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
+	if _, err := e.db.CreateUser(context.Background(), store.User{ID: id, Username: username, PasswordHash: hash, Role: role, Status: auth.StatusActive}); err != nil {
 		t.Fatal(err)
 	}
 	return id, password
 }
 
+// makeMember creates an active member and returns its ID and password.
+func makeMember(t *testing.T, e *testEnv, username string) (string, string) {
+	t.Helper()
+	return makeUserWithRole(t, e, username, auth.RoleMember)
+}
+
 func makeAdmin(t *testing.T, e *testEnv, username string) (string, string) {
 	t.Helper()
-	password := username + " password 123"
-	hash, _ := auth.HashPassword(password)
-	id, _ := ids.New("usr")
-	if _, err := e.db.CreateUser(context.Background(), store.User{ID: id, Username: username, PasswordHash: hash, Role: auth.RoleAdmin, Status: auth.StatusActive}); err != nil {
-		t.Fatal(err)
-	}
-	return id, password
+	return makeUserWithRole(t, e, username, auth.RoleAdmin)
 }
 
 func makeRole(t *testing.T, e *testEnv, name string, permissions ...string) store.Role {

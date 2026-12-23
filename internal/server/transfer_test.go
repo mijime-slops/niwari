@@ -69,7 +69,7 @@ func transferCalls(t *testing.T, e *testEnv) []string {
 
 func transferAudit(t *testing.T, e *testEnv, action string) *store.AuditLog {
 	t.Helper()
-	for _, entry := range shellAuditEntries(t, e) {
+	for _, entry := range testAuditRows(t, e) {
 		if entry.Action == action {
 			entry := entry
 			return &entry

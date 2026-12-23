@@ -29,6 +29,16 @@ import (
 	"github.com/mijime-slops/niwari/internal/store"
 )
 
+func cleanupTestInstances(t *testing.T, db *store.DB, m *manager.Manager) {
+	t.Helper()
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cleanupCancel()
+	instances, _ := db.ListInstances(cleanupCtx, "")
+	for _, instance := range instances {
+		_ = m.Delete(cleanupCtx, instance.ID)
+	}
+}
+
 func TestNiwariDSHPodmanIntegration(t *testing.T) {
 	if os.Getenv("NIWARI_DSH_PODMAN_INTEGRATION") != "1" {
 		t.Skip("set NIWARI_DSH_PODMAN_INTEGRATION=1 to run the full dsh gateway/Podman integration test")
@@ -84,14 +94,7 @@ func TestNiwariDSHPodmanIntegration(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cleanupCancel()
-		instances, _ := db.ListInstances(cleanupCtx, "")
-		for _, instance := range instances {
-			_ = m.Delete(cleanupCtx, instance.ID)
-		}
-	})
+	t.Cleanup(func() { cleanupTestInstances(t, db, m) })
 	resp, _ := doRequest(t, client, http.MethodGet, httpServer.URL+"/dsh/", nil)
 	launchLocation := resp.Header.Get("Location")
 	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(launchLocation, "/dsh/?token=") {
@@ -215,14 +218,7 @@ func TestNiwariPodmanIntegration(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cleanupCancel()
-		instances, _ := db.ListInstances(cleanupCtx, "")
-		for _, instance := range instances {
-			_ = m.Delete(cleanupCtx, instance.ID)
-		}
-	})
+	t.Cleanup(func() { cleanupTestInstances(t, db, m) })
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/api/info", nil)
 	if err != nil {
 		t.Fatal(err)

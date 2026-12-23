@@ -35,15 +35,21 @@ type proxyFixture struct {
 	users  map[string]string // username -> userID
 }
 
-func newFixture(t *testing.T, makeConfig func(host string) string) (*proxyFixture, *httptest.Server, *upstreamRecorder) {
+func newRecordedTLSServer(t *testing.T, rec *upstreamRecorder) *httptest.Server {
 	t.Helper()
-	rec := &upstreamRecorder{}
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.record(r)
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "upstream-ok")
 	}))
 	t.Cleanup(upstream.Close)
+	return upstream
+}
+
+func newFixture(t *testing.T, makeConfig func(host string) string) (*proxyFixture, *httptest.Server, *upstreamRecorder) {
+	t.Helper()
+	rec := &upstreamRecorder{}
+	upstream := newRecordedTLSServer(t, rec)
 
 	host := upstream.Listener.Addr().String()
 	cfg, err := ParseConfig([]byte(makeConfig(host)))
@@ -512,12 +518,7 @@ func TestProxyPassthroughForNonRouteHostPreservesUpstreamCertificateAndAuditsHos
 	f.putSecret(alice, "api_token", secretValue)
 
 	passRec := &upstreamRecorder{}
-	passthrough := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		passRec.record(r)
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = io.WriteString(w, "upstream-ok")
-	}))
-	t.Cleanup(passthrough.Close)
+	passthrough := newRecordedTLSServer(t, passRec)
 	host := passthrough.Listener.Addr().String()
 
 	roots := x509.NewCertPool()

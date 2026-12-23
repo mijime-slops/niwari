@@ -104,15 +104,6 @@ func doShellExec(t *testing.T, client *http.Client, baseURL, csrf string, payloa
 	return resp, parsed, string(raw)
 }
 
-func shellAuditEntries(t *testing.T, e *testEnv) []store.AuditLog {
-	t.Helper()
-	logs, err := e.db.ListAudit(context.Background(), 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return logs
-}
-
 func TestShellExecReturnsOutputAndWritesAudit(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
 	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
@@ -153,7 +144,7 @@ func TestShellExecReturnsOutputAndWritesAudit(t *testing.T) {
 	}
 
 	var audit *store.AuditLog
-	for _, entry := range shellAuditEntries(t, e) {
+	for _, entry := range testAuditRows(t, e) {
 		if entry.Action == "shell_exec" {
 			entry := entry
 			audit = &entry
@@ -203,7 +194,7 @@ func TestShellExecAnotherUsersInstanceIsNotFound(t *testing.T) {
 			t.Fatalf("runtime executed for another user's instance: %v", calls)
 		}
 	}
-	for _, entry := range shellAuditEntries(t, e) {
+	for _, entry := range testAuditRows(t, e) {
 		if entry.Action == "shell_exec" {
 			t.Fatalf("unexpected shell_exec audit entry: %+v", entry)
 		}
@@ -254,7 +245,7 @@ func TestShellExecTimeoutReturnsGatewayTimeout(t *testing.T) {
 		t.Fatalf("timeout response = %+v", result)
 	}
 	var audit *store.AuditLog
-	for _, entry := range shellAuditEntries(t, e) {
+	for _, entry := range testAuditRows(t, e) {
 		if entry.Action == "shell_exec" {
 			entry := entry
 			audit = &entry
@@ -311,7 +302,7 @@ func TestShellExecRuntimeFailureIsBadGateway(t *testing.T) {
 		t.Fatalf("status = %d body = %s", resp.StatusCode, raw)
 	}
 	var audit *store.AuditLog
-	for _, entry := range shellAuditEntries(t, e) {
+	for _, entry := range testAuditRows(t, e) {
 		if entry.Action == "shell_exec" {
 			entry := entry
 			audit = &entry

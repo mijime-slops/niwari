@@ -734,6 +734,19 @@ func TestLifecycleProperty(t *testing.T) {
 		userID := createTestUser(t, db)
 		ctx := context.Background()
 		var leases []*Lease
+		checkLeasedMutation := func(name string, mutate func(context.Context, string) error) {
+			instances, _ := db.ListInstancesByUser(ctx, userID)
+			if len(instances) == 0 {
+				return
+			}
+			err := mutate(ctx, instances[0].ID)
+			if len(leases) > 0 && err == nil {
+				t.Fatalf("%s succeeded while leases were active", name)
+			}
+			if len(leases) == 0 && err != nil {
+				t.Fatalf("%s failed without active leases: %v", name, err)
+			}
+		}
 		for i := 0; i < 20; i++ {
 			switch rapid.IntRange(0, 3).Draw(t, "operation") {
 			case 0:
@@ -748,27 +761,9 @@ func TestLifecycleProperty(t *testing.T) {
 					leases = leases[1:]
 				}
 			case 2:
-				instances, _ := db.ListInstancesByUser(ctx, userID)
-				if len(instances) > 0 {
-					err := m.Stop(ctx, instances[0].ID)
-					if len(leases) > 0 && err == nil {
-						t.Fatal("Stop succeeded while leases were active")
-					}
-					if len(leases) == 0 && err != nil {
-						t.Fatalf("Stop failed without active leases: %v", err)
-					}
-				}
+				checkLeasedMutation("Stop", m.Stop)
 			case 3:
-				instances, _ := db.ListInstancesByUser(ctx, userID)
-				if len(instances) > 0 {
-					err := m.Delete(ctx, instances[0].ID)
-					if len(leases) > 0 && err == nil {
-						t.Fatal("Delete succeeded while leases were active")
-					}
-					if len(leases) == 0 && err != nil {
-						t.Fatalf("Delete failed without active leases: %v", err)
-					}
-				}
+				checkLeasedMutation("Delete", m.Delete)
 			}
 		}
 		for _, lease := range leases {
