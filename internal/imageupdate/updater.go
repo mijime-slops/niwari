@@ -315,10 +315,10 @@ func (a *app) restartOtariAndCheck(run *runner, cfg *config) error {
 	return a.waitHTTP(cfg.otariHealth(), time.Duration(healthTimeout)*time.Second, http.MethodGet, nil)
 }
 
-func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error) {
-	service := "otari"
-	pin := strings.TrimSpace(cfg.get("OTARI_PIN", ""))
-	var desired string
+// resolveOtariDesired resolves the Otari image reference from the configured
+// pin: a digest, a full image reference, or the rolling stable tag.
+func resolveOtariDesired(cfg *config) (pin, desired string) {
+	pin = strings.TrimSpace(cfg.get("OTARI_PIN", ""))
 	switch {
 	case strings.HasPrefix(pin, "sha256:"):
 		desired = "docker.io/mzdotai/otari@" + pin
@@ -329,6 +329,93 @@ func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error)
 	default:
 		desired = otariStable
 	}
+	return pin, desired
+}
+
+// prepareOtariCandidate snapshots the previous image and pulls or tags the
+// desired Otari image into the stable tag.
+func (a *app) prepareOtariCandidate(run *runner, cfg *config, service string, st *state, oldID, desired string) (oldTag, newID, newTag string, err error) {
+	if oldID != "" {
+		oldTag = "localhost/otari-release:" + shortID(oldID)
+		if err := a.snapshotTag(run, cfg, service, st, oldID, oldTag); err != nil {
+			return "", "", "", err
+		}
+	}
+	if desired != otariStable {
+		if err := a.pullImage(run, cfg, desired); err != nil {
+			return "", "", "", err
+		}
+		pinnedID, err := a.getImageID(cfg, desired, false)
+		if err != nil {
+			return "", "", "", err
+		}
+		if err := a.tagImage(cfg, pinnedID, otariStable); err != nil {
+			return "", "", "", err
+		}
+	} else if err := a.pullImage(run, cfg, otariStable); err != nil {
+		return "", "", "", err
+	}
+	newID, err = a.getImageID(cfg, otariStable, false)
+	if err != nil {
+		return "", "", "", err
+	}
+	newTag = "localhost/otari-release:" + shortID(newID)
+	if err := a.snapshotTag(run, cfg, service, st, newID, newTag); err != nil {
+		return "", "", "", err
+	}
+	return oldTag, newID, newTag, nil
+}
+
+// cleanupFailedOtariCandidate restores the stable tag and drops the candidate
+// snapshot after a candidate preflight failure.
+func (a *app) cleanupFailedOtariCandidate(run *runner, cfg *config, service, oldID, newTag string, preflightErr error) error {
+	if !isUpdateError(preflightErr) {
+		return preflightErr
+	}
+	if oldID != "" {
+		if tagErr := a.tagImage(cfg, oldID, otariStable); tagErr != nil {
+			return tagErr
+		}
+		run.warn(fmt.Sprintf("restored %s tag to %s", otariStable, shortID(oldID)), service)
+	} else {
+		if _, removeErr := a.removeTag(cfg, otariStable); removeErr != nil {
+			return removeErr
+		}
+	}
+	if _, removeErr := a.removeTag(cfg, newTag); removeErr != nil {
+		return removeErr
+	}
+	return preflightErr
+}
+
+// restoreOtariAfterRestartFailure tags and restarts the previous Otari image
+// when a health-checked restart of the candidate fails.
+func (a *app) restoreOtariAfterRestartFailure(run *runner, cfg *config, oldID string, healthErr error) error {
+	if !isUpdateError(healthErr) {
+		return healthErr
+	}
+	if oldID == "" {
+		return newUpdateError(healthErr.Error() + "; no previous Otari image to roll back to")
+	}
+	if err := a.tagImage(cfg, oldID, otariStable); err != nil {
+		return err
+	}
+	if rollbackErr := a.restartOtariAndCheck(run, cfg); rollbackErr != nil {
+		if !isUpdateError(rollbackErr) {
+			return rollbackErr
+		}
+		return newUpdateError(healthErr.Error() + "; rollback to " + shortID(oldID) +
+			" also failed: " + rollbackErr.Error())
+	}
+	return &updateError{
+		message:    healthErr.Error() + "; rolled back otari.service to " + shortID(oldID),
+		rolledBack: true,
+	}
+}
+
+func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error) {
+	service := "otari"
+	pin, desired := resolveOtariDesired(cfg)
 	entry := getService(st, service)
 	var oldCurrent *imageState
 	if entry != nil {
@@ -347,35 +434,8 @@ func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error)
 		}}, nil
 	}
 
-	oldTag := ""
-	if oldID != "" {
-		oldTag = "localhost/otari-release:" + shortID(oldID)
-		if err := a.snapshotTag(run, cfg, service, st, oldID, oldTag); err != nil {
-			return nil, err
-		}
-	}
-	if desired != otariStable {
-		if err := a.pullImage(run, cfg, desired); err != nil {
-			return nil, err
-		}
-		pinnedID, err := a.getImageID(cfg, desired, false)
-		if err != nil {
-			return nil, err
-		}
-		if err := a.tagImage(cfg, pinnedID, otariStable); err != nil {
-			return nil, err
-		}
-	} else {
-		if err := a.pullImage(run, cfg, otariStable); err != nil {
-			return nil, err
-		}
-	}
-	newID, err := a.getImageID(cfg, otariStable, false)
+	oldTag, newID, newTag, err := a.prepareOtariCandidate(run, cfg, service, st, oldID, desired)
 	if err != nil {
-		return nil, err
-	}
-	newTag := "localhost/otari-release:" + shortID(newID)
-	if err := a.snapshotTag(run, cfg, service, st, newID, newTag); err != nil {
 		return nil, err
 	}
 
@@ -411,22 +471,7 @@ func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error)
 	}
 
 	if err := a.preflightOtari(run, cfg, newTag); err != nil {
-		if isUpdateError(err) {
-			if oldID != "" {
-				if tagErr := a.tagImage(cfg, oldID, otariStable); tagErr != nil {
-					return nil, tagErr
-				}
-				run.warn(fmt.Sprintf("restored %s tag to %s", otariStable, shortID(oldID)), service)
-			} else {
-				if _, removeErr := a.removeTag(cfg, otariStable); removeErr != nil {
-					return nil, removeErr
-				}
-			}
-			if _, removeErr := a.removeTag(cfg, newTag); removeErr != nil {
-				return nil, removeErr
-			}
-		}
-		return nil, err
+		return nil, a.cleanupFailedOtariCandidate(run, cfg, service, oldID, newTag, err)
 	}
 
 	newCurrent := &imageState{
@@ -438,26 +483,7 @@ func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error)
 	}
 
 	if healthErr := a.restartOtariAndCheck(run, cfg); healthErr != nil {
-		if !isUpdateError(healthErr) {
-			return nil, healthErr
-		}
-		if oldID == "" {
-			return nil, newUpdateError(healthErr.Error() + "; no previous Otari image to roll back to")
-		}
-		if err := a.tagImage(cfg, oldID, otariStable); err != nil {
-			return nil, err
-		}
-		if rollbackErr := a.restartOtariAndCheck(run, cfg); rollbackErr != nil {
-			if !isUpdateError(rollbackErr) {
-				return nil, rollbackErr
-			}
-			return nil, newUpdateError(healthErr.Error() + "; rollback to " + shortID(oldID) +
-				" also failed: " + rollbackErr.Error())
-		}
-		return nil, &updateError{
-			message:    healthErr.Error() + "; rolled back otari.service to " + shortID(oldID),
-			rolledBack: true,
-		}
+		return nil, a.restoreOtariAfterRestartFailure(run, cfg, oldID, healthErr)
 	}
 
 	previous := a.buildPrevious(oldCurrent, oldID, otariStable, oldTag)
@@ -507,32 +533,9 @@ func (a *app) updateLocalImage(run *runner, cfg *config, st *state, service, sta
 		}}, nil
 	}
 
-	random, err := randomHex(16)
+	candidate, newID, err := a.buildLocalCandidate(run, cfg, service, stable, spec, preflight)
 	if err != nil {
 		return nil, err
-	}
-	candidate := stableBase(stable) + ":candidate-" + random[:10]
-	buildArgs := []string{cfg.podman(), "build", "-f", filepath.Join(spec.context, "deploy", spec.file)}
-	for _, arg := range spec.args {
-		buildArgs = append(buildArgs, "--build-arg", arg.key+"="+arg.value)
-	}
-	buildArgs = append(buildArgs, "-t", candidate, spec.context)
-
-	buildErr := a.runBuild(run, cfg, service, buildArgs)
-	var newID string
-	if buildErr == nil {
-		newID, buildErr = a.getImageID(cfg, candidate, false)
-	}
-	if buildErr == nil {
-		buildErr = preflight(run, cfg, candidate)
-	}
-	if buildErr != nil {
-		if isUpdateError(buildErr) {
-			if _, err := a.removeTag(cfg, candidate); err != nil {
-				return nil, err
-			}
-		}
-		return nil, buildErr
 	}
 
 	if oldID == newID {
@@ -609,6 +612,38 @@ func (a *app) updateLocalImage(run *runner, cfg *config, st *state, service, sta
 		{Key: "to", Value: newID},
 		{Key: "version", Value: version},
 	}}, nil
+}
+
+// buildLocalCandidate builds a uniquely tagged candidate image, resolves its
+// ID and runs the preflight check. Failed update candidates are removed.
+func (a *app) buildLocalCandidate(run *runner, cfg *config, service, stable string, spec buildSpec, preflight preflightFunc) (candidate, newID string, err error) {
+	random, err := randomHex(16)
+	if err != nil {
+		return "", "", err
+	}
+	candidate = stableBase(stable) + ":candidate-" + random[:10]
+	buildArgs := []string{cfg.podman(), "build", "-f", filepath.Join(spec.context, "deploy", spec.file)}
+	for _, arg := range spec.args {
+		buildArgs = append(buildArgs, "--build-arg", arg.key+"="+arg.value)
+	}
+	buildArgs = append(buildArgs, "-t", candidate, spec.context)
+
+	buildErr := a.runBuild(run, cfg, service, buildArgs)
+	if buildErr == nil {
+		newID, buildErr = a.getImageID(cfg, candidate, false)
+	}
+	if buildErr == nil {
+		buildErr = preflight(run, cfg, candidate)
+	}
+	if buildErr != nil {
+		if isUpdateError(buildErr) {
+			if _, err := a.removeTag(cfg, candidate); err != nil {
+				return candidate, "", err
+			}
+		}
+		return candidate, "", buildErr
+	}
+	return candidate, newID, nil
 }
 
 func (a *app) resolveOpenCode(cfg *config) (string, string, error) {
@@ -888,9 +923,9 @@ func (a *app) countDanglingImages(run *runner, cfg *config) (int, error) {
 	return count, nil
 }
 
-func (a *app) cleanupImages(run *runner, cfg *config, st *state) (*outcome, error) {
-	keepTags := make(map[string]bool)
-	keepBases := make(map[string]bool)
+func cleanupKeepImages(st *state) (keepTags, keepBases map[string]bool) {
+	keepTags = make(map[string]bool)
+	keepBases = make(map[string]bool)
 	for _, entry := range st.Services {
 		if entry == nil {
 			continue
@@ -907,10 +942,10 @@ func (a *app) cleanupImages(run *runner, cfg *config, st *state) (*outcome, erro
 			}
 		}
 	}
-	tags, err := a.listImageTags(run, cfg)
-	if err != nil {
-		return nil, err
-	}
+	return keepTags, keepBases
+}
+
+func staleManagedTags(tags []string, keepTags, keepBases map[string]bool) []string {
 	var stale []string
 	for _, tag := range tags {
 		if keepTags[tag] {
@@ -929,6 +964,55 @@ func (a *app) cleanupImages(run *runner, cfg *config, st *state) (*outcome, erro
 			stale = append(stale, tag)
 		}
 	}
+	return stale
+}
+
+func (a *app) removeStaleTags(run *runner, cfg *config, stale []string) ([]string, error) {
+	var removed []string
+	for _, tag := range stale {
+		ok, err := a.removeTag(cfg, tag)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			removed = append(removed, tag)
+			run.info("pruned old image tag "+tag, "")
+		} else {
+			run.warn(fmt.Sprintf("could not remove old image tag %s (still in use?)", tag), "")
+		}
+	}
+	return removed, nil
+}
+
+func forgetRemovedRetainedTags(st *state, removed []string) {
+	if len(removed) == 0 {
+		return
+	}
+	removedSet := make(map[string]bool, len(removed))
+	for _, tag := range removed {
+		removedSet[tag] = true
+	}
+	for _, entry := range st.Services {
+		if entry == nil || len(entry.RetainedTags) == 0 {
+			continue
+		}
+		filtered := make([]string, 0, len(entry.RetainedTags))
+		for _, tag := range entry.RetainedTags {
+			if !removedSet[tag] {
+				filtered = append(filtered, tag)
+			}
+		}
+		entry.RetainedTags = filtered
+	}
+}
+
+func (a *app) cleanupImages(run *runner, cfg *config, st *state) (*outcome, error) {
+	keepTags, keepBases := cleanupKeepImages(st)
+	tags, err := a.listImageTags(run, cfg)
+	if err != nil {
+		return nil, err
+	}
+	stale := staleManagedTags(tags, keepTags, keepBases)
 	danglingBefore, err := a.countDanglingImages(run, cfg)
 	if err != nil {
 		return nil, err
@@ -944,37 +1028,11 @@ func (a *app) cleanupImages(run *runner, cfg *config, st *state) (*outcome, erro
 		}}, nil
 	}
 
-	var removed []string
-	for _, tag := range stale {
-		ok, err := a.removeTag(cfg, tag)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			removed = append(removed, tag)
-			run.info("pruned old image tag "+tag, "")
-		} else {
-			run.warn(fmt.Sprintf("could not remove old image tag %s (still in use?)", tag), "")
-		}
+	removed, err := a.removeStaleTags(run, cfg, stale)
+	if err != nil {
+		return nil, err
 	}
-	if len(removed) > 0 {
-		removedSet := make(map[string]bool, len(removed))
-		for _, tag := range removed {
-			removedSet[tag] = true
-		}
-		for _, entry := range st.Services {
-			if entry == nil || len(entry.RetainedTags) == 0 {
-				continue
-			}
-			filtered := make([]string, 0, len(entry.RetainedTags))
-			for _, tag := range entry.RetainedTags {
-				if !removedSet[tag] {
-					filtered = append(filtered, tag)
-				}
-			}
-			entry.RetainedTags = filtered
-		}
-	}
+	forgetRemovedRetainedTags(st, removed)
 
 	res, err := a.podman(cfg, []string{"image", "prune", "-f"}, 300*time.Second, false)
 	if err != nil {
