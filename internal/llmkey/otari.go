@@ -485,21 +485,15 @@ func (o *Otari) applyAllowedModels(ctx context.Context, remoteUser, keyID string
 
 // DisableUser switches the Otari key off. It is idempotent.
 func (o *Otari) DisableUser(ctx context.Context, userID string) error {
-	record, err := o.db.GetUserLLMKey(ctx, userID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := o.setKeyActive(ctx, record.RemoteKeyID, false); err != nil {
-		return err
-	}
-	return o.db.SetUserLLMKeyState(ctx, userID, "disabled")
+	return o.setUserEnabled(ctx, userID, false, "disabled")
 }
 
 // EnableUser switches the Otari key back on.
 func (o *Otari) EnableUser(ctx context.Context, userID string) error {
+	return o.setUserEnabled(ctx, userID, true, "ready")
+}
+
+func (o *Otari) setUserEnabled(ctx context.Context, userID string, active bool, state string) error {
 	record, err := o.db.GetUserLLMKey(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -507,10 +501,10 @@ func (o *Otari) EnableUser(ctx context.Context, userID string) error {
 	if err != nil {
 		return err
 	}
-	if err := o.setKeyActive(ctx, record.RemoteKeyID, true); err != nil {
+	if err := o.setKeyActive(ctx, record.RemoteKeyID, active); err != nil {
 		return err
 	}
-	return o.db.SetUserLLMKeyState(ctx, userID, "ready")
+	return o.db.SetUserLLMKeyState(ctx, userID, state)
 }
 
 // DeleteUser revokes the key and removes the remote user and budget. Remote

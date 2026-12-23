@@ -99,6 +99,13 @@ func (s *Server) handleAPISecretSet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func storeDeleteError(err error, notFoundKey, failedKey string) (int, string) {
+	if errors.Is(err, store.ErrNotFound) {
+		return http.StatusNotFound, notFoundKey
+	}
+	return http.StatusInternalServerError, failedKey
+}
+
 func (s *Server) handleAPISecretDelete(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	name := strings.TrimSpace(r.PathValue("name"))
@@ -107,12 +114,11 @@ func (s *Server) handleAPISecretDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteUserSecret(r.Context(), session.UserID, name); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, s.tr(r, "secrets.error.not_found"))
-			return
+		if !errors.Is(err, store.ErrNotFound) {
+			s.log.Warn("api delete user secret failed", "user", session.UserID, "name", name, "error", err)
 		}
-		s.log.Warn("api delete user secret failed", "user", session.UserID, "name", name, "error", err)
-		writeJSONError(w, http.StatusInternalServerError, s.tr(r, "secrets.error.operation_failed"))
+		status, key := storeDeleteError(err, "secrets.error.not_found", "secrets.error.operation_failed")
+		writeJSONError(w, status, s.tr(r, key))
 		return
 	}
 	if s.secretProxy != nil {
@@ -183,12 +189,11 @@ func (s *Server) handleAPIEnvDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteUserEnvVar(r.Context(), session.UserID, key); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, s.tr(r, "env.error.key_not_found"))
-			return
+		if !errors.Is(err, store.ErrNotFound) {
+			s.log.Warn("api delete user environment failed", "user", session.UserID, "key", key, "error", err)
 		}
-		s.log.Warn("api delete user environment failed", "user", session.UserID, "key", key, "error", err)
-		writeJSONError(w, http.StatusInternalServerError, s.tr(r, "env.error.delete_failed"))
+		status, errorKey := storeDeleteError(err, "env.error.key_not_found", "env.error.delete_failed")
+		writeJSONError(w, status, s.tr(r, errorKey))
 		return
 	}
 	_ = s.audit(r.Context(), session.UserID, "user_env_delete", session.UserID, session.User.Username, "key="+key)

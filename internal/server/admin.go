@@ -8,35 +8,30 @@ import (
 	"github.com/mijime-slops/niwari/internal/store"
 )
 
-func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
+func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, template string, fill func(*http.Request, *viewData)) {
 	session := sessionFrom(r)
 	data := s.viewDataFor(r, session)
 	data.Flash = s.translatedMessage(r, "flash")
-	s.render(w, r, http.StatusOK, "admin.html", data)
+	if fill != nil {
+		fill(r, &data)
+	}
+	s.render(w, r, http.StatusOK, template, data)
+}
+
+func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
+	s.renderAdminPage(w, r, "admin.html", nil)
 }
 
 func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
-	session := sessionFrom(r)
-	data := s.viewDataFor(r, session)
-	data.Flash = s.translatedMessage(r, "flash")
-	s.fillAdminUsers(r, &data)
-	s.render(w, r, http.StatusOK, "admin_users.html", data)
+	s.renderAdminPage(w, r, "admin_users.html", s.fillAdminUsers)
 }
 
 func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request) {
-	session := sessionFrom(r)
-	data := s.viewDataFor(r, session)
-	data.Flash = s.translatedMessage(r, "flash")
-	s.fillAdminAudit(r, &data)
-	s.render(w, r, http.StatusOK, "admin_audit.html", data)
+	s.renderAdminPage(w, r, "admin_audit.html", s.fillAdminAudit)
 }
 
 func (s *Server) handleAdminAccess(w http.ResponseWriter, r *http.Request) {
-	session := sessionFrom(r)
-	data := s.viewDataFor(r, session)
-	data.Flash = s.translatedMessage(r, "flash")
-	s.fillAdminAccess(r, &data)
-	s.render(w, r, http.StatusOK, "admin_access.html", data)
+	s.renderAdminPage(w, r, "admin_access.html", s.fillAdminAccess)
 }
 
 // fillAdminUsers loads the admin user list rows. The caller's permissions

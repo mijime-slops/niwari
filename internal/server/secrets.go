@@ -276,11 +276,8 @@ func (s *Server) handleSecretDeleteSelf(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.store.DeleteUserSecret(r.Context(), session.UserID, name); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.renderSecretsError(w, r, http.StatusNotFound, "secrets.error.not_found")
-			return
-		}
-		s.renderSecretsError(w, r, http.StatusInternalServerError, "secrets.error.operation_failed")
+		status, key := storeDeleteError(err, "secrets.error.not_found", "secrets.error.operation_failed")
+		s.renderSecretsError(w, r, status, key)
 		return
 	}
 	if s.secretProxy != nil {
@@ -406,11 +403,8 @@ func (s *Server) handleEnvDeleteSelf(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
 	key := strings.TrimSpace(r.PathValue("key"))
 	if err := s.store.DeleteUserEnvVar(r.Context(), session.UserID, key); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.renderEnvError(w, r, http.StatusNotFound, "env.error.key_not_found")
-			return
-		}
-		s.renderEnvError(w, r, http.StatusInternalServerError, "env.error.delete_failed")
+		status, errorKey := storeDeleteError(err, "env.error.key_not_found", "env.error.delete_failed")
+		s.renderEnvError(w, r, status, errorKey)
 		return
 	}
 	_ = s.audit(r.Context(), session.UserID, "user_env_delete", session.UserID, session.User.Username, "key="+key)
@@ -503,11 +497,8 @@ func (s *Server) handleAdminSecretDelete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.store.DeleteUserSecret(r.Context(), target.ID, name); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.renderAdminUserError(w, r, http.StatusNotFound, target.ID, "secrets.error.not_found")
-			return
-		}
-		s.renderAdminUserError(w, r, http.StatusInternalServerError, target.ID, "secrets.error.operation_failed")
+		status, key := storeDeleteError(err, "secrets.error.not_found", "secrets.error.operation_failed")
+		s.renderAdminUserError(w, r, status, target.ID, key)
 		return
 	}
 	if s.secretProxy != nil {
@@ -526,11 +517,8 @@ func (s *Server) handleAdminEnvDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	key := strings.TrimSpace(r.PathValue("key"))
 	if err := s.store.DeleteUserEnvVar(r.Context(), target.ID, key); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.renderAdminUserError(w, r, http.StatusNotFound, target.ID, "env.error.key_not_found")
-			return
-		}
-		s.renderAdminUserError(w, r, http.StatusInternalServerError, target.ID, "env.error.delete_failed")
+		status, errorKey := storeDeleteError(err, "env.error.key_not_found", "env.error.delete_failed")
+		s.renderAdminUserError(w, r, status, target.ID, errorKey)
 		return
 	}
 	_ = s.audit(r.Context(), actor.UserID, "user_env_delete", target.ID, target.Username, "key="+key+"; by=admin")
