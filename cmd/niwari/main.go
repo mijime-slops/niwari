@@ -52,8 +52,7 @@ func run() error {
 	}
 }
 
-func serve(cfg config.Config) error {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+func registerServeFlags(fs *flag.FlagSet, cfg *config.Config) {
 	fs.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "listen address")
 	fs.StringVar(&cfg.DBPath, "db", cfg.DBPath, "SQLite database path")
 	fs.StringVar(&cfg.BaseURL, "base-url", cfg.BaseURL, "external base URL")
@@ -69,50 +68,36 @@ func serve(cfg config.Config) error {
 	fs.StringVar(&cfg.NiwacListenAddr, "niwac-listen", cfg.NiwacListenAddr, "niwac secret proxy listen address")
 	fs.StringVar(&cfg.NiwacStateDir, "niwac-state-dir", cfg.NiwacStateDir, "niwac CA and token state directory")
 	fs.StringVar(&cfg.NiwacBin, "niwac-bin", cfg.NiwacBin, "host path of the niwac CLI mounted into containers")
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		return err
+}
+
+func detectNiwacBin(cfg *config.Config) {
+	if strings.TrimSpace(cfg.NiwacBin) != "" {
+		return
 	}
-	if err := config.LoadServices(&cfg); err != nil {
-		return err
-	}
-	if strings.TrimSpace(cfg.NiwacBin) == "" {
-		if exe, err := os.Executable(); err == nil {
-			candidate := filepath.Join(filepath.Dir(exe), "niwac")
-			if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
-				cfg.NiwacBin = candidate
-			}
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), "niwac")
+		if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
+			cfg.NiwacBin = candidate
 		}
 	}
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if strings.TrimSpace(os.Getenv("NIWARI_OTARI_PROXY_ADDR")) != "" {
-		logger.Warn("NIWARI_OTARI_PROXY_ADDR is no longer used: the Otari dashboard is now the /otari service on the main port; remove the variable and the second tailscale serve entry")
-	}
-	// Telemetry is opt-in through OTEL_EXPORTER_OTLP_ENDPOINT. A failure to
-	// set it up must never keep the gateway from serving, so fall back to the
-	// disabled (no-op) setup and keep going.
+}
+
+// initTelemetry configures optional telemetry and returns a shutdown closure.
+func initTelemetry(logger *slog.Logger) func() {
 	tel, err := telemetry.Init(context.Background(), logger)
 	if err != nil {
 		logger.Warn("telemetry initialization failed; continuing without instrumentation", "error", err)
 	}
-	defer func() {
+	return func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := tel.Shutdown(shutdownCtx); err != nil {
 			logger.Warn("telemetry shutdown failed", "error", err)
 		}
-	}()
-	db, err := store.Open(cfg.DBPath)
-	if err != nil {
-		return err
 	}
-	defer db.Close()
-	cipher, err := auth.LoadCipher(cfg.MasterKeyPath)
-	if err != nil {
-		return err
-	}
+}
+
+func seedConfiguredServices(ctx context.Context, db *store.DB, cfg config.Config) error {
 	for _, svc := range cfg.Services {
 		// Proxy services own no container and therefore no DB row; the
 		// services table tracks what may hold instances.
@@ -123,14 +108,17 @@ func serve(cfg config.Config) error {
 		if err != nil {
 			return err
 		}
-		if err := db.SeedService(context.Background(), store.Service{
+		if err := db.SeedService(ctx, store.Service{
 			ID: serviceID, Name: svc.Name, Image: svc.Image, Port: svc.Port,
 			IdleTimeoutSecond: int(svc.IdleTimeout.Seconds()), Enabled: svc.Enabled,
 		}); err != nil {
 			return err
 		}
 	}
-	rt := runtime.NewPodman(cfg.PodmanBin, "")
+	return nil
+}
+
+func newLLMProvider(cfg config.Config, db *store.DB, cipher *auth.Cipher, logger *slog.Logger) llmkey.Provider {
 	var keys llmkey.Provider = llmkey.Shared{Key: cfg.LLMAPIKey}
 	if cfg.LLMBackend == "otari" {
 		provisioner := llmkey.NewOtari(cfg, db, cipher, logger)
@@ -140,10 +128,13 @@ func serve(cfg config.Config) error {
 			keys = provisioner
 		}
 	}
-	m := manager.NewWithKeys(db, rt, cipher, cfg, keys, logger)
+	return keys
+}
+
+func startSecretProxy(cfg config.Config, db *store.DB, cipher *auth.Cipher, logger *slog.Logger) (*secretproxy.Service, error) {
 	secretCfg, err := secretproxy.LoadConfig(cfg.NiwacConfigPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	proxy, err := secretproxy.NewService(secretCfg, secretproxy.Options{
 		StateDir:      cfg.NiwacStateDir,
@@ -151,9 +142,70 @@ func serve(cfg config.Config) error {
 		AdvertiseHost: cfg.NiwacAdvertiseHost,
 	}, db, cipher, logger)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := proxy.Start(context.Background()); err != nil {
+		return nil, err
+	}
+	return proxy, nil
+}
+
+func startSessionCleanup(ctx context.Context, db *store.DB, logger *slog.Logger) {
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := db.Cleanup(ctx); err != nil {
+					logger.Warn("session cleanup failed", "error", err)
+				}
+			}
+		}
+	}()
+}
+
+func serve(cfg config.Config) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	registerServeFlags(fs, &cfg)
+	if err := fs.Parse(os.Args[2:]); err != nil {
+		return err
+	}
+	if err := config.LoadServices(&cfg); err != nil {
+		return err
+	}
+	detectNiwacBin(&cfg)
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if strings.TrimSpace(os.Getenv("NIWARI_OTARI_PROXY_ADDR")) != "" {
+		logger.Warn("NIWARI_OTARI_PROXY_ADDR is no longer used: the Otari dashboard is now the /otari service on the main port; remove the variable and the second tailscale serve entry")
+	}
+	// Telemetry is opt-in through OTEL_EXPORTER_OTLP_ENDPOINT. A failure to
+	// set it up must never keep the gateway from serving, so fall back to the
+	// disabled (no-op) setup and keep going.
+	shutdownTelemetry := initTelemetry(logger)
+	defer shutdownTelemetry()
+	db, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	cipher, err := auth.LoadCipher(cfg.MasterKeyPath)
+	if err != nil {
+		return err
+	}
+	if err := seedConfiguredServices(context.Background(), db, cfg); err != nil {
+		return err
+	}
+	rt := runtime.NewPodman(cfg.PodmanBin, "")
+	keys := newLLMProvider(cfg, db, cipher, logger)
+	m := manager.NewWithKeys(db, rt, cipher, cfg, keys, logger)
+	proxy, err := startSecretProxy(cfg, db, cipher, logger)
+	if err != nil {
 		return err
 	}
 	defer func() {
@@ -174,20 +226,7 @@ func serve(cfg config.Config) error {
 	defer stop()
 	go m.RunIdleReaper(ctx)
 	go m.RunStoppedRetention(ctx)
-	go func() {
-		ticker := time.NewTicker(time.Hour)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if err := db.Cleanup(ctx); err != nil {
-					logger.Warn("session cleanup failed", "error", err)
-				}
-			}
-		}
-	}()
+	startSessionCleanup(ctx, db, logger)
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
