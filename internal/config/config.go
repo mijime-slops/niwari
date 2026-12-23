@@ -272,6 +272,28 @@ func DataDir() string {
 }
 
 func (c Config) Validate() error {
+	if err := validateCorePaths(c); err != nil {
+		return err
+	}
+	if err := validateLLM(c); err != nil {
+		return err
+	}
+	if err := validateOtari(c); err != nil {
+		return err
+	}
+	if err := validateRuntimeLimits(c); err != nil {
+		return err
+	}
+	if err := validateDeploy(c); err != nil {
+		return err
+	}
+	if err := validateWebAuthn(c); err != nil {
+		return err
+	}
+	return validateServices(c.Services)
+}
+
+func validateCorePaths(c Config) error {
 	if c.ListenAddr == "" {
 		return fmt.Errorf("listen address is empty")
 	}
@@ -293,6 +315,10 @@ func (c Config) Validate() error {
 			return fmt.Errorf("shared directory must be an absolute path without line breaks")
 		}
 	}
+	return nil
+}
+
+func validateLLM(c Config) error {
 	if c.LLMBackend == "opencode-go" && (strings.TrimSpace(c.LLMModel) == "" || len(c.LLMModels) == 0) {
 		return fmt.Errorf("LLM backend \"opencode-go\" requires explicit models; set NIWARI_LLM_MODEL and NIWARI_LLM_MODELS")
 	}
@@ -300,36 +326,8 @@ func (c Config) Validate() error {
 		return fmt.Errorf("LLM network name must match %s", networkNamePattern.String())
 	}
 	if c.LLMBaseURL != "" {
-		llmURL, err := url.Parse(c.LLMBaseURL)
-		if err != nil || llmURL.Host == "" || (llmURL.Scheme != "http" && llmURL.Scheme != "https") {
-			return fmt.Errorf("LLM base URL must be an absolute http or https URL")
-		}
-		if llmURL.RawQuery != "" || llmURL.Fragment != "" {
-			return fmt.Errorf("LLM base URL must not contain a query or fragment")
-		}
-		if c.LLMKeyMode == "shared" && strings.TrimSpace(c.LLMAPIKey) == "" {
-			return fmt.Errorf("LLM API key is required when LLM base URL is set in shared mode")
-		}
-		if strings.ContainsAny(c.LLMAPIKey, "\r\n") {
-			return fmt.Errorf("LLM API key must not contain line breaks")
-		}
-		if strings.TrimSpace(c.LLMModel) == "" || strings.ContainsAny(c.LLMModel, "\r\n") {
-			return fmt.Errorf("LLM model is required when LLM base URL is set")
-		}
-		if len(c.LLMModels) == 0 {
-			return fmt.Errorf("at least one LLM model is required when LLM base URL is set")
-		}
-		defaultIncluded := false
-		for _, model := range c.LLMModels {
-			if strings.TrimSpace(model) == "" || strings.ContainsAny(model, "\r\n") {
-				return fmt.Errorf("LLM model list contains an invalid model")
-			}
-			if model == c.LLMModel {
-				defaultIncluded = true
-			}
-		}
-		if !defaultIncluded {
-			return fmt.Errorf("default LLM model must be included in LLM model list")
+		if err := validateLLMBaseURL(c); err != nil {
+			return err
 		}
 	}
 	switch c.LLMKeyMode {
@@ -362,37 +360,81 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("LLM user budget reset must be calendar_day, calendar_week or calendar_month")
 	}
-	if c.LLMBackend == "otari" {
-		if !tenantPattern.MatchString(c.OtariTenant) {
-			return fmt.Errorf("Otari tenant must match %s", tenantPattern.String())
+	return nil
+}
+
+func validateLLMBaseURL(c Config) error {
+	llmURL, err := url.Parse(c.LLMBaseURL)
+	if err != nil || llmURL.Host == "" || (llmURL.Scheme != "http" && llmURL.Scheme != "https") {
+		return fmt.Errorf("LLM base URL must be an absolute http or https URL")
+	}
+	if llmURL.RawQuery != "" || llmURL.Fragment != "" {
+		return fmt.Errorf("LLM base URL must not contain a query or fragment")
+	}
+	if c.LLMKeyMode == "shared" && strings.TrimSpace(c.LLMAPIKey) == "" {
+		return fmt.Errorf("LLM API key is required when LLM base URL is set in shared mode")
+	}
+	if strings.ContainsAny(c.LLMAPIKey, "\r\n") {
+		return fmt.Errorf("LLM API key must not contain line breaks")
+	}
+	if strings.TrimSpace(c.LLMModel) == "" || strings.ContainsAny(c.LLMModel, "\r\n") {
+		return fmt.Errorf("LLM model is required when LLM base URL is set")
+	}
+	if len(c.LLMModels) == 0 {
+		return fmt.Errorf("at least one LLM model is required when LLM base URL is set")
+	}
+	defaultIncluded := false
+	for _, model := range c.LLMModels {
+		if strings.TrimSpace(model) == "" || strings.ContainsAny(model, "\r\n") {
+			return fmt.Errorf("LLM model list contains an invalid model")
 		}
-		if c.LLMKeyMode == "per-user" {
-			if c.LLMBaseURL == "" {
-				return fmt.Errorf("LLM base URL is required for per-user keys")
-			}
-			if strings.TrimSpace(c.OtariMasterKey) == "" || strings.ContainsAny(c.OtariMasterKey, "\r\n") {
-				return fmt.Errorf("Otari master key is required for per-user keys")
-			}
-			adminURL, err := url.Parse(c.EffectiveOtariAdminURL())
-			if err != nil || adminURL.Host == "" || (adminURL.Scheme != "http" && adminURL.Scheme != "https") {
-				return fmt.Errorf("Otari admin URL must be an absolute http or https URL")
-			}
-			if adminURL.RawQuery != "" || adminURL.Fragment != "" {
-				return fmt.Errorf("Otari admin URL must not contain a query or fragment")
-			}
-		}
-		if (strings.TrimSpace(c.OtariSigninEmail) == "") != (strings.TrimSpace(c.OtariSigninPass) == "") {
-			return fmt.Errorf("Otari sign-in email and password must be set together")
-		}
-		if strings.ContainsAny(c.OtariSigninEmail, "\r\n") || strings.ContainsAny(c.OtariSigninPass, "\r\n") {
-			return fmt.Errorf("Otari sign-in credentials must not contain line breaks")
-		}
-		for _, model := range c.OtariAllowedModels {
-			if strings.ContainsAny(model, "\r\n") {
-				return fmt.Errorf("Otari allowed model list contains an invalid entry")
-			}
+		if model == c.LLMModel {
+			defaultIncluded = true
 		}
 	}
+	if !defaultIncluded {
+		return fmt.Errorf("default LLM model must be included in LLM model list")
+	}
+	return nil
+}
+
+func validateOtari(c Config) error {
+	if c.LLMBackend != "otari" {
+		return nil
+	}
+	if !tenantPattern.MatchString(c.OtariTenant) {
+		return fmt.Errorf("Otari tenant must match %s", tenantPattern.String())
+	}
+	if c.LLMKeyMode == "per-user" {
+		if c.LLMBaseURL == "" {
+			return fmt.Errorf("LLM base URL is required for per-user keys")
+		}
+		if strings.TrimSpace(c.OtariMasterKey) == "" || strings.ContainsAny(c.OtariMasterKey, "\r\n") {
+			return fmt.Errorf("Otari master key is required for per-user keys")
+		}
+		adminURL, err := url.Parse(c.EffectiveOtariAdminURL())
+		if err != nil || adminURL.Host == "" || (adminURL.Scheme != "http" && adminURL.Scheme != "https") {
+			return fmt.Errorf("Otari admin URL must be an absolute http or https URL")
+		}
+		if adminURL.RawQuery != "" || adminURL.Fragment != "" {
+			return fmt.Errorf("Otari admin URL must not contain a query or fragment")
+		}
+	}
+	if (strings.TrimSpace(c.OtariSigninEmail) == "") != (strings.TrimSpace(c.OtariSigninPass) == "") {
+		return fmt.Errorf("Otari sign-in email and password must be set together")
+	}
+	if strings.ContainsAny(c.OtariSigninEmail, "\r\n") || strings.ContainsAny(c.OtariSigninPass, "\r\n") {
+		return fmt.Errorf("Otari sign-in credentials must not contain line breaks")
+	}
+	for _, model := range c.OtariAllowedModels {
+		if strings.ContainsAny(model, "\r\n") {
+			return fmt.Errorf("Otari allowed model list contains an invalid entry")
+		}
+	}
+	return nil
+}
+
+func validateRuntimeLimits(c Config) error {
 	if strings.ContainsAny(c.OpenCodeWorktreeDir, "\r\n") {
 		return fmt.Errorf("OpenCode worktree directory must not contain line breaks")
 	}
@@ -426,13 +468,7 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Memory) == "" || strings.TrimSpace(c.CPUs) == "" {
 		return fmt.Errorf("memory and CPU limits are required")
 	}
-	if err := validateDeploy(c); err != nil {
-		return err
-	}
-	if err := validateWebAuthn(c); err != nil {
-		return err
-	}
-	return validateServices(c.Services)
+	return nil
 }
 
 // DeployEnabled reports whether the host deploy agent integration is configured.
