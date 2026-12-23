@@ -287,7 +287,7 @@ func (s *Server) requireAnyPagePermission(permissions []string, next http.Handle
 	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
 		if !sessionCanAny(session, permissions...) {
-			s.log.Warn("permission denied", "user", session.User.Username, "user_id", session.UserID, "permissions", permissions, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r))
+			s.warnPermissionDenied(r, session, "permissions", permissions)
 			data := s.viewDataFor(r, session)
 			data.Error = s.tr(r, "error.permission_denied")
 			s.render(w, r, http.StatusForbidden, "error.html", data)
@@ -310,7 +310,7 @@ func (s *Server) requireAnyPermissionCSRF(permissions []string, next http.Handle
 	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
 		if !sessionCanAny(session, permissions...) {
-			s.log.Warn("permission denied", "user", session.User.Username, "user_id", session.UserID, "permissions", permissions, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r))
+			s.warnPermissionDenied(r, session, "permissions", permissions)
 			if wantsJSONError(r, session) {
 				writeJSONError(w, http.StatusForbidden, s.tr(r, "error.permission_denied"))
 				return
@@ -363,13 +363,21 @@ func (s *Server) rejectAPICSRF(w http.ResponseWriter, r *http.Request, session *
 	writeJSONError(w, http.StatusForbidden, s.tr(r, "error.csrf_invalid"))
 }
 
+func (s *Server) warnPermissionDenied(r *http.Request, session *store.Session, attr string, value any) {
+	s.log.Warn("permission denied", "user", session.User.Username, "user_id", session.UserID, attr, value, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r))
+}
+
+func (s *Server) rejectAPIPermission(w http.ResponseWriter, r *http.Request, session *store.Session, attr string, value any) {
+	s.warnPermissionDenied(r, session, attr, value)
+	writeJSONError(w, http.StatusForbidden, s.tr(r, "error.permission_denied"))
+}
+
 // requireAnyAPIPermission accepts if any one permission is present.
 func (s *Server) requireAnyAPIPermission(permissions []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
 		if !sessionCanAny(session, permissions...) {
-			s.log.Warn("permission denied", "user", session.User.Username, "user_id", session.UserID, "permissions", permissions, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r))
-			writeJSONError(w, http.StatusForbidden, s.tr(r, "error.permission_denied"))
+			s.rejectAPIPermission(w, r, session, "permissions", permissions)
 			return
 		}
 		next(w, r)

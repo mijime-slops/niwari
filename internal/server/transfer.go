@@ -36,8 +36,7 @@ func (s *Server) transferRoute(permission string, next http.HandlerFunc) http.Ha
 	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		session := sessionFrom(r)
 		if !sessionCan(session, permission) {
-			s.log.Warn("permission denied", "user", session.User.Username, "user_id", session.UserID, "permission", permission, "method", r.Method, "path", r.URL.Path, "remote", s.clientIP(r))
-			writeJSONError(w, http.StatusForbidden, s.tr(r, "error.permission_denied"))
+			s.rejectAPIPermission(w, r, session, "permission", permission)
 			return
 		}
 		if !s.csrfHeaderOK(r, session) {

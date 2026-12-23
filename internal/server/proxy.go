@@ -144,8 +144,11 @@ func (s *Server) trackedTransport(userID string) (*http.Transport, *connectionTr
 // proxy after service resolution. Detail contains only the method, path,
 // client address and result: no query string, headers, cookies or bodies.
 func (s *Server) recordProxyAccess(r *http.Request, session *store.Session, def config.ServiceDef, result string) {
-	detail := fmt.Sprintf("method=%s; path=%s; remote=%s; result=%s", r.Method, r.URL.Path, s.clientIP(r), result)
-	_ = s.access(r.Context(), session.UserID, "proxy_access", def.Name, def.Title, detail)
+	_ = s.access(r.Context(), session.UserID, "proxy_access", def.Name, def.Title, s.requestAccessDetail(r, result))
+}
+
+func (s *Server) requestAccessDetail(r *http.Request, result string) string {
+	return fmt.Sprintf("method=%s; path=%s; remote=%s; result=%s", r.Method, r.URL.Path, s.clientIP(r), result)
 }
 
 // recordProxyStreamOpen marks the start of a WebSocket or SSE stream. It is
