@@ -1,5 +1,9 @@
 # Niwari
 
+<p align="center">
+  <img src="internal/server/static/niwari-icon-512.png" alt="Niwari icon" width="112" height="112">
+</p>
+
 Niwari is a small, single-host Go gateway that keeps AI agents out of the host home directory and gives each user an isolated per-service work environment inside a tailnet.
 
 ## What it is and why
