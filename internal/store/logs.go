@@ -26,13 +26,17 @@ func (db *DB) AddAudit(ctx context.Context, log AuditLog) error {
 	return db.insertLog(ctx, "audit", "audit_logs", log.ID, log.UserID, log.Action, log.Target, log.TargetName, log.Detail, log.CreatedAt)
 }
 
-func (db *DB) ListAudit(ctx context.Context, limit int) ([]AuditLog, error) {
-	rows, err := db.conn.QueryContext(ctx, auditSelect+` ORDER BY a.created_at DESC LIMIT ?`, normalizeLimit(limit))
+func queryLogRows[T any](ctx context.Context, db *DB, query string, scan func(*sql.Rows) ([]T, error), args ...any) ([]T, error) {
+	rows, err := db.conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return db.scanAuditRows(rows)
+	return scan(rows)
+}
+
+func (db *DB) ListAudit(ctx context.Context, limit int) ([]AuditLog, error) {
+	return queryLogRows(ctx, db, auditSelect+` ORDER BY a.created_at DESC LIMIT ?`, db.scanAuditRows, normalizeLimit(limit))
 }
 
 // ListAuditByUser returns the entries one account is involved in: actions the
@@ -43,14 +47,9 @@ func (db *DB) ListAuditByUser(ctx context.Context, userID string, limit int) ([]
 	if userID == "" {
 		return nil, fmt.Errorf("ListAuditByUser: empty user ID")
 	}
-	rows, err := db.conn.QueryContext(ctx, auditSelect+`
+	return queryLogRows(ctx, db, auditSelect+`
 WHERE a.user_id=?1 OR a.target=?1 OR a.target IN (SELECT id FROM instances WHERE user_id=?1)
-ORDER BY a.created_at DESC LIMIT ?2`, userID, normalizeLimit(limit))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return db.scanAuditRows(rows)
+ORDER BY a.created_at DESC LIMIT ?2`, db.scanAuditRows, userID, normalizeLimit(limit))
 }
 
 // AddAccess records a successful or attempted request through the gateway.
@@ -61,12 +60,7 @@ func (db *DB) AddAccess(ctx context.Context, log AccessLog) error {
 // ListAccess returns the newest access-log rows. ActorName is resolved from
 // the users table at read time; legacy migrated rows keep their stored name.
 func (db *DB) ListAccess(ctx context.Context, limit int) ([]AccessLog, error) {
-	rows, err := db.conn.QueryContext(ctx, accessSelect+` ORDER BY a.created_at DESC LIMIT ?`, normalizeLimit(limit))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return db.scanAccessRows(rows)
+	return queryLogRows(ctx, db, accessSelect+` ORDER BY a.created_at DESC LIMIT ?`, db.scanAccessRows, normalizeLimit(limit))
 }
 
 func (db *DB) insertLog(ctx context.Context, kind, table, id, userID, action, target, targetName, detail string, createdAt int64) error {
