@@ -122,13 +122,6 @@ func (s *Server) respondDeployError(w http.ResponseWriter, r *http.Request, stat
 	s.render(w, r, status, "error.html", data)
 }
 
-func deployWriteJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
-
 func (s *Server) deployFlash(r *http.Request) string {
 	code := r.URL.Query().Get("flash")
 	key, ok := deployFlashTranslations[code]
@@ -271,7 +264,7 @@ func (s *Server) handleDeployStart(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.audit(r.Context(), actor.UserID, "deploy_start", job.ID, service+" / "+branch, job.ID)
 	if wantsDeployJSON(r) {
-		deployWriteJSON(w, http.StatusAccepted, job)
+		writeJSONValue(w, http.StatusAccepted, job)
 		return
 	}
 	http.Redirect(w, r, "/niwari/admin/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=deploy_started", http.StatusSeeOther)
@@ -309,10 +302,21 @@ func (s *Server) handleDeployRequestCreate(w http.ResponseWriter, r *http.Reques
 	}
 	_ = s.audit(r.Context(), session.UserID, "deploy_request_create", req.ID, service+" / "+branch, reason)
 	if wantsDeployJSON(r) {
-		deployWriteJSON(w, http.StatusCreated, req)
+		writeJSONValue(w, http.StatusCreated, req)
 		return
 	}
 	http.Redirect(w, r, "/niwari/home/deploy?flash=request_created", http.StatusSeeOther)
+}
+
+func (s *Server) respondDeployRequestError(w http.ResponseWriter, r *http.Request, err error, internalKey string) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		s.respondDeployError(w, r, http.StatusNotFound, s.tr(r, "deploy.error.request_not_found"))
+	case errors.Is(err, store.ErrConflict):
+		s.respondDeployError(w, r, http.StatusConflict, s.tr(r, "deploy.error.request_not_pending"))
+	default:
+		s.respondDeployError(w, r, http.StatusInternalServerError, s.tr(r, internalKey))
+	}
 }
 
 func (s *Server) handleDeployRequestApprove(w http.ResponseWriter, r *http.Request) {
@@ -320,14 +324,7 @@ func (s *Server) handleDeployRequestApprove(w http.ResponseWriter, r *http.Reque
 	id := r.PathValue("id")
 	claimed, err := s.store.ClaimDeployRequest(r.Context(), id, actor.UserID)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			s.respondDeployError(w, r, http.StatusNotFound, s.tr(r, "deploy.error.request_not_found"))
-		case errors.Is(err, store.ErrConflict):
-			s.respondDeployError(w, r, http.StatusConflict, s.tr(r, "deploy.error.request_not_pending"))
-		default:
-			s.respondDeployError(w, r, http.StatusInternalServerError, s.tr(r, "deploy.error.approve_failed"))
-		}
+		s.respondDeployRequestError(w, r, err, "deploy.error.approve_failed")
 		return
 	}
 	job, err := s.deployClient.Deploy(r.Context(), claimed.Service, claimed.Branch, actor.User.Username)
@@ -345,7 +342,7 @@ func (s *Server) handleDeployRequestApprove(w http.ResponseWriter, r *http.Reque
 	updated, _ := s.store.GetDeployRequest(r.Context(), id)
 	_ = s.audit(r.Context(), actor.UserID, "deploy_request_approve", id, claimed.Service+" / "+claimed.Branch, job.ID)
 	if wantsDeployJSON(r) {
-		deployWriteJSON(w, http.StatusOK, map[string]any{"request": updated, "job": job})
+		writeJSONValue(w, http.StatusOK, map[string]any{"request": updated, "job": job})
 		return
 	}
 	http.Redirect(w, r, "/niwari/admin/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=request_approved", http.StatusSeeOther)
@@ -356,19 +353,12 @@ func (s *Server) handleDeployRequestReject(w http.ResponseWriter, r *http.Reques
 	id := r.PathValue("id")
 	req, err := s.store.RejectDeployRequest(r.Context(), id, actor.UserID)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			s.respondDeployError(w, r, http.StatusNotFound, s.tr(r, "deploy.error.request_not_found"))
-		case errors.Is(err, store.ErrConflict):
-			s.respondDeployError(w, r, http.StatusConflict, s.tr(r, "deploy.error.request_not_pending"))
-		default:
-			s.respondDeployError(w, r, http.StatusInternalServerError, s.tr(r, "deploy.error.reject_failed"))
-		}
+		s.respondDeployRequestError(w, r, err, "deploy.error.reject_failed")
 		return
 	}
 	_ = s.audit(r.Context(), actor.UserID, "deploy_request_reject", req.ID, req.Service+" / "+req.Branch, "")
 	if wantsDeployJSON(r) {
-		deployWriteJSON(w, http.StatusOK, req)
+		writeJSONValue(w, http.StatusOK, req)
 		return
 	}
 	http.Redirect(w, r, "/niwari/admin/deploy?flash=request_rejected", http.StatusSeeOther)
@@ -394,7 +384,7 @@ func (s *Server) handleDeployRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.audit(r.Context(), actor.UserID, "deploy_rollback", job.ID, service, job.ID)
 	if wantsDeployJSON(r) {
-		deployWriteJSON(w, http.StatusAccepted, job)
+		writeJSONValue(w, http.StatusAccepted, job)
 		return
 	}
 	http.Redirect(w, r, "/niwari/admin/deploy/jobs/"+url.PathEscape(job.ID)+"?flash=rollback_started", http.StatusSeeOther)
@@ -414,7 +404,7 @@ func (s *Server) handleDeployAPIRequests(w http.ResponseWriter, r *http.Request)
 	if requests == nil {
 		requests = []store.DeployRequest{}
 	}
-	deployWriteJSON(w, http.StatusOK, map[string]any{"requests": requests})
+	writeJSONValue(w, http.StatusOK, map[string]any{"requests": requests})
 }
 
 func (s *Server) handleDeployAPIRequest(w http.ResponseWriter, r *http.Request) {
@@ -442,7 +432,7 @@ func (s *Server) handleDeployAPIRequest(w http.ResponseWriter, r *http.Request) 
 			response.Job = &job
 		}
 	}
-	deployWriteJSON(w, http.StatusOK, response)
+	writeJSONValue(w, http.StatusOK, response)
 }
 
 func (s *Server) handleDeployAPIJob(w http.ResponseWriter, r *http.Request) {
@@ -451,7 +441,7 @@ func (s *Server) handleDeployAPIJob(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, deployHTTPStatus(err), "get job failed: "+err.Error())
 		return
 	}
-	deployWriteJSON(w, http.StatusOK, job)
+	writeJSONValue(w, http.StatusOK, job)
 }
 
 func (s *Server) handleDeployAPIJobLogs(w http.ResponseWriter, r *http.Request) {
@@ -461,5 +451,5 @@ func (s *Server) handleDeployAPIJobLogs(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, deployHTTPStatus(err), "get job logs failed: "+err.Error())
 		return
 	}
-	deployWriteJSON(w, http.StatusOK, map[string]string{"job_id": id, "logs": logs})
+	writeJSONValue(w, http.StatusOK, map[string]string{"job_id": id, "logs": logs})
 }

@@ -122,10 +122,13 @@ func (s *Server) secretsData(r *http.Request) viewData {
 	return data
 }
 
-func (s *Server) renderSecretsError(w http.ResponseWriter, r *http.Request, status int, key string) {
-	data := s.secretsData(r)
+func (s *Server) renderDataError(w http.ResponseWriter, r *http.Request, status int, name string, data viewData, key string) {
 	data.Error = s.tr(r, key)
-	s.render(w, r, status, "secrets.html", data)
+	s.render(w, r, status, name, data)
+}
+
+func (s *Server) renderSecretsError(w http.ResponseWriter, r *http.Request, status int, key string) {
+	s.renderDataError(w, r, status, "secrets.html", s.secretsData(r), key)
 }
 
 func (s *Server) handleSecretsPage(w http.ResponseWriter, r *http.Request) {
@@ -147,9 +150,7 @@ func (s *Server) adminApprovalsData(r *http.Request) viewData {
 }
 
 func (s *Server) renderAdminApprovalsError(w http.ResponseWriter, r *http.Request, status int, key string) {
-	data := s.adminApprovalsData(r)
-	data.Error = s.tr(r, key)
-	s.render(w, r, status, "admin_approvals.html", data)
+	s.renderDataError(w, r, status, "admin_approvals.html", s.adminApprovalsData(r), key)
 }
 
 func (s *Server) handleAdminApprovals(w http.ResponseWriter, r *http.Request) {
@@ -373,9 +374,7 @@ func (s *Server) envData(r *http.Request) viewData {
 }
 
 func (s *Server) renderEnvError(w http.ResponseWriter, r *http.Request, status int, key string) {
-	data := s.envData(r)
-	data.Error = s.tr(r, key)
-	s.render(w, r, status, "env.html", data)
+	s.renderDataError(w, r, status, "env.html", s.envData(r), key)
 }
 
 func (s *Server) handleEnvPage(w http.ResponseWriter, r *http.Request) {

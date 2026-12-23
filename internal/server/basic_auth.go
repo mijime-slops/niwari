@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/config"
@@ -113,12 +112,7 @@ func (s *Server) sessionFromBasicAuth(r *http.Request) (*store.Session, string, 
 	if err != nil || token.UserID != user.ID {
 		return nil, "", store.ErrInvalidToken
 	}
-	nowTS := time.Now().Unix()
-	if token.LastUsedAt == 0 || nowTS-token.LastUsedAt >= 60 {
-		if err := s.store.TouchAPIToken(r.Context(), token.ID, nowTS); err != nil {
-			s.log.Warn("touch api token failed", "token", token.ID, "error", err)
-		}
-	}
+	s.touchAPIToken(r, token)
 	session := &store.Session{
 		ID: "basic_" + token.ID, UserID: user.ID, User: user,
 		AuthViaToken: true, AuthViaBasic: true, ExpiresAt: token.ExpiresAt,

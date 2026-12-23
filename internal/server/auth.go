@@ -70,17 +70,22 @@ func (s *Server) sessionFromToken(r *http.Request) (*store.Session, error) {
 	if err != nil || user.Status != auth.StatusActive {
 		return nil, store.ErrInvalidToken
 	}
+	s.touchAPIToken(r, token)
+	session := &store.Session{
+		ID: "api_" + token.ID, UserID: user.ID, User: user, AuthViaToken: true,
+	}
+	s.resolveAccess(r.Context(), session)
+	return session, nil
+}
+
+// touchAPIToken updates the token's last-used timestamp at most once a minute.
+func (s *Server) touchAPIToken(r *http.Request, token store.APIToken) {
 	nowTS := time.Now().Unix()
 	if token.LastUsedAt == 0 || nowTS-token.LastUsedAt >= 60 {
 		if err := s.store.TouchAPIToken(r.Context(), token.ID, nowTS); err != nil {
 			s.log.Warn("touch api token failed", "token", token.ID, "error", err)
 		}
 	}
-	session := &store.Session{
-		ID: "api_" + token.ID, UserID: user.ID, User: user, AuthViaToken: true,
-	}
-	s.resolveAccess(r.Context(), session)
-	return session, nil
 }
 
 // resolveViewAs loads the target of an admin's "view as" session. If the
