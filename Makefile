@@ -10,6 +10,8 @@ build:
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/niwari-cli ./cmd/niwari-cli
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/niwac ./cmd/niwac
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/niwamon ./cmd/niwamon
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/image-update ./cmd/image-update
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/otari-model-sync ./cmd/otari-model-sync
 
 test:
 	$(GO) test ./...

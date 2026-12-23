@@ -7,7 +7,7 @@ Keep changes consistent with Niwari's boundaries: single-host tailnet gateway, p
 Prerequisites: Linux, Go 1.26+ (tool versions pinned in `.mise.toml`; run `mise install` if using mise), optional Podman for integration tests, and `golangci-lint` + `lefthook` from mise.
 
 ```bash
-make build   # static bin/niwari, bin/niwac, bin/niwamon
+make build   # static bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon, bin/image-update, bin/otari-model-sync
 make hooks   # optional pre-commit/pre-push hooks
 make test    # go test ./...
 make lint    # golangci-lint run ./...

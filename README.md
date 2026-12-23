@@ -21,7 +21,7 @@ Niwari does not expose the host home, share files between users, let agents oper
 Prerequisites, images, host units, and verification are in [docs/setup.md](docs/setup.md).
 
 1. Prepare Linux with rootless Podman, Tailscale, Go 1.26+, `make`, and any images from [docs/setup.md](docs/setup.md#images).
-2. `make build` creates `bin/niwari`, `bin/niwari-cli`, `bin/niwac`, and `bin/niwamon`.
+2. `make build` creates `bin/niwari`, `bin/niwari-cli`, `bin/niwac`, `bin/niwamon`, `bin/image-update`, and `bin/otari-model-sync`.
 3. Create `~/.config/niwari/gateway.env` (0600) with at least:
    ```dotenv
    NIWARI_BASE_URL=https://niwari.example.ts.net:8443

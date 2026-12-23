@@ -18,8 +18,8 @@ Examples assume the checkout is `~/src/niwari` and `systemctl --user` runs as th
 | [`niwari-llm.network`](niwari-llm.network) | Shared Podman network (`niwari-llm`) connecting service containers to Otari by DNS name |
 | [`otari.container`](otari.container) | Podman Quadlet unit for Otari, API published on loopback |
 | [`niwari.service`](niwari.service) | systemd user service running `bin/niwari serve` with `gateway.env` |
-| [`otari-model-sync.py`](otari-model-sync.py), [`.service`](otari-model-sync.service), [`.timer`](otari-model-sync.timer) | Daily OpenCode Go contributor-model sync |
-| [`image-update.py`](image-update.py), [`.service`](image-update.service), [`.timer`](image-update.timer) | Weekly Otari/OpenCode/dsh image refresh with rollback |
+| [`cmd/otari-model-sync`](../cmd/otari-model-sync), [`.service`](otari-model-sync.service), [`.timer`](otari-model-sync.timer) | Daily OpenCode Go contributor-model sync (`bin/otari-model-sync`) |
+| [`cmd/image-update`](../cmd/image-update), [`.service`](image-update.service), [`.timer`](image-update.timer) | Weekly Otari/OpenCode/dsh image refresh with rollback (`bin/image-update`) |
 | [`dsh.Containerfile`](dsh.Containerfile) | DeepSeek Harness fork image (`localhost/dsh-web:local`) |
 | [`hermes.Containerfile`](hermes.Containerfile), [`hermes-entrypoint.sh`](hermes-entrypoint.sh), [`nginx-niwari.conf`](nginx-niwari.conf) | Official Hermes Agent image adapted for Niwari single sign-in |
 | [`opencode-dev.Containerfile`](opencode-dev.Containerfile) | Optional development image (`localhost/opencode-dev:local`) for self-hosting |

@@ -12,7 +12,7 @@ Requirements, builds, first-time setup, and host-side systemd user services, Pod
   loginctl show-user "$USER" -p Linger   # expect: Linger=yes
   ```
 - Tailscale connected, with permission to configure `tailscale serve` (`sudo` if not a Tailscale operator). Niwari is published only through Tailscale Serve and restricted by Tailscale ACLs.
-- Python 3 (optional sync/image-update scripts), Git, OpenSSL (tokens).
+- Git, OpenSSL (tokens).
 - Go toolchain visible to `niwamon.service` through `%h/.local/share/mise/shims` on `PATH`; otherwise extend `Environment=PATH=...` in its unit.
 - Built binaries (`make build`), local service images used (dsh, Hermes, optional opencode-dev), and `~/.config/niwari/gateway.env` (0600).
 
@@ -22,11 +22,13 @@ Module path `github.com/mijime-slops/niwari`.
 
 ```bash
 cd ~/src/niwari
-make build   # static, trimpath bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon via CGO_ENABLED=0
+make build   # static, trimpath bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon, bin/image-update, bin/otari-model-sync via CGO_ENABLED=0
 CGO_ENABLED=0 go build -trimpath -o bin/niwac ./cmd/niwac      # individually
 CGO_ENABLED=0 go build -trimpath -o bin/niwamon ./cmd/niwamon
 CGO_ENABLED=0 go build -trimpath -o bin/niwari-cli ./cmd/niwari-cli
 CGO_ENABLED=0 go build -trimpath -o bin/niwari ./cmd/niwari
+CGO_ENABLED=0 go build -trimpath -o bin/image-update ./cmd/image-update
+CGO_ENABLED=0 go build -trimpath -o bin/otari-model-sync ./cmd/otari-model-sync
 ```
 
 The `build =` command in `deploy/niwamon/services/niwari.toml.example` runs directly bypassing the Makefile, so it must set `CGO_ENABLED=0`, include `-trimpath` (so binaries do not embed host paths), and build all three, e.g. `["env","CGO_ENABLED=0","go","build","-trimpath","-o","bin/","./cmd/niwari","./cmd/niwamon","./cmd/niwac"]`. Including `./cmd/niwamon` lets it self-update after an idle deploy. Static binaries avoid host C-library dependencies.
@@ -157,13 +159,13 @@ systemctl --user daemon-reload && systemctl --user enable --now otari-model-sync
 systemctl --user list-timers otari-model-sync.timer
 ```
 
-[`deploy/otari-model-sync.py`](../deploy/otari-model-sync.py) behavior:
+[`otari-model-sync`](../cmd/otari-model-sync) behavior:
 
-- Enable every roster model whose id contains `contributor` on the OpenCode Go hosted provider; fill missing prices using the script defaults (`-free` suffix → $0/$0, otherwise an example $0.10/$0.20 per 1M; edit `FREE_PRICE`/`CONTRIBUTOR_PRICE` in the script to match your provider's current pricing; existing prices untouched). Free-tier ids are deliberately not managed: the upstream endpoint rejects them (410/400).
+- Enable every roster model whose id contains `contributor` on the OpenCode Go hosted provider; fill missing prices using the built-in defaults (`-free` suffix → $0/$0, otherwise an example $0.10/$0.20 per 1M; edit the constants in [`internal/modelsync/modelsync.go`](../internal/modelsync/modelsync.go) to match your provider's current pricing; existing prices untouched). Free-tier ids are deliberately not managed: the upstream endpoint rejects them (410/400).
 - Switch serving off for ids in `NIWARI_MODEL_SYNC_EXCLUDE` (`gateway.env`, comma-separated; e.g. older contributor model ids to retire).
 - Rewrite `NIWARI_LLM_MODELS` as operator non-matching models + sorted managed set; restart Niwari only if changed; no-op writes nothing.
 
-Check `journalctl --user -u otari-model-sync.service`, or plan with `python3 deploy/otari-model-sync.py --dry-run`. New upstream free/contributor models are picked up next run; retire unwanted ones via the exclude list. Provider name defaults to `OpenCode Go`, override with `NIWARI_MODEL_SYNC_PROVIDER`.
+Check `journalctl --user -u otari-model-sync.service`, or plan with `bin/otari-model-sync --dry-run`. New upstream free/contributor models are picked up next run; retire unwanted ones via the exclude list. Provider name defaults to `OpenCode Go`, override with `NIWARI_MODEL_SYNC_PROVIDER`.
 
 ## Image update timer
 
@@ -176,11 +178,11 @@ systemctl --user daemon-reload && systemctl --user enable --now image-update.tim
 systemctl --user list-timers image-update.timer
 ```
 
-Runs [`deploy/image-update.py`](../deploy/image-update.py) with optional `~/.config/niwari/image-update.env` (0600; unit uses `EnvironmentFile=-` so it may be absent): `OTARI_PIN` (image ref/digest; empty follows `:latest`), `OPENCODE_PIN` (release version/base image; empty latest), `DSH_PIN` (40-char fork commit; empty fork HEAD), `IMAGE_UPDATE_PRUNE=0` (skips cleanup of stale updater tags/unused OpenCode base tags/dangling images, enabled by default), plus optional `OTARI_HEALTH_URL`, `IMAGE_UPDATE_STATE_DIR`, `IMAGE_UPDATE_HEALTH_TIMEOUT`, `IMAGE_UPDATE_BUILD_TIMEOUT`, `IMAGE_UPDATE_PULL_TIMEOUT`, `DSH_FORK_REPO`, `PODMAN_BIN`, `SYSTEMCTL_BIN`, `GITHUB_TOKEN`.
+Runs [`bin/image-update`](../cmd/image-update) (source [`internal/imageupdate`](../internal/imageupdate)) with optional `~/.config/niwari/image-update.env` (0600; unit uses `EnvironmentFile=-` so it may be absent): `OTARI_PIN` (image ref/digest; empty follows `:latest`), `OPENCODE_PIN` (release version/base image; empty latest), `DSH_PIN` (40-char fork commit; empty fork HEAD), `IMAGE_UPDATE_PRUNE=0` (skips cleanup of stale updater tags/unused OpenCode base tags/dangling images, enabled by default), plus optional `OTARI_HEALTH_URL`, `IMAGE_UPDATE_STATE_DIR`, `IMAGE_UPDATE_HEALTH_TIMEOUT`, `IMAGE_UPDATE_BUILD_TIMEOUT`, `IMAGE_UPDATE_PULL_TIMEOUT`, `DSH_FORK_REPO`, `PODMAN_BIN`, `SYSTEMCTL_BIN`, `GITHUB_TOKEN`.
 
 ```mermaid
 flowchart TD
-  S[image-update.py run] --> O[Otari: pull pinned/latest to versioned tag]
+  S[image-update run] --> O[Otari: pull pinned/latest to versioned tag]
   O --> OC[Start temporary container + fresh volume on spare loopback port]
   OC --> OH{/api/v1/health 2xx?}
   OH -- yes --> OT[Re-point stable tag, restart otari.service, live health check]
@@ -200,9 +202,9 @@ Logs go to journald and `~/.local/state/niwari-image-update/` (`updates.log`, `r
 
 ```bash
 journalctl --user -u image-update.service
-deploy/image-update.py --dry-run
-deploy/image-update.py --service opencode --dry-run
-deploy/image-update.py --rollback opencode
+bin/image-update --dry-run
+bin/image-update --service opencode --dry-run
+bin/image-update --rollback opencode
 ```
 
 `--rollback <service>` restores the recorded previous image: repoints stable tag for OpenCode/dsh (takes effect next cold start); for Otari also restarts and health-checks. Versioned tags/state preserve the previous image until a later successful update prunes it.

@@ -30,7 +30,7 @@ Host prerequisites are in [setup.md](setup.md#requirements); examples assume the
 
 1. **Build**:
    ```bash
-   cd ~/src/niwari && make build   # static, trimpath bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon
+   cd ~/src/niwari && make build   # static, trimpath bin/niwari, bin/niwari-cli, bin/niwac, bin/niwamon, bin/image-update, bin/otari-model-sync
    ./bin/niwamon --help
    # or individually:
    CGO_ENABLED=0 go build -trimpath -o bin/niwamon ./cmd/niwamon
@@ -105,7 +105,7 @@ Host CLI: `./bin/niwamon deploy|unit|status|logs|jobs|services|audit|secret` wit
 
 | Location | Mode | Contents |
 |---|---|---|
-| `~/.config/niwari/gateway.env` | 0600 | `EnvironmentFile` for `niwari.service`: DB/BaseURL plus `NIWARI_LLM_API_KEY`, `NIWARI_OTARI_MASTER_KEY`, `NIWARI_OTARI_SIGNIN_PASSWORD`, etc.; `otari-model-sync.py` also reads it |
+| `~/.config/niwari/gateway.env` | 0600 | `EnvironmentFile` for `niwari.service`: DB/BaseURL plus `NIWARI_LLM_API_KEY`, `NIWARI_OTARI_MASTER_KEY`, `NIWARI_OTARI_SIGNIN_PASSWORD`, etc.; `otari-model-sync` also reads it |
 | `~/.config/niwari/services.toml` | 0600 | Service definitions; `env` may hold secrets, proxy `password_env` references gateway.env |
 | `~/.config/niwari/{niwari,otari}-admin.txt` | 0600 | Initial admin/operator records (not read by service) |
 | `~/.config/niwari/niwac.toml` | 0644 | `niwac` routes/passthrough (never values; safe to commit) |
@@ -120,4 +120,4 @@ Migrate in stages without breaking existing files/units:
 2. **Import (optional, later)**: `secret import-env --file ~/.config/niwari/gateway.env --prefix niwari/ [--dry-run]` copies values without changing `gateway.env`. Only simple single-line `KEY=VALUE` (`export`, quotes, comments supported) is handled; multi-line values or variable expansion require individual `secret set`.
 3. **Manifest**: set `env_file = "~/.local/share/niwamon/rendered/niwari.env"`, put non-secret values in `[env]` (including `NIWARI_DEPLOY_SOCKET`/`TOKEN_FILE`), and reference `gateway.env` variables through `[[secret]]`.
 4. **Drop-in switch**: copy `deploy/niwamon/niwari-env.dropin.conf` to `~/.config/systemd/user/niwari.service.d/10-deployer-env.conf`; run `systemctl --user daemon-reload`; next deploy/restart uses `rendered/niwari.env`. Deploy or `systemctl --user restart niwari.service`, verify `/healthz` and logs; on failure remove the drop-in and reload. After verification remove moved secrets from `gateway.env`.
-5. **Caveats**: `otari-model-sync.py` still reads `gateway.env` and rewrites `NIWARI_LLM_MODELS`; after full migration change its target to the secret store (`secret set ... niwari/NIWARI_LLM_MODELS` + redeploy) or update the script. Do not delete `gateway.env` before migration is complete. Container `env` in `services.toml` is a separate layer managed by Niwari.
+5. **Caveats**: `otari-model-sync` still reads `gateway.env` and rewrites `NIWARI_LLM_MODELS`; after full migration change its target to the secret store (`secret set ... niwari/NIWARI_LLM_MODELS` + redeploy) or update the tool. Do not delete `gateway.env` before migration is complete. Container `env` in `services.toml` is a separate layer managed by Niwari.

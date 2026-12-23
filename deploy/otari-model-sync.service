@@ -6,4 +6,4 @@ After=network-online.target otari.service
 [Service]
 Type=oneshot
 UMask=0077
-ExecStart=%h/src/niwari/deploy/otari-model-sync.py
+ExecStart=%h/src/niwari/bin/otari-model-sync

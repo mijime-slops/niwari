@@ -211,5 +211,5 @@ Host-only; no real services/units/secrets (temporary git repos, fake `systemctl`
 - **Restarting Niwari vs niwamon**: restarting Niwari doesn't affect jobs, but restarting `niwamon` during execution marks the job `interrupted` (no auto-resume/rollback). Idle self-update avoids this while active; it cannot see Niwari-side requests awaiting human approval.
 - **Logs**: job logs have no size limit; audit logs no rotation/signing.
 - **Approval UI polls/reloads**: no automatic update/notification (email etc.).
-- **Full `gateway.env` migration requires updating `otari-model-sync.py`** to write the `niwamon` secret store (or change target); container env in `services.toml` and secrets inside Otari's volume are outside the store.
+- **Full `gateway.env` migration requires updating `otari-model-sync`** to write the `niwamon` secret store (or change target); container env in `services.toml` and secrets inside Otari's volume are outside the store.
 - **Tailscale ACLs are deployment-specific**: restricting agents to Niwari must be configured in your tailnet.

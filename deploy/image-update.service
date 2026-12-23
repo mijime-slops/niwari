@@ -7,5 +7,5 @@ After=network-online.target
 Type=oneshot
 UMask=0077
 EnvironmentFile=-%h/.config/niwari/image-update.env
-ExecStart=%h/src/niwari/deploy/image-update.py
+ExecStart=%h/src/niwari/bin/image-update
 TimeoutStartSec=2h
