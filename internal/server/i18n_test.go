@@ -196,14 +196,12 @@ func TestLanguageNextPath(t *testing.T) {
 }
 
 func TestTranslationCatalogsAndTemplateKeys(t *testing.T) {
-	for key := range translations["ja"] {
-		if _, ok := translations["en"][key]; !ok {
-			t.Errorf("English catalog is missing %q", key)
-		}
-	}
-	for key := range translations["en"] {
-		if _, ok := translations["ja"][key]; !ok {
+	for key, entry := range translations {
+		if entry.ja == "" {
 			t.Errorf("Japanese catalog is missing %q", key)
+		}
+		if entry.en == "" {
+			t.Errorf("English catalog is missing %q", key)
 		}
 	}
 
@@ -214,11 +212,8 @@ func TestTranslationCatalogsAndTemplateKeys(t *testing.T) {
 		"status.running", "status.stopped", "status.failed",
 		"status.provisioning", "status.missing", "status.ready",
 	} {
-		if _, ok := translations["ja"][key]; !ok {
-			t.Errorf("dynamic key %q is missing from Japanese", key)
-		}
-		if _, ok := translations["en"][key]; !ok {
-			t.Errorf("dynamic key %q is missing from English", key)
+		if entry, ok := translations[key]; !ok || entry.ja == "" || entry.en == "" {
+			t.Errorf("dynamic key %q is missing from a catalog: %+v", key, entry)
 		}
 	}
 
@@ -229,20 +224,14 @@ func TestTranslationCatalogsAndTemplateKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, match := range templateKey.FindAllStringSubmatch(string(raw), -1) {
-			if _, ok := translations["ja"][match[1]]; !ok {
-				t.Errorf("%s uses missing Japanese key %q", name, match[1])
-			}
-			if _, ok := translations["en"][match[1]]; !ok {
-				t.Errorf("%s uses missing English key %q", name, match[1])
+			if entry, ok := translations[match[1]]; !ok || entry.ja == "" || entry.en == "" {
+				t.Errorf("%s uses missing key %q", name, match[1])
 			}
 		}
 	}
 	for _, match := range templateKey.FindAllStringSubmatch(controlPanelTemplate.Tree.Root.String(), -1) {
-		if _, ok := translations["ja"][match[1]]; !ok {
-			t.Errorf("control panel uses missing Japanese key %q", match[1])
-		}
-		if _, ok := translations["en"][match[1]]; !ok {
-			t.Errorf("control panel uses missing English key %q", match[1])
+		if entry, ok := translations[match[1]]; !ok || entry.ja == "" || entry.en == "" {
+			t.Errorf("control panel uses missing key %q", match[1])
 		}
 	}
 }
