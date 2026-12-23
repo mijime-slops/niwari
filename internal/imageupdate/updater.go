@@ -304,6 +304,17 @@ func (a *app) pruneTags(run *runner, cfg *config, service string, st *state, kee
 	return nil
 }
 
+func (a *app) restartOtariAndCheck(run *runner, cfg *config) error {
+	if err := a.restartUnit(run, cfg, "otari.service"); err != nil {
+		return err
+	}
+	healthTimeout, err := cfg.healthTimeout()
+	if err != nil {
+		return err
+	}
+	return a.waitHTTP(cfg.otariHealth(), time.Duration(healthTimeout)*time.Second, http.MethodGet, nil)
+}
+
 func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error) {
 	service := "otari"
 	pin := strings.TrimSpace(cfg.get("OTARI_PIN", ""))
@@ -426,18 +437,7 @@ func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error)
 		UpdatedAt: a.nowISO(),
 	}
 
-	restartAndCheck := func() error {
-		if err := a.restartUnit(run, cfg, "otari.service"); err != nil {
-			return err
-		}
-		healthTimeout, err := cfg.healthTimeout()
-		if err != nil {
-			return err
-		}
-		return a.waitHTTP(cfg.otariHealth(), time.Duration(healthTimeout)*time.Second, http.MethodGet, nil)
-	}
-
-	if healthErr := restartAndCheck(); healthErr != nil {
+	if healthErr := a.restartOtariAndCheck(run, cfg); healthErr != nil {
 		if !isUpdateError(healthErr) {
 			return nil, healthErr
 		}
@@ -447,7 +447,7 @@ func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error)
 		if err := a.tagImage(cfg, oldID, otariStable); err != nil {
 			return nil, err
 		}
-		if rollbackErr := restartAndCheck(); rollbackErr != nil {
+		if rollbackErr := a.restartOtariAndCheck(run, cfg); rollbackErr != nil {
 			if !isUpdateError(rollbackErr) {
 				return nil, rollbackErr
 			}
@@ -818,17 +818,7 @@ func (a *app) rollbackService(run *runner, cfg *config, st *state, service strin
 	}
 
 	if service == "otari" {
-		restartAndCheck := func() error {
-			if err := a.restartUnit(run, cfg, "otari.service"); err != nil {
-				return err
-			}
-			healthTimeout, err := cfg.healthTimeout()
-			if err != nil {
-				return err
-			}
-			return a.waitHTTP(cfg.otariHealth(), time.Duration(healthTimeout)*time.Second, http.MethodGet, nil)
-		}
-		if healthErr := restartAndCheck(); healthErr != nil {
+		if healthErr := a.restartOtariAndCheck(run, cfg); healthErr != nil {
 			if !isUpdateError(healthErr) {
 				return nil, healthErr
 			}
@@ -836,7 +826,7 @@ func (a *app) rollbackService(run *runner, cfg *config, st *state, service strin
 				if err := a.tagImage(cfg, oldID, stable); err != nil {
 					return nil, err
 				}
-				if restoreErr := restartAndCheck(); restoreErr != nil {
+				if restoreErr := a.restartOtariAndCheck(run, cfg); restoreErr != nil {
 					if !isUpdateError(restoreErr) {
 						return nil, restoreErr
 					}

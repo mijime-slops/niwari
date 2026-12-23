@@ -297,27 +297,30 @@ func (p *Podman) Delete(ctx context.Context, spec Spec) error {
 		return err
 	}
 	_ = p.Stop(ctx, spec.ContainerName)
-	if _, err := p.run(ctx, time.Minute, "rm", "--force", spec.ContainerName); err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 125 {
-			return fmt.Errorf("remove container: %w", err)
-		}
+	if err := p.removeIgnoringMissing(ctx, "container", "rm", "--force", spec.ContainerName); err != nil {
+		return err
 	}
-	if _, err := p.run(ctx, time.Minute, "network", "rm", "--force", spec.NetworkName); err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 125 {
-			return fmt.Errorf("remove network: %w", err)
-		}
+	if err := p.removeIgnoringMissing(ctx, "network", "network", "rm", "--force", spec.NetworkName); err != nil {
+		return err
 	}
-	if _, err := p.run(ctx, time.Minute, "volume", "rm", "--force", spec.VolumeName); err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 125 {
-			return fmt.Errorf("remove volume: %w", err)
-		}
+	if err := p.removeIgnoringMissing(ctx, "volume", "volume", "rm", "--force", spec.VolumeName); err != nil {
+		return err
 	}
 	if spec.Auth() == ServiceAuthToken && spec.ConfigDir != "" {
 		if err := os.RemoveAll(spec.ConfigDir); err != nil {
 			return fmt.Errorf("remove dsh config directory: %w", err)
+		}
+	}
+	return nil
+}
+
+// removeIgnoringMissing runs a podman delete command and treats exit code 125
+// (nothing to remove) as success, matching Podman's idempotent cleanup tools.
+func (p *Podman) removeIgnoringMissing(ctx context.Context, resource string, args ...string) error {
+	if _, err := p.run(ctx, time.Minute, args...); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 125 {
+			return fmt.Errorf("remove %s: %w", resource, err)
 		}
 	}
 	return nil

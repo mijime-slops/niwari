@@ -211,44 +211,60 @@ type logRecord struct {
 	Extra   []field
 }
 
+// jsonObjectWriter assembles a JSON object without HTML escaping and without
+// sorting keys, preserving field order for log and state records.
+type jsonObjectWriter struct {
+	buf   bytes.Buffer
+	first bool
+}
+
+func newJSONObjectWriter() *jsonObjectWriter {
+	w := &jsonObjectWriter{first: true}
+	w.buf.WriteByte('{')
+	return w
+}
+
+func (w *jsonObjectWriter) write(key string, value any) error {
+	if !w.first {
+		w.buf.WriteByte(',')
+	}
+	w.first = false
+	keyBytes, _ := json.Marshal(key)
+	w.buf.Write(keyBytes)
+	w.buf.WriteByte(':')
+	valueBytes, err := marshalNoEscape(value)
+	if err != nil {
+		return err
+	}
+	w.buf.Write(valueBytes)
+	return nil
+}
+
+func (w *jsonObjectWriter) finish() []byte {
+	w.buf.WriteByte('}')
+	return w.buf.Bytes()
+}
+
 func (r logRecord) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	buf.WriteByte('{')
-	first := true
-	write := func(key string, value any) error {
-		if !first {
-			buf.WriteByte(',')
-		}
-		first = false
-		keyBytes, _ := json.Marshal(key)
-		buf.Write(keyBytes)
-		buf.WriteByte(':')
-		valueBytes, err := marshalNoEscape(value)
-		if err != nil {
-			return err
-		}
-		buf.Write(valueBytes)
-		return nil
-	}
-	if err := write("time", r.Time); err != nil {
+	w := newJSONObjectWriter()
+	if err := w.write("time", r.Time); err != nil {
 		return nil, err
 	}
-	if err := write("service", r.Service); err != nil {
+	if err := w.write("service", r.Service); err != nil {
 		return nil, err
 	}
-	if err := write("status", r.Status); err != nil {
+	if err := w.write("status", r.Status); err != nil {
 		return nil, err
 	}
-	if err := write("message", r.Message); err != nil {
+	if err := w.write("message", r.Message); err != nil {
 		return nil, err
 	}
 	for _, extra := range r.Extra {
-		if err := write(extra.Key, extra.Value); err != nil {
+		if err := w.write(extra.Key, extra.Value); err != nil {
 			return nil, err
 		}
 	}
-	buf.WriteByte('}')
-	return buf.Bytes(), nil
+	return w.finish(), nil
 }
 
 type summary struct {
@@ -272,41 +288,23 @@ type serviceState struct {
 }
 
 func (s *serviceState) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	buf.WriteByte('{')
-	first := true
-	write := func(key string, value any) error {
-		if !first {
-			buf.WriteByte(',')
-		}
-		first = false
-		keyBytes, _ := json.Marshal(key)
-		buf.Write(keyBytes)
-		buf.WriteByte(':')
-		valueBytes, err := marshalNoEscape(value)
-		if err != nil {
-			return err
-		}
-		buf.Write(valueBytes)
-		return nil
-	}
+	w := newJSONObjectWriter()
 	if s.Current != nil {
-		if err := write("current", s.Current); err != nil {
+		if err := w.write("current", s.Current); err != nil {
 			return nil, err
 		}
 	}
 	if s.Previous != nil {
-		if err := write("previous", s.Previous); err != nil {
+		if err := w.write("previous", s.Previous); err != nil {
 			return nil, err
 		}
 	}
 	if s.RetainedTags != nil {
-		if err := write("retained_tags", s.RetainedTags); err != nil {
+		if err := w.write("retained_tags", s.RetainedTags); err != nil {
 			return nil, err
 		}
 	}
-	buf.WriteByte('}')
-	return buf.Bytes(), nil
+	return w.finish(), nil
 }
 
 type state struct {

@@ -544,26 +544,18 @@ func boolEnv(key string, fallback bool) bool {
 	}
 }
 
-func intEnv(key string, fallback int) int {
+func scanEnv[T interface{ ~int | ~float64 }](key string, fallback T) T {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
 		return fallback
 	}
-	var n int
+	var n T
 	if _, err := fmt.Sscan(v, &n); err != nil {
 		return fallback
 	}
 	return n
 }
 
-func floatEnv(key string, fallback float64) float64 {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return fallback
-	}
-	var f float64
-	if _, err := fmt.Sscan(v, &f); err != nil {
-		return fallback
-	}
-	return f
-}
+func intEnv(key string, fallback int) int { return scanEnv(key, fallback) }
+
+func floatEnv(key string, fallback float64) float64 { return scanEnv(key, fallback) }

@@ -595,6 +595,17 @@ func (e *Engine) finishJob(job *Job, status, errMsg string) {
 	})
 }
 
+func (e *Engine) failRepoStep(job *Job, m *Manifest, prev, step string, err error) {
+	e.logf(job.ID, "%s failed: %v", step, err)
+	restoreErr := e.restoreRepo(job, m, prev)
+	cause := fmt.Sprintf("%s failed: %v", step, err)
+	if restoreErr != nil {
+		cause += fmt.Sprintf("; repository restore failed: %v", restoreErr)
+	}
+	job.CommitAfter = e.gitHead(m.Repo)
+	e.finishJob(job, JobFailed, cause)
+}
+
 func (e *Engine) runDeploy(job Job, m *Manifest) {
 	job.Status = JobRunning
 	job.StartedAt = nowUnix()
@@ -619,14 +630,7 @@ func (e *Engine) runDeploy(job Job, m *Manifest) {
 		e.logf(job.ID, "test started")
 	}
 	if err := e.test(&job, m); err != nil {
-		e.logf(job.ID, "test failed: %v", err)
-		restoreErr := e.restoreRepo(&job, m, prev)
-		cause := fmt.Sprintf("test failed: %v", err)
-		if restoreErr != nil {
-			cause += fmt.Sprintf("; repository restore failed: %v", restoreErr)
-		}
-		job.CommitAfter = e.gitHead(m.Repo)
-		e.finishJob(&job, JobFailed, cause)
+		e.failRepoStep(&job, m, prev, "test", err)
 		return
 	}
 
@@ -634,28 +638,14 @@ func (e *Engine) runDeploy(job Job, m *Manifest) {
 	_ = e.saveJob(&job)
 	e.logf(job.ID, "build started")
 	if err := e.build(&job, m); err != nil {
-		e.logf(job.ID, "build failed: %v", err)
-		restoreErr := e.restoreRepo(&job, m, prev)
-		cause := fmt.Sprintf("build failed: %v", err)
-		if restoreErr != nil {
-			cause += fmt.Sprintf("; repository restore failed: %v", restoreErr)
-		}
-		job.CommitAfter = e.gitHead(m.Repo)
-		e.finishJob(&job, JobFailed, cause)
+		e.failRepoStep(&job, m, prev, "build", err)
 		return
 	}
 
 	job.Step = "inject"
 	_ = e.saveJob(&job)
 	if err := e.injectEnv(m, job.ID); err != nil {
-		e.logf(job.ID, "secret injection failed: %v", err)
-		restoreErr := e.restoreRepo(&job, m, prev)
-		cause := fmt.Sprintf("secret injection failed: %v", err)
-		if restoreErr != nil {
-			cause += fmt.Sprintf("; repository restore failed: %v", restoreErr)
-		}
-		job.CommitAfter = e.gitHead(m.Repo)
-		e.finishJob(&job, JobFailed, cause)
+		e.failRepoStep(&job, m, prev, "secret injection", err)
 		return
 	}
 

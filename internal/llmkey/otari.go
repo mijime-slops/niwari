@@ -397,9 +397,14 @@ func (o *Otari) KeyBudget(ctx context.Context, userID string) (KeyBudget, error)
 	return budget, nil
 }
 
-// doWithKey performs an Otari request authenticated with a user's API key
-// rather than the master key.
-func (o *Otari) doWithKey(ctx context.Context, method, path, key string, body, out any) (int, error) {
+func (o *Otari) do(ctx context.Context, method, path string, body, out any) (int, error) {
+	return o.request(ctx, method, path, o.masterKey, body, out, true, true)
+}
+
+// request performs an authenticated Otari call. The master-key path sets a
+// JSON content type and surfaces response body details on errors, while
+// user-key calls keep the legacy lighter behavior.
+func (o *Otari) request(ctx context.Context, method, path, key string, body, out any, setContentType, withDetail bool) (int, error) {
 	var reader io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
@@ -414,6 +419,9 @@ func (o *Otari) doWithKey(ctx context.Context, method, path, key string, body, o
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Accept", "application/json")
+	if setContentType && body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := o.client.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("otari %s %s: %w", method, path, err)
@@ -431,7 +439,23 @@ func (o *Otari) doWithKey(ctx context.Context, method, path, key string, body, o
 		}
 		return resp.StatusCode, nil
 	}
-	return resp.StatusCode, fmt.Errorf("otari %s %s: %s", method, path, resp.Status)
+	if !withDetail {
+		return resp.StatusCode, fmt.Errorf("otari %s %s: %s", method, path, resp.Status)
+	}
+	detail := strings.TrimSpace(string(payload))
+	if len(detail) > 512 {
+		detail = detail[:512]
+	}
+	if detail == "" {
+		return resp.StatusCode, fmt.Errorf("otari %s %s: %s", method, path, resp.Status)
+	}
+	return resp.StatusCode, fmt.Errorf("otari %s %s: %s: %s", method, path, resp.Status, detail)
+}
+
+// doWithKey performs an Otari request authenticated with a user's API key
+// rather than the master key.
+func (o *Otari) doWithKey(ctx context.Context, method, path, key string, body, out any) (int, error) {
+	return o.request(ctx, method, path, key, body, out, false, false)
 }
 
 // (the ceiling new keys inherit) and onto one key. The remote state is never
@@ -656,49 +680,4 @@ func (o *Otari) deleteRemote(ctx context.Context, path string) error {
 		return nil
 	}
 	return err
-}
-
-func (o *Otari) do(ctx context.Context, method, path string, body, out any) (int, error) {
-	var reader io.Reader
-	if body != nil {
-		payload, err := json.Marshal(body)
-		if err != nil {
-			return 0, fmt.Errorf("encode otari request: %w", err)
-		}
-		reader = bytes.NewReader(payload)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, o.baseURL+path, reader)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+o.masterKey)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := o.client.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("otari %s %s: %w", method, path, err)
-	}
-	defer resp.Body.Close()
-	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if readErr != nil {
-		return resp.StatusCode, fmt.Errorf("read otari response: %w", readErr)
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if out != nil && len(payload) > 0 {
-			if err := json.Unmarshal(payload, out); err != nil {
-				return resp.StatusCode, fmt.Errorf("decode otari response: %w", err)
-			}
-		}
-		return resp.StatusCode, nil
-	}
-	detail := strings.TrimSpace(string(payload))
-	if len(detail) > 512 {
-		detail = detail[:512]
-	}
-	if detail == "" {
-		return resp.StatusCode, fmt.Errorf("otari %s %s: %s", method, path, resp.Status)
-	}
-	return resp.StatusCode, fmt.Errorf("otari %s %s: %s: %s", method, path, resp.Status, detail)
 }
