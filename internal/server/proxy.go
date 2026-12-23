@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mijime-slops/niwari/internal/config"
+	"github.com/mijime-slops/niwari/internal/manager"
 	"github.com/mijime-slops/niwari/internal/store"
 	"github.com/mijime-slops/niwari/internal/telemetry"
 )
@@ -169,49 +170,9 @@ func proxyStreamKind(r *http.Request, trimmed string) string {
 
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r)
-	def, trimmed, matchedMount, reason := s.resolveService(r, session)
-	if reason != "" {
-		if session.AuthViaBasic {
-			s.auditBasicAccess(r, session, def, "rejected")
-		}
-		writeJSONError(w, http.StatusBadRequest, reason)
+	def, trimmed, matchedMount, ok := s.authorizeProxyRequest(w, r, session)
+	if !ok {
 		return
-	}
-	if def.Name == "" {
-		if session.AuthViaBasic {
-			s.auditBasicAccess(r, session, def, "no_default_service")
-			s.writeNoDefaultService(w, r, session)
-			return
-		}
-		writeJSONError(w, http.StatusNotFound, "no service is mounted here")
-		return
-	}
-	if !s.allowsService(session, def) {
-		if session.AuthViaBasic {
-			s.auditBasicAccess(r, session, def, "forbidden")
-		}
-		s.log.Warn("service permission denied", "user", session.User.Username, "user_id", session.UserID, "service", def.Name, "actor_roles", actorRoles(session), "method", r.Method, "path", r.URL.Path)
-		if isNavigation(r) && !session.AuthViaBasic {
-			data := s.viewDataFor(r, session)
-			data.Error = s.tr(r, "error.service_forbidden", def.Title)
-			s.render(w, r, http.StatusForbidden, "error.html", data)
-			return
-		}
-		writeJSONError(w, http.StatusForbidden, s.tr(r, "error.service_forbidden", def.Title))
-		return
-	}
-	if session.AuthViaBasic {
-		result := "allowed"
-		if !def.Enabled {
-			result = "service_disabled"
-		}
-		s.auditBasicAccess(r, session, def, result)
-	} else {
-		result := "allowed"
-		if !def.Enabled {
-			result = "service_disabled"
-		}
-		s.recordProxyAccess(r, session, def, result)
 	}
 	streamKind := proxyStreamKind(r, trimmed)
 	// Proxy services own no container; everything below is the per-instance
@@ -223,19 +184,64 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		s.handleServiceProxy(w, r, def, trimmed, matchedMount)
 		return
 	}
+	s.handleContainerProxy(w, r, session, def, trimmed, matchedMount, streamKind)
+}
+
+// authorizeProxyRequest resolves the service for a proxy request and applies
+// the access and permission gates. On denial it writes the response and
+// reports ok=false; allowed requests are audited here.
+func (s *Server) authorizeProxyRequest(w http.ResponseWriter, r *http.Request, session *store.Session) (config.ServiceDef, string, bool, bool) {
+	def, trimmed, matchedMount, reason := s.resolveService(r, session)
+	if reason != "" {
+		if session.AuthViaBasic {
+			s.auditBasicAccess(r, session, def, "rejected")
+		}
+		writeJSONError(w, http.StatusBadRequest, reason)
+		return def, trimmed, matchedMount, false
+	}
+	if def.Name == "" {
+		if session.AuthViaBasic {
+			s.auditBasicAccess(r, session, def, "no_default_service")
+			s.writeNoDefaultService(w, r, session)
+			return def, trimmed, matchedMount, false
+		}
+		writeJSONError(w, http.StatusNotFound, "no service is mounted here")
+		return def, trimmed, matchedMount, false
+	}
+	if !s.allowsService(session, def) {
+		if session.AuthViaBasic {
+			s.auditBasicAccess(r, session, def, "forbidden")
+		}
+		s.log.Warn("service permission denied", "user", session.User.Username, "user_id", session.UserID, "service", def.Name, "actor_roles", actorRoles(session), "method", r.Method, "path", r.URL.Path)
+		if isNavigation(r) && !session.AuthViaBasic {
+			data := s.viewDataFor(r, session)
+			data.Error = s.tr(r, "error.service_forbidden", def.Title)
+			s.render(w, r, http.StatusForbidden, "error.html", data)
+			return def, trimmed, matchedMount, false
+		}
+		writeJSONError(w, http.StatusForbidden, s.tr(r, "error.service_forbidden", def.Title))
+		return def, trimmed, matchedMount, false
+	}
+	result := "allowed"
+	if !def.Enabled {
+		result = "service_disabled"
+	}
+	if session.AuthViaBasic {
+		s.auditBasicAccess(r, session, def, result)
+	} else {
+		s.recordProxyAccess(r, session, def, result)
+	}
+	return def, trimmed, matchedMount, true
+}
+
+func (s *Server) handleContainerProxy(w http.ResponseWriter, r *http.Request, session *store.Session, def config.ServiceDef, trimmed string, matchedMount bool, streamKind string) {
 	trackActive := !isEventStream(trimmed)
 	// An admin viewing another user's containers proxies as that user.
 	proxyUser := effectiveUser(session)
 	lease, err := s.manager.Acquire(r.Context(), proxyUser.ID, def.Name, trackActive)
 	if err != nil {
 		s.log.Warn("acquire instance failed", "user", proxyUser.ID, "actor", session.UserID, "service", def.Name, "error", err)
-		if session.AuthViaBasic {
-			writeJSONError(w, http.StatusServiceUnavailable, s.tr(r, "error.service_start", def.Title))
-			return
-		}
-		data := s.viewDataFor(r, session)
-		data.Error = s.tr(r, "error.service_start", def.Title)
-		s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
+		s.writeProxyStartError(w, r, session, def)
 		return
 	}
 	defer lease.Release()
@@ -249,22 +255,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		// admin Stop is never blocked by it.
 		go s.touchWhileStreaming(r.Context(), lease.Instance.ID)
 	}
-	if def.Auth == config.ServiceAuthToken && r.Method == http.MethodGet && r.URL.Path == def.Path && r.URL.Query().Get("token") == "" && !hasLaunchCookie(r, def) {
-		token, tokenErr := lease.EnsureToken(r.Context())
-		if tokenErr != nil {
-			s.log.Warn("get launch token failed", "user", proxyUser.ID, "actor", session.UserID, "instance", lease.Instance.ID, "error", tokenErr)
-			if session.AuthViaBasic {
-				writeJSONError(w, http.StatusServiceUnavailable, s.tr(r, "error.service_start", def.Title))
-				return
-			}
-			data := s.viewDataFor(r, session)
-			data.Error = s.tr(r, "error.service_start", def.Title)
-			s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		http.Redirect(w, r, def.Path+"?token="+url.QueryEscape(token), http.StatusSeeOther)
+	if s.redirectTokenLaunch(w, r, session, def, lease) {
 		return
 	}
 	injectPanel := s.cfg.ControlPanel && !session.AuthViaBasic && r.Method == http.MethodGet && isNavigation(r)
@@ -276,24 +267,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			// under the Director version.
 			pr.Out.Host = pr.In.Host
 			s.filterCookies(pr.Out.Header, def)
-			pr.Out.Header.Del("Authorization")
-			pr.Out.Header.Del("X-CSRF-Token")
-			pr.Out.Header.Del(serviceHeader)
+			prepareProxyRequest(pr, injectPanel)
 			if def.Auth == config.ServiceAuthBasic {
 				pr.Out.SetBasicAuth(def.Name, lease.Password)
-			}
-			// Unlike the Director path, this does not append to a
-			// client-supplied X-Forwarded-For chain: the gateway is
-			// the edge, so the chain starts at the direct client.
-			pr.SetXForwarded()
-			// SetXForwarded derives the scheme from the direct
-			// connection, which is the local TLS terminator; keep
-			// honoring the forwarded scheme it reports, as before.
-			pr.Out.Header.Set("X-Forwarded-Proto", forwardedProto(pr.In))
-			if injectPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
-				// The panel is injected into HTML navigations, which needs
-				// the body uncompressed.
-				pr.Out.Header.Set("Accept-Encoding", "identity")
 			}
 		},
 		FlushInterval: -1,
@@ -306,16 +282,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		// The backend's own auth stays invisible to the outside.
 		resp.Header.Del("WWW-Authenticate")
-		// Root responses depend on the caller (header selection, per-user
-		// default root), so keep any cache honest about it.
-		if rootFallback {
-			resp.Header.Add("Vary", serviceHeader)
-			resp.Header.Add("Vary", "Cookie")
-		}
+		addProxyVary(resp, rootFallback)
 		filterSetCookie(resp.Header, def, s.cfg.CookieSecure || forwardedProto(r) == "https")
-		if resp.StatusCode == http.StatusSwitchingProtocols && session.ExpiresAt > 0 {
-			tracker.setDeadline(time.Unix(session.ExpiresAt, 0))
-		}
+		trackUpgradeDeadline(resp, session, tracker)
 		if def.Auth == config.ServiceAuthToken && resp.StatusCode == http.StatusUnauthorized && r.Method == http.MethodGet && r.URL.Path == def.Path {
 			token, tokenErr := lease.RefreshToken(r.Context())
 			if tokenErr != nil {
@@ -332,10 +301,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			resp.Header.Set("Cache-Control", "no-store")
 			resp.Header.Set("Referrer-Policy", "no-referrer")
 		}
-		scrubSecrets(resp, secrets)
-		if injectPanel {
-			injectControlPanel(resp, s.controlPanel(session, languageFrom(r)))
-		}
+		finishProxyResponse(resp, r, s, session, injectPanel, secrets)
 		return nil
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -343,6 +309,85 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		s.manager.Invalidate(lease.Instance.ID)
 		http.Error(w, def.Title+" backend is unavailable", http.StatusBadGateway)
 	}
+	serveReverseProxy(proxy, w, r, def, matchedMount)
+}
+
+// writeProxyStartError renders the shared service-start failure for Basic
+// auth API clients and browser sessions.
+func (s *Server) writeProxyStartError(w http.ResponseWriter, r *http.Request, session *store.Session, def config.ServiceDef) {
+	if session.AuthViaBasic {
+		writeJSONError(w, http.StatusServiceUnavailable, s.tr(r, "error.service_start", def.Title))
+		return
+	}
+	data := s.viewDataFor(r, session)
+	data.Error = s.tr(r, "error.service_start", def.Title)
+	s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
+}
+
+// redirectTokenLaunch starts a token service's launch-token exchange by
+// redirecting the browser to the mount path with the one-time token. It
+// reports true after writing the redirect or an error response.
+func (s *Server) redirectTokenLaunch(w http.ResponseWriter, r *http.Request, session *store.Session, def config.ServiceDef, lease *manager.Lease) bool {
+	if def.Auth != config.ServiceAuthToken || r.Method != http.MethodGet || r.URL.Path != def.Path || r.URL.Query().Get("token") != "" || hasLaunchCookie(r, def) {
+		return false
+	}
+	token, tokenErr := lease.EnsureToken(r.Context())
+	if tokenErr != nil {
+		s.log.Warn("get launch token failed", "user", effectiveUser(session).ID, "actor", session.UserID, "instance", lease.Instance.ID, "error", tokenErr)
+		s.writeProxyStartError(w, r, session, def)
+		return true
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(w, r, def.Path+"?token="+url.QueryEscape(token), http.StatusSeeOther)
+	return true
+}
+
+// prepareProxyRequest applies the gateway-edge request rewrite shared by the
+// container and proxy-service forwarding paths.
+func prepareProxyRequest(pr *httputil.ProxyRequest, injectPanel bool) {
+	// Gateway credentials (session, Bearer, or Basic app token) never reach
+	// the upstream; only a service's own injected credential does.
+	pr.Out.Header.Del("Authorization")
+	pr.Out.Header.Del("X-CSRF-Token")
+	pr.Out.Header.Del(serviceHeader)
+	// Unlike the Director path, this does not append to a client-supplied
+	// X-Forwarded-For chain: the gateway is the edge, so the chain starts at
+	// the direct client.
+	pr.SetXForwarded()
+	// SetXForwarded derives the scheme from the direct connection, which is
+	// the local TLS terminator; keep honoring the forwarded scheme it reports.
+	pr.Out.Header.Set("X-Forwarded-Proto", forwardedProto(pr.In))
+	if injectPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
+		// The panel is injected into HTML navigations, which needs the body
+		// uncompressed.
+		pr.Out.Header.Set("Accept-Encoding", "identity")
+	}
+}
+
+func addProxyVary(resp *http.Response, rootFallback bool) {
+	// Root responses depend on the caller (header selection, per-user default
+	// root), so keep any cache honest about it.
+	if rootFallback {
+		resp.Header.Add("Vary", serviceHeader)
+		resp.Header.Add("Vary", "Cookie")
+	}
+}
+
+func trackUpgradeDeadline(resp *http.Response, session *store.Session, tracker *connectionTracker) {
+	if resp.StatusCode == http.StatusSwitchingProtocols && session.ExpiresAt > 0 {
+		tracker.setDeadline(time.Unix(session.ExpiresAt, 0))
+	}
+}
+
+func finishProxyResponse(resp *http.Response, r *http.Request, s *Server, session *store.Session, injectPanel bool, secrets []string) {
+	scrubSecrets(resp, secrets)
+	if injectPanel {
+		injectControlPanel(resp, s.controlPanel(session, languageFrom(r)))
+	}
+}
+
+func serveReverseProxy(proxy *httputil.ReverseProxy, w http.ResponseWriter, r *http.Request, def config.ServiceDef, matchedMount bool) {
 	if matchedMount {
 		http.StripPrefix(def.StripPrefix(), proxy).ServeHTTP(w, r)
 		return
@@ -359,13 +404,7 @@ func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def 
 	session := sessionFrom(r)
 	if !def.Enabled {
 		s.log.Warn("disabled proxy service requested", "user", session.UserID, "service", def.Name)
-		if session.AuthViaBasic {
-			writeJSONError(w, http.StatusServiceUnavailable, s.tr(r, "error.service_start", def.Title))
-			return
-		}
-		data := s.viewDataFor(r, session)
-		data.Error = s.tr(r, "error.service_start", def.Title)
-		s.render(w, r, http.StatusServiceUnavailable, "error.html", data)
+		s.writeProxyStartError(w, r, session, def)
 		return
 	}
 	if def.OtariDashboard {
@@ -383,23 +422,9 @@ func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def 
 			// the gateway's public host.
 			pr.SetURL(target)
 			proxyCookies(pr.Out.Header)
-			// Gateway credentials (session, Bearer, or Basic app token) never
-			// reach the upstream; only a service's own injected credential does.
-			pr.Out.Header.Del("Authorization")
-			pr.Out.Header.Del("X-CSRF-Token")
-			pr.Out.Header.Del(serviceHeader)
+			prepareProxyRequest(pr, injectPanel)
 			if injectBasic {
 				pr.Out.SetBasicAuth(user, password)
-			}
-			pr.SetXForwarded()
-			// SetXForwarded derives the scheme from the direct connection,
-			// which is the local TLS terminator; keep honoring the scheme
-			// it reports, as everywhere else.
-			pr.Out.Header.Set("X-Forwarded-Proto", forwardedProto(pr.In))
-			if injectPanel && pr.In.Method == http.MethodGet && isNavigation(pr.In) {
-				// The panel is injected into HTML navigations, which needs
-				// the body uncompressed.
-				pr.Out.Header.Set("Accept-Encoding", "identity")
 			}
 		},
 		FlushInterval: -1,
@@ -416,30 +441,16 @@ func (s *Server) handleServiceProxy(w http.ResponseWriter, r *http.Request, def 
 		if injectBasic {
 			resp.Header.Del("WWW-Authenticate")
 		}
-		// Root responses depend on the caller (header selection, per-user
-		// default root), so keep any cache honest about it.
-		if rootFallback {
-			resp.Header.Add("Vary", serviceHeader)
-			resp.Header.Add("Vary", "Cookie")
-		}
-		if resp.StatusCode == http.StatusSwitchingProtocols && session.ExpiresAt > 0 {
-			tracker.setDeadline(time.Unix(session.ExpiresAt, 0))
-		}
-		scrubSecrets(resp, secrets)
-		if injectPanel {
-			injectControlPanel(resp, s.controlPanel(session, languageFrom(r)))
-		}
+		addProxyVary(resp, rootFallback)
+		trackUpgradeDeadline(resp, session, tracker)
+		finishProxyResponse(resp, r, s, session, injectPanel, secrets)
 		return nil
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Warn("proxy service error", "user", session.UserID, "service", def.Name, "error", err)
 		http.Error(w, def.Title+" upstream is unavailable", http.StatusBadGateway)
 	}
-	if matchedMount {
-		http.StripPrefix(def.StripPrefix(), proxy).ServeHTTP(w, r)
-		return
-	}
-	proxy.ServeHTTP(w, r)
+	serveReverseProxy(proxy, w, r, def, matchedMount)
 }
 
 // proxyResponseSecrets lists the values the gateway itself hands to a proxy
