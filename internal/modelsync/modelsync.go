@@ -171,10 +171,20 @@ func printUsage(w io.Writer, opts Options) {
 	_, _ = fmt.Fprintln(w, "  --dry-run            print the plan without writing anything")
 }
 
-func (a *app) run(envFile string, dryRun bool) error {
+type syncConfig struct {
+	envFile      string
+	base         string
+	master       string
+	provider     string
+	exclude      []string
+	current      []string
+	defaultModel string
+}
+
+func (a *app) loadSyncConfig(envFile string) (syncConfig, error) {
 	fromFile, err := parseEnvFile(envFile)
 	if err != nil {
-		return err
+		return syncConfig{}, err
 	}
 	cfg := func(name, fallback string) string {
 		if value := a.opts.Getenv(name); value != "" {
@@ -185,50 +195,53 @@ func (a *app) run(envFile string, dryRun bool) error {
 		}
 		return fallback
 	}
-
-	base := cfg("NIWARI_OTARI_ADMIN_URL", "")
-	if base == "" {
-		base = cfg("NIWARI_LLM_BASE_URL", "")
+	conf := syncConfig{
+		envFile:      envFile,
+		base:         cfg("NIWARI_OTARI_ADMIN_URL", ""),
+		master:       cfg("NIWARI_OTARI_MASTER_KEY", ""),
+		provider:     cfg("NIWARI_MODEL_SYNC_PROVIDER", defaultProvider),
+		exclude:      splitList(cfg("NIWARI_MODEL_SYNC_EXCLUDE", "")),
+		current:      splitList(cfg("NIWARI_LLM_MODELS", "")),
+		defaultModel: cfg("NIWARI_LLM_MODEL", ""),
 	}
-	master := cfg("NIWARI_OTARI_MASTER_KEY", "")
-	provider := cfg("NIWARI_MODEL_SYNC_PROVIDER", defaultProvider)
-	exclude := splitList(cfg("NIWARI_MODEL_SYNC_EXCLUDE", ""))
-	current := splitList(cfg("NIWARI_LLM_MODELS", ""))
-	defaultModel := cfg("NIWARI_LLM_MODEL", "")
-
-	if base == "" {
-		return errors.New("NIWARI_OTARI_ADMIN_URL (or NIWARI_LLM_BASE_URL) is not set")
+	if conf.base == "" {
+		conf.base = cfg("NIWARI_LLM_BASE_URL", "")
 	}
-	if master == "" {
-		return errors.New("NIWARI_OTARI_MASTER_KEY is not set")
+	if conf.base == "" {
+		return syncConfig{}, errors.New("NIWARI_OTARI_ADMIN_URL (or NIWARI_LLM_BASE_URL) is not set")
 	}
+	if conf.master == "" {
+		return syncConfig{}, errors.New("NIWARI_OTARI_MASTER_KEY is not set")
+	}
+	return conf, nil
+}
 
-	roster, err := a.api(base, master, http.MethodGet,
-		"/hosted-providers/"+pythonQuote(provider)+"/models", nil)
+func (a *app) fetchRosterRows(conf syncConfig) ([]row, error) {
+	roster, err := a.api(conf.base, conf.master, http.MethodGet,
+		"/hosted-providers/"+pythonQuote(conf.provider)+"/models", nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rows, ok := roster["data"].([]any)
 	if !ok {
 		encoded, _ := json.Marshal(roster)
-		return fmt.Errorf("unexpected roster response from otari: %s", firstRunes(string(encoded), 200))
-	}
-
-	excluded := make(map[string]bool, len(exclude))
-	for _, name := range exclude {
-		excluded[name] = true
+		return nil, fmt.Errorf("unexpected roster response from otari: %s", firstRunes(string(encoded), 200))
 	}
 	parsedRows := make([]row, 0, len(rows))
 	for _, item := range rows {
 		r, ok := item.(map[string]any)
 		if !ok {
-			return fmt.Errorf("unexpected roster row from otari: %v", item)
+			return nil, fmt.Errorf("unexpected roster row from otari: %v", item)
 		}
 		if _, ok := r["model"].(string); !ok {
-			return fmt.Errorf("unexpected roster row from otari: %v", r)
+			return nil, fmt.Errorf("unexpected roster row from otari: %v", r)
 		}
 		parsedRows = append(parsedRows, row(r))
 	}
+	return parsedRows, nil
+}
+
+func managedRosterRows(parsedRows []row, excluded map[string]bool) ([]row, []string) {
 	var managedRows []row
 	for _, r := range parsedRows {
 		name := modelName(r)
@@ -243,7 +256,10 @@ func (a *app) run(envFile string, dryRun bool) error {
 	for _, r := range managedRows {
 		managedIDs = append(managedIDs, modelName(r))
 	}
+	return managedRows, managedIDs
+}
 
+func buildModelSyncPlan(parsedRows, managedRows []row, excluded map[string]bool) []action {
 	var plan []action
 	for _, r := range managedRows {
 		if truthy(r["enabled"]) {
@@ -266,26 +282,20 @@ func (a *app) run(envFile string, dryRun bool) error {
 			plan = append(plan, action{name: "disable", row: r})
 		}
 	}
+	return plan
+}
 
+func nextModelList(current, managedIDs []string) []string {
 	newList := make([]string, 0, len(current)+len(managedIDs))
 	for _, name := range current {
 		if !isManaged(name) {
 			newList = append(newList, name)
 		}
 	}
-	newList = append(newList, managedIDs...)
-	envChanged := !equalStrings(newList, current)
+	return append(newList, managedIDs...)
+}
 
-	if envChanged && defaultModel != "" && !containsString(newList, defaultModel) {
-		return fmt.Errorf("refusing to drop the default model %s from NIWARI_LLM_MODELS", defaultModel)
-	}
-
-	if len(plan) == 0 && !envChanged {
-		_, _ = fmt.Fprintf(a.opts.Stdout, "model sync: no changes (managed: %s, excluded: %s)\n",
-			orNone(strings.Join(managedIDs, ", ")), orNone(strings.Join(exclude, ", ")))
-		return nil
-	}
-
+func (a *app) applyModelSyncPlan(conf syncConfig, plan []action, dryRun bool) error {
 	for _, entry := range plan {
 		body := apiBody{Enabled: entry.name == "enable"}
 		note := ""
@@ -300,16 +310,47 @@ func (a *app) run(envFile string, dryRun bool) error {
 			prefix = "[dry-run] "
 		}
 		_, _ = fmt.Fprintf(a.opts.Stdout, "model sync: %s%s %s on %s%s\n",
-			prefix, entry.name, modelName(entry.row), provider, note)
+			prefix, entry.name, modelName(entry.row), conf.provider, note)
 		if dryRun {
 			continue
 		}
-		path := "/hosted-providers/" + pythonQuote(provider) + "/models/" + modelID(entry.row)
-		if _, err := a.api(base, master, http.MethodPatch, path, body); err != nil {
+		path := "/hosted-providers/" + pythonQuote(conf.provider) + "/models/" + modelID(entry.row)
+		if _, err := a.api(conf.base, conf.master, http.MethodPatch, path, body); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
+func (a *app) run(envFile string, dryRun bool) error {
+	conf, err := a.loadSyncConfig(envFile)
+	if err != nil {
+		return err
+	}
+	parsedRows, err := a.fetchRosterRows(conf)
+	if err != nil {
+		return err
+	}
+	excluded := make(map[string]bool, len(conf.exclude))
+	for _, name := range conf.exclude {
+		excluded[name] = true
+	}
+	managedRows, managedIDs := managedRosterRows(parsedRows, excluded)
+	plan := buildModelSyncPlan(parsedRows, managedRows, excluded)
+	newList := nextModelList(conf.current, managedIDs)
+	envChanged := !equalStrings(newList, conf.current)
+
+	if envChanged && conf.defaultModel != "" && !containsString(newList, conf.defaultModel) {
+		return fmt.Errorf("refusing to drop the default model %s from NIWARI_LLM_MODELS", conf.defaultModel)
+	}
+	if len(plan) == 0 && !envChanged {
+		_, _ = fmt.Fprintf(a.opts.Stdout, "model sync: no changes (managed: %s, excluded: %s)\n",
+			orNone(strings.Join(managedIDs, ", ")), orNone(strings.Join(conf.exclude, ", ")))
+		return nil
+	}
+	if err := a.applyModelSyncPlan(conf, plan, dryRun); err != nil {
+		return err
+	}
 	if !envChanged {
 		if !dryRun {
 			_, _ = fmt.Fprintln(a.opts.Stdout, "model sync: roster updated, gateway.env unchanged")
@@ -326,7 +367,7 @@ func (a *app) run(envFile string, dryRun bool) error {
 	if dryRun {
 		return nil
 	}
-	if err := rewriteEnvLine(envFile, "NIWARI_LLM_MODELS", value); err != nil {
+	if err := rewriteEnvLine(conf.envFile, "NIWARI_LLM_MODELS", value); err != nil {
 		return err
 	}
 	return a.restartNiwari()
