@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+func versionOutcome(status string, from, to any, version string) *outcome {
+	return &outcome{status: status, fields: []field{
+		{Key: "from", Value: from},
+		{Key: "to", Value: to},
+		{Key: "version", Value: version},
+	}}
+}
+
 func (a *app) updateLocalImage(run *runner, cfg *config, st *state, service, stable, version, source string, spec buildSpec, preflight preflightFunc) (*outcome, error) {
 	entry := getService(st, service)
 	var oldCurrent *imageState
@@ -23,20 +31,12 @@ func (a *app) updateLocalImage(run *runner, cfg *config, st *state, service, sta
 	if run.dryRun {
 		run.info(fmt.Sprintf("would build %s as a candidate, preflight it and promote to %s (current image %s)",
 			source, stable, idOrNone(oldID)), service)
-		return &outcome{status: "planned", fields: []field{
-			{Key: "from", Value: nullableID(oldID)},
-			{Key: "to", Value: nil},
-			{Key: "version", Value: version},
-		}}, nil
+		return versionOutcome("planned", nullableID(oldID), nil, version), nil
 	}
 	if oldID != "" && oldCurrent != nil && oldCurrent.Version == version &&
 		oldCurrent.Source == source && oldCurrent.ImageID == oldID {
 		run.info(fmt.Sprintf("unchanged: %s is already installed as %s", version, shortID(oldID)), service)
-		return &outcome{status: "unchanged", fields: []field{
-			{Key: "from", Value: nullableID(oldID)},
-			{Key: "to", Value: oldID},
-			{Key: "version", Value: version},
-		}}, nil
+		return versionOutcome("unchanged", nullableID(oldID), oldID, version), nil
 	}
 
 	candidate, newID, err := a.buildLocalCandidate(run, cfg, service, stable, spec, preflight)
@@ -67,11 +67,7 @@ func (a *app) updateLocalImage(run *runner, cfg *config, st *state, service, sta
 			return nil, err
 		}
 		run.info(fmt.Sprintf("unchanged: rebuilt image is identical (%s)", shortID(newID)), service)
-		return &outcome{status: "unchanged", fields: []field{
-			{Key: "from", Value: nullableID(oldID)},
-			{Key: "to", Value: newID},
-			{Key: "version", Value: version},
-		}}, nil
+		return versionOutcome("unchanged", nullableID(oldID), newID, version), nil
 	}
 
 	newTag := stableBase(stable) + ":release-" + shortID(newID)
@@ -113,11 +109,7 @@ func (a *app) updateLocalImage(run *runner, cfg *config, st *state, service, sta
 	}
 	run.info(fmt.Sprintf("updated: %s -> %s (%s); running containers keep their current image, next cold start uses the new one",
 		shortIDOrNone(oldID), shortID(newID), version), service)
-	return &outcome{status: "updated", fields: []field{
-		{Key: "from", Value: nullableID(oldID)},
-		{Key: "to", Value: newID},
-		{Key: "version", Value: version},
-	}}, nil
+	return versionOutcome("updated", nullableID(oldID), newID, version), nil
 }
 
 // buildLocalCandidate builds a uniquely tagged candidate image, resolves its

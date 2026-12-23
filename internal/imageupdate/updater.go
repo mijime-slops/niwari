@@ -176,14 +176,13 @@ func Run(args []string, opts Options) int {
 	if len(services) == 0 {
 		services = []string{"otari", "opencode", "dsh"}
 	}
-	if *force && contains(services, "opencode") {
-		if entry := getService(st, "opencode"); entry != nil && entry.Current != nil {
-			entry.Current.Version = ""
-		}
-	}
-	if *force && contains(services, "dsh") {
-		if entry := getService(st, "dsh"); entry != nil && entry.Current != nil {
-			entry.Current.Version = ""
+	if *force {
+		for _, service := range []string{"opencode", "dsh"} {
+			if contains(services, service) {
+				if entry := getService(st, service); entry != nil && entry.Current != nil {
+					entry.Current.Version = ""
+				}
+			}
 		}
 	}
 
