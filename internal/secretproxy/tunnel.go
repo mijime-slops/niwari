@@ -204,87 +204,84 @@ func relayTunnel(client net.Conn, clientReader io.Reader, upstream net.Conn) {
 	wg.Wait()
 }
 
-func (s *Service) handleTunnelRequest(ctx context.Context, w io.Writer, req *http.Request, userID, host, port, connectTarget string, routes []Route) bool {
-	method := strings.ToUpper(req.Method)
-	rawPath := req.URL.Path
-	if rawPath == "" {
-		rawPath = "/"
+func tunnelAuditDetail(route Route, method, path string, status int, reason string) string {
+	detail := fmt.Sprintf("secret=%s; method=%s; path=%s; status=%d", sanitizeDetail(route.Secret), method, path, status)
+	if reason != "" {
+		detail += "; reason=" + reason
 	}
-	path := sanitizeDetail(rawPath)
+	return detail
+}
+
+// resolveTunnelRoute validates the tunneled request path and finds the first
+// matching route and method. Denials audit and write a 403 response.
+func (s *Service) resolveTunnelRoute(ctx context.Context, w io.Writer, userID, connectTarget, method, rawPath, path string, routes []Route) (Route, bool) {
 	if !validRequestPath(rawPath) {
 		s.audit(ctx, userID, "secret_proxy_denied", connectTarget, connectTarget, fmt.Sprintf("method=%s; path=%s; status=403; reason=invalid_path", method, path))
 		_ = writeSimple(w, http.StatusForbidden, "niwac: request denied")
-		return true
+		return Route{}, false
 	}
-	var matched *Route
-	for i := range routes {
-		route := &routes[i]
+	for _, route := range routes {
 		if route.MatchPath(rawPath) && route.MatchMethod(method) {
-			matched = route
-			break
+			return route, true
 		}
 	}
-	if matched == nil {
-		s.audit(ctx, userID, "secret_proxy_denied", connectTarget, connectTarget, fmt.Sprintf("method=%s; path=%s; status=403; reason=no_route", method, path))
-		_ = writeSimple(w, http.StatusForbidden, "niwac: request denied")
-		return true
-	}
-	route := *matched
-	auditDetail := func(status int, reason string) string {
-		detail := fmt.Sprintf("secret=%s; method=%s; path=%s; status=%d", sanitizeDetail(route.Secret), method, path, status)
-		if reason != "" {
-			detail += "; reason=" + reason
-		}
-		return detail
+	s.audit(ctx, userID, "secret_proxy_denied", connectTarget, connectTarget, fmt.Sprintf("method=%s; path=%s; status=403; reason=no_route", method, path))
+	_ = writeSimple(w, http.StatusForbidden, "niwac: request denied")
+	return Route{}, false
+}
+
+// injectTunnelSecret loads the route's secret, waits for approval when the
+// route asks for it, re-reads the secret after the wait, decrypts it and
+// renders the configured header injection. Denials audit and write the error.
+func (s *Service) injectTunnelSecret(ctx context.Context, w io.Writer, userID, connectTarget, method, path, rawPath string, route Route) (string, bool) {
+	deny := func(status int, reason, message string) (string, bool) {
+		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, tunnelAuditDetail(route, method, path, status, reason))
+		_ = writeSimple(w, status, message)
+		return "", false
 	}
 	if s.store == nil || s.cipher == nil {
-		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(http.StatusForbidden, "secret_unavailable"))
-		_ = writeSimple(w, http.StatusForbidden, "niwac: secret unavailable")
-		return true
+		return deny(http.StatusForbidden, "secret_unavailable", "niwac: secret unavailable")
 	}
 	secret, err := s.store.GetUserSecretValue(ctx, userID, route.Secret)
 	if err != nil || secret.Disabled {
-		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(http.StatusForbidden, "secret_unavailable"))
-		_ = writeSimple(w, http.StatusForbidden, "niwac: secret unavailable")
-		return true
+		return deny(http.StatusForbidden, "secret_unavailable", "niwac: secret unavailable")
 	}
-	approved, reason := s.waitForApproval(ctx, userID, route, method, req.URL.Path)
+	approved, reason := s.waitForApproval(ctx, userID, route, method, rawPath)
 	if !approved {
 		switch reason {
 		case "timeout":
-			s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(http.StatusGatewayTimeout, "approval_timeout"))
-			_ = writeSimple(w, http.StatusGatewayTimeout, "niwac: approval timed out")
+			return deny(http.StatusGatewayTimeout, "approval_timeout", "niwac: approval timed out")
 		case "canceled":
-			s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(499, "client_canceled"))
+			s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, tunnelAuditDetail(route, method, path, 499, "client_canceled"))
+			return "", false
 		default:
-			s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(http.StatusForbidden, "approval_denied"))
-			_ = writeSimple(w, http.StatusForbidden, "niwac: approval denied")
+			return deny(http.StatusForbidden, "approval_denied", "niwac: approval denied")
 		}
-		return true
 	}
 	// Reload after the wait: the secret may have been overwritten, disabled
 	// or deleted while the request was waiting for human approval.
 	secret, err = s.store.GetUserSecretValue(ctx, userID, route.Secret)
 	if err != nil || secret.Disabled {
-		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(http.StatusForbidden, "secret_unavailable"))
-		_ = writeSimple(w, http.StatusForbidden, "niwac: secret unavailable")
-		return true
+		return deny(http.StatusForbidden, "secret_unavailable", "niwac: secret unavailable")
 	}
 	plaintext, err := s.cipher.Decrypt(secret.ValueEnc)
 	if err != nil {
-		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(http.StatusInternalServerError, "secret_decrypt_failed"))
-		_ = writeSimple(w, http.StatusInternalServerError, "niwac: secret unavailable")
-		return true
+		return deny(http.StatusInternalServerError, "secret_decrypt_failed", "niwac: secret unavailable")
 	}
 	injected, err := route.Inject.Render(plaintext)
 	if err != nil {
 		// Never audit the rendered value or the template error detail: either
 		// could contain request-specific data. The rejected request gets the
 		// same generic response as a route denial.
-		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(http.StatusForbidden, "inject_failed"))
-		_ = writeSimple(w, http.StatusForbidden, "niwac: request denied")
-		return true
+		return deny(http.StatusForbidden, "inject_failed", "niwac: request denied")
 	}
+	return injected, true
+}
+
+// forwardInjectedTunnelRequest sends the tunneled request upstream with the
+// injected header and streams the response back. It returns true when the
+// connection must close afterwards.
+func (s *Service) forwardInjectedTunnelRequest(ctx context.Context, w io.Writer, req *http.Request, userID, connectTarget, method, path string, route Route, injected string) bool {
 	outReq := req.Clone(ctx)
 	outReq.RequestURI = ""
 	outReq.URL.Scheme = "https"
@@ -305,12 +302,12 @@ func (s *Service) handleTunnelRequest(ctx context.Context, w io.Writer, req *htt
 	resp, err := s.transport.RoundTrip(outReq)
 	if err != nil {
 		status := http.StatusBadGateway
-		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(status, "upstream_error"))
+		s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, tunnelAuditDetail(route, method, path, status, "upstream_error"))
 		_ = writeSimple(w, status, "niwac: upstream request failed")
 		return true
 	}
 	defer resp.Body.Close()
-	s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, auditDetail(resp.StatusCode, ""))
+	s.audit(ctx, userID, "secret_request", connectTarget, connectTarget, tunnelAuditDetail(route, method, path, resp.StatusCode, ""))
 	if resp.Close {
 		closeConn = true
 	}
@@ -329,6 +326,24 @@ func (s *Service) handleTunnelRequest(ctx context.Context, w io.Writer, req *htt
 		return true
 	}
 	return closeConn
+}
+
+func (s *Service) handleTunnelRequest(ctx context.Context, w io.Writer, req *http.Request, userID, host, port, connectTarget string, routes []Route) bool {
+	method := strings.ToUpper(req.Method)
+	rawPath := req.URL.Path
+	if rawPath == "" {
+		rawPath = "/"
+	}
+	path := sanitizeDetail(rawPath)
+	route, ok := s.resolveTunnelRoute(ctx, w, userID, connectTarget, method, rawPath, path, routes)
+	if !ok {
+		return true
+	}
+	injected, ok := s.injectTunnelSecret(ctx, w, userID, connectTarget, method, path, req.URL.Path, route)
+	if !ok {
+		return true
+	}
+	return s.forwardInjectedTunnelRequest(ctx, w, req, userID, connectTarget, method, path, route, injected)
 }
 
 type prefixConn struct {
