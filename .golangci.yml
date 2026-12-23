@@ -9,13 +9,19 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - dupl
     - errorlint
+    - gocyclo
     - misspell
     - nilerr
     - unconvert
     - usestdlibvars
     - wastedassign
   settings:
+    dupl:
+      threshold: 100
+    gocyclo:
+      min-complexity: 15
     errcheck:
       # Cleanup calls whose error cannot be acted on. Everything else is
       # still reported, so a checked error is never silently dropped.

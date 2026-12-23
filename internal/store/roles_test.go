@@ -42,38 +42,32 @@ func TestBuiltinRolesAreSeeded(t *testing.T) {
 	}
 }
 
-func TestRoleSeedingDoesNotRewriteExistingUsersOrMemberRole(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "gateway.db")
-	ctx := context.Background()
-	db, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminID, _ := auth.RandomToken(12)
-	memberID, _ := auth.RandomToken(12)
+func createRoleSeedingUsers(t *testing.T, ctx context.Context, db *DB) (adminID, memberID string) {
+	t.Helper()
+	adminID, _ = auth.RandomToken(12)
+	memberID, _ = auth.RandomToken(12)
 	if _, err := db.CreateUser(ctx, User{ID: adminID, Username: "root", Role: auth.RoleAdmin, Status: auth.StatusActive}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.CreateUser(ctx, User{ID: memberID, Username: "example", Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
 		t.Fatal(err)
 	}
+	return adminID, memberID
+}
+
+func customizeMemberRole(t *testing.T, ctx context.Context, db *DB) {
+	t.Helper()
 	roles := seededRoles(t, db)
 	member := roles["member"]
 	member.Permissions = []string{perms.ServiceOpen}
 	if _, err := db.UpdateRole(ctx, member); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+}
 
-	db, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	roles = seededRoles(t, db)
+func verifyRoleSeedingPreserved(t *testing.T, ctx context.Context, db *DB, adminID, memberID string) {
+	t.Helper()
+	roles := seededRoles(t, db)
 	if len(roles) != 2 {
 		t.Fatalf("roles after reopen = %+v", roles)
 	}
@@ -95,6 +89,28 @@ func TestRoleSeedingDoesNotRewriteExistingUsersOrMemberRole(t *testing.T) {
 	if len(assignments) != 0 {
 		t.Fatalf("seeding added assignments: %+v", assignments)
 	}
+}
+
+func TestRoleSeedingDoesNotRewriteExistingUsersOrMemberRole(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gateway.db")
+	ctx := context.Background()
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminID, memberID := createRoleSeedingUsers(t, ctx, db)
+	customizeMemberRole(t, ctx, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	verifyRoleSeedingPreserved(t, ctx, db, adminID, memberID)
 }
 
 func TestSaveUserAccessReplacesDefaultRolesAndOverrides(t *testing.T) {

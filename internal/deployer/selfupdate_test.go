@@ -235,11 +235,7 @@ func TestIdleSelfUpdateExecFailureKeepsProcessAndRetries(t *testing.T) {
 	if done := h.waitJob(h.operator, job.ID); done.Status != JobSucceeded {
 		t.Fatalf("first job = %+v", done)
 	}
-	select {
-	case <-calls:
-	case <-time.After(2 * time.Second):
-		t.Fatal("self-update was not attempted after the first job")
-	}
+	assertSelfUpdateCall(t, calls, "self-update was not attempted after the first job")
 
 	// The old process and its listener must still be usable after exec fails.
 	services, err := h.operator.ListServices(context.Background())
@@ -249,11 +245,7 @@ func TestIdleSelfUpdateExecFailureKeepsProcessAndRetries(t *testing.T) {
 	if _, err := h.operator.GetJob(context.Background(), job.ID); err != nil {
 		t.Fatalf("GetJob after failed exec: %v", err)
 	}
-	select {
-	case call := <-calls:
-		t.Fatalf("failed exec retried without a new idle transition: %+v", call)
-	case <-time.After(150 * time.Millisecond):
-	}
+	assertNoSelfUpdateCall(t, calls, 150*time.Millisecond, "failed exec retried without a new idle transition")
 
 	// A later idle transition retries because the failed attempt kept the old hash.
 	unitJob, err := h.operator.UnitOp(context.Background(), "svc", "svc.service", "status", "operator")
@@ -263,13 +255,27 @@ func TestIdleSelfUpdateExecFailureKeepsProcessAndRetries(t *testing.T) {
 	if done := h.waitJob(h.operator, unitJob.ID); done.Status != JobSucceeded {
 		t.Fatalf("unit job = %+v", done)
 	}
+	assertSelfUpdateCall(t, calls, "self-update was not retried after the next idle transition")
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("exec attempts = %d, want 2", got)
+	}
+}
+
+func assertSelfUpdateCall(t *testing.T, calls <-chan recordedExec, msg string) {
+	t.Helper()
 	select {
 	case <-calls:
 	case <-time.After(2 * time.Second):
-		t.Fatal("self-update was not retried after the next idle transition")
+		t.Fatal(msg)
 	}
-	if got := attempts.Load(); got != 2 {
-		t.Fatalf("exec attempts = %d, want 2", got)
+}
+
+func assertNoSelfUpdateCall(t *testing.T, calls <-chan recordedExec, wait time.Duration, msg string) {
+	t.Helper()
+	select {
+	case call := <-calls:
+		t.Fatalf("%s: %+v", msg, call)
+	case <-time.After(wait):
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/mijime-slops/niwari/internal/auth"
 	"github.com/mijime-slops/niwari/internal/ids"
+	"github.com/mijime-slops/niwari/internal/runtime"
 	"github.com/mijime-slops/niwari/internal/secretproxy"
 	"github.com/mijime-slops/niwari/internal/store"
 )
@@ -17,6 +18,37 @@ func TestSecretProxyAndInitialEnvInjectedIntoSpec(t *testing.T) {
 	// Coexist with the shared Podman network used to reach the LLM gateway.
 	m.cfg.LLMNetwork = "niwari-llm"
 
+	proxy := startTestSecretProxy(t, m, db)
+	ctx := context.Background()
+	alice, bob := seedSecretProxyUsers(t, ctx, db)
+	seedSecretProxyEnv(t, ctx, db, alice, bob)
+
+	lease, err := m.Acquire(ctx, alice, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	rt.mu.Lock()
+	spec := rt.lastSpec
+	rt.mu.Unlock()
+
+	wantURL := proxy.ClientURL(alice)
+	assertAliceProxyEnv(t, spec, wantURL)
+	assertAliceSpecShape(t, spec, proxy)
+
+	other, err := m.Acquire(ctx, bob, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Release()
+	rt.mu.Lock()
+	bobSpec := rt.lastSpec
+	rt.mu.Unlock()
+	assertBobProxyEnv(t, bobSpec, proxy, bob, wantURL)
+}
+
+func startTestSecretProxy(t *testing.T, m *Manager, db *store.DB) *secretproxy.Service {
+	t.Helper()
 	cfg, err := secretproxy.ParseConfig([]byte(`
 [[secrets]]
 name = "api_token"
@@ -42,13 +74,21 @@ approval = "once"
 	}
 	t.Cleanup(func() { _ = proxy.Close(context.Background()) })
 	m.SetSecretProxy(proxy)
+	return proxy
+}
 
-	ctx := context.Background()
+func seedSecretProxyUsers(t *testing.T, ctx context.Context, db *store.DB) (string, string) {
+	t.Helper()
 	alice := createTestUser(t, db)
 	bob, _ := ids.New("usr")
 	if _, err := db.CreateUser(ctx, store.User{ID: bob, Username: "bob", Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
 		t.Fatal(err)
 	}
+	return alice, bob
+}
+
+func seedSecretProxyEnv(t *testing.T, ctx context.Context, db *store.DB, alice, bob string) {
+	t.Helper()
 	for _, v := range []store.UserEnvVar{
 		{UserID: alice, Key: "GIT_AUTHOR_NAME", Value: "Alice Example", UpdatedBy: alice},
 		{UserID: alice, Key: "GIT_AUTHOR_EMAIL", Value: "alice@example.test", UpdatedBy: alice},
@@ -63,17 +103,10 @@ approval = "once"
 			t.Fatal(err)
 		}
 	}
+}
 
-	lease, err := m.Acquire(ctx, alice, "opencode", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lease.Release()
-	rt.mu.Lock()
-	spec := rt.lastSpec
-	rt.mu.Unlock()
-
-	wantURL := proxy.ClientURL(alice)
+func assertAliceProxyEnv(t *testing.T, spec runtime.Spec, wantURL string) {
+	t.Helper()
 	if wantURL == "" || !strings.Contains(wantURL, "host.containers.internal:") {
 		t.Fatalf("proxy URL = %q", wantURL)
 	}
@@ -96,13 +129,16 @@ approval = "once"
 	if spec.Env["no_proxy"] == "" || spec.Env["NO_PROXY"] == "" {
 		t.Fatal("loopback bypass is not set")
 	}
+}
+
+func assertAliceSpecShape(t *testing.T, spec runtime.Spec, proxy *secretproxy.Service) {
+	t.Helper()
 	if spec.NiwacBin != "/opt/niwari/bin/niwac" {
 		t.Fatalf("NiwacBin = %q", spec.NiwacBin)
 	}
 	if spec.LLMNetwork != "niwari-llm" {
 		t.Fatalf("LLMNetwork = %q, want niwari-llm", spec.LLMNetwork)
 	}
-
 	var caFileFound bool
 	for _, file := range spec.ConfigFiles {
 		if file.Target != secretproxy.CAContainerPath {
@@ -119,15 +155,10 @@ approval = "once"
 	if !caFileFound {
 		t.Fatalf("CA config file not present: %+v", spec.ConfigFiles)
 	}
+}
 
-	other, err := m.Acquire(ctx, bob, "opencode", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Release()
-	rt.mu.Lock()
-	bobSpec := rt.lastSpec
-	rt.mu.Unlock()
+func assertBobProxyEnv(t *testing.T, bobSpec runtime.Spec, proxy *secretproxy.Service, bob, wantURL string) {
+	t.Helper()
 	if bobSpec.Env["https_proxy"] == wantURL || bobSpec.Env["https_proxy"] != proxy.ClientURL(bob) {
 		t.Fatalf("proxy URLs are not per-user: alice=%q bob=%q", wantURL, bobSpec.Env["https_proxy"])
 	}

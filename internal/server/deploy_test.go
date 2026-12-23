@@ -232,14 +232,33 @@ func doJSONRequest(t *testing.T, client *http.Client, method, target, csrf, body
 	return resp, string(raw)
 }
 
-func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
-	fake := newFakeDeployer(t)
-	e := newDeployTestEnv(t, fake)
-	memberPass := "member password test 123"
-	memberID := addTestUser(t, e, "example", auth.RoleMember, memberPass)
-	adminClient := login(t, e, "admin", e.password)
-	memberClient := login(t, e, "example", memberPass)
+func requireDeployAudit(t *testing.T, e *testEnv, action, target, missing string) {
+	t.Helper()
+	entries, _ := e.db.ListAudit(context.Background(), 100)
+	for _, entry := range entries {
+		if entry.Action == action && entry.Target == target {
+			return
+		}
+	}
+	t.Fatal(missing)
+}
 
+func checkDeployAuditActions(t *testing.T, e *testEnv, wants ...string) {
+	t.Helper()
+	auditLogs, _ := e.db.ListAudit(context.Background(), 100)
+	seenAudit := map[string]bool{}
+	for _, entry := range auditLogs {
+		seenAudit[entry.Action] = true
+	}
+	for _, want := range wants {
+		if !seenAudit[want] {
+			t.Errorf("audit missing %s", want)
+		}
+	}
+}
+
+func checkMemberDeployPageAndRequestCreation(t *testing.T, e *testEnv, fake *fakeDeployer, memberClient *http.Client, memberID string) (string, string) {
+	t.Helper()
 	resp, body := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/home/deploy", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("member deploy page status = %d body=%s", resp.StatusCode, body)
@@ -285,19 +304,14 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if requests[0].Status != "pending" || requests[0].RequesterID != memberID {
 		t.Fatalf("request = %+v", requests[0])
 	}
-	auditLogs, _ := e.db.ListAudit(context.Background(), 100)
-	foundRequestAudit := false
-	for _, entry := range auditLogs {
-		if entry.Action == "deploy_request_create" && entry.Target == reqID {
-			foundRequestAudit = true
-		}
-	}
-	if !foundRequestAudit {
-		t.Fatal("deploy_request_create audit missing")
-	}
+	requireDeployAudit(t, e, "deploy_request_create", reqID, "deploy_request_create audit missing")
+	return memberCSRF, reqID
+}
 
+func checkMemberDeployAPI(t *testing.T, e *testEnv, memberClient *http.Client, reqID string) {
+	t.Helper()
 	// Member API: list and detail work for own requests.
-	resp, body = doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/deploy/api/requests", nil)
+	resp, body := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/deploy/api/requests", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("member api requests status = %d", resp.StatusCode)
 	}
@@ -315,7 +329,10 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("member job api status = %d", resp.StatusCode)
 	}
+}
 
+func checkAdminDeployPageAndApprovalCSRF(t *testing.T, e *testEnv, fake *fakeDeployer, adminClient *http.Client, reqID string) string {
+	t.Helper()
 	// Admin sees the pending request and approves it with CSRF.
 	resp, adminBody := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/admin/deploy", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(adminBody, reqID) || !strings.Contains(adminBody, "feature/x") {
@@ -326,7 +343,12 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden || len(fake.snapshotCalls()) != 0 {
 		t.Fatalf("approve without csrf status=%d calls=%v", resp.StatusCode, fake.snapshotCalls())
 	}
-	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+reqID+"/approve", url.Values{
+	return adminCSRF
+}
+
+func approveDeployAndVerify(t *testing.T, e *testEnv, fake *fakeDeployer, adminClient *http.Client, reqID, adminCSRF string) string {
+	t.Helper()
+	resp, _ := doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+reqID+"/approve", url.Values{
 		"csrf": {adminCSRF},
 	})
 	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/niwari/admin/deploy/jobs/") {
@@ -340,22 +362,28 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if err != nil || updated.Status != "approved" || updated.JobID == "" || updated.DecidedByName != "admin" {
 		t.Fatalf("approved request = %+v err=%v", updated, err)
 	}
-	jobID := updated.JobID
+	return updated.JobID
+}
 
+func checkSecondApproveConflicts(t *testing.T, e *testEnv, fake *fakeDeployer, adminClient *http.Client, reqID, adminCSRF string) {
+	t.Helper()
 	// Approving the same request again conflicts and does not call the deployer.
-	resp, _ = doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+reqID+"/approve", url.Values{
+	resp, _ := doRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy/requests/"+reqID+"/approve", url.Values{
 		"csrf": {adminCSRF},
 	})
 	if resp.StatusCode != http.StatusConflict || len(fake.snapshotCalls()) != 1 {
 		t.Fatalf("second approve status=%d calls=%v", resp.StatusCode, fake.snapshotCalls())
 	}
+}
 
+func checkDeployJobPagesAndAPIs(t *testing.T, e *testEnv, adminClient, memberClient *http.Client, jobID, reqID string) {
+	t.Helper()
 	// Admin job page, API status and logs.
 	resp, jobBody := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/admin/deploy/jobs/"+jobID, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(jobBody, jobID) || !strings.Contains(jobBody, "build-ok") {
 		t.Fatalf("job page status=%d body=%s", resp.StatusCode, jobBody)
 	}
-	resp, body = doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/deploy/api/jobs/"+jobID, nil)
+	resp, body := doRequest(t, adminClient, http.MethodGet, e.server.URL+"/niwari/deploy/api/jobs/"+jobID, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"status":"queued"`) {
 		t.Fatalf("job api status=%d body=%s", resp.StatusCode, body)
 	}
@@ -369,7 +397,10 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"status": "queued"`) && !strings.Contains(body, `"status":"queued"`) {
 		t.Fatalf("member request detail status=%d body=%s", resp.StatusCode, body)
 	}
+}
 
+func checkDeployOtherRequestHidden(t *testing.T, e *testEnv, memberClient *http.Client) {
+	t.Helper()
 	// Another user's request is hidden from the member (404, not 403).
 	otherReq, err := e.db.CreateDeployRequest(context.Background(), store.DeployRequest{
 		ID: "drq_other", RequesterID: e.admin, Service: "niwari", Branch: "feature/other",
@@ -377,13 +408,16 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, _ = doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/deploy/api/requests/"+otherReq.ID, nil)
+	resp, _ := doRequest(t, memberClient, http.MethodGet, e.server.URL+"/niwari/deploy/api/requests/"+otherReq.ID, nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("other request status = %d", resp.StatusCode)
 	}
+}
 
+func checkAdminDirectDeployAndRollback(t *testing.T, e *testEnv, fake *fakeDeployer, adminClient *http.Client, adminCSRF string) {
+	t.Helper()
 	// Admin direct JSON deploy requires CSRF and reaches the deployer.
-	resp, body = doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy", adminCSRF, `{"service":"niwari","branch":"feature/y"}`)
+	resp, body := doJSONRequest(t, adminClient, http.MethodPost, e.server.URL+"/niwari/admin/deploy", adminCSRF, `{"service":"niwari","branch":"feature/y"}`)
 	if resp.StatusCode != http.StatusAccepted || !strings.Contains(body, `"operation":"deploy"`) {
 		t.Fatalf("direct deploy status=%d body=%s", resp.StatusCode, body)
 	}
@@ -391,7 +425,7 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("direct deploy without csrf status = %d", resp.StatusCode)
 	}
-	calls = fake.snapshotCalls()
+	calls := fake.snapshotCalls()
 	if len(calls) != 2 || calls[1].Branch != "feature/y" || calls[1].Actor != "admin" {
 		t.Fatalf("calls after direct deploy = %+v", calls)
 	}
@@ -405,19 +439,13 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if len(calls) != 3 || calls[2].Method != "rollback" || calls[2].Service != "niwari" {
 		t.Fatalf("calls after rollback = %+v", calls)
 	}
-	auditLogs, _ = e.db.ListAudit(context.Background(), 100)
-	seenAudit := map[string]bool{}
-	for _, entry := range auditLogs {
-		seenAudit[entry.Action] = true
-	}
-	for _, want := range []string{"deploy_request_create", "deploy_request_approve", "deploy_start", "deploy_rollback"} {
-		if !seenAudit[want] {
-			t.Errorf("audit missing %s", want)
-		}
-	}
+	checkDeployAuditActions(t, e, "deploy_request_create", "deploy_request_approve", "deploy_start", "deploy_rollback")
+}
 
+func checkMemberJSONRequestRejectAndConflict(t *testing.T, e *testEnv, adminClient, memberClient *http.Client, memberCSRF, adminCSRF string) {
+	t.Helper()
 	// Member creates a request via JSON API; admin rejects it.
-	resp, body = doJSONRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/home/deploy/requests", memberCSRF, `{"service":"niwari","branch":"feature/reject","reason":"not now"}`)
+	resp, body := doJSONRequest(t, memberClient, http.MethodPost, e.server.URL+"/niwari/home/deploy/requests", memberCSRF, `{"service":"niwari","branch":"feature/reject","reason":"not now"}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("json request create status=%d body=%s", resp.StatusCode, body)
 	}
@@ -437,6 +465,25 @@ func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("approve rejected status = %d", resp.StatusCode)
 	}
+}
+
+func TestDeployMemberRequestAndAdminApprovalFlow(t *testing.T) {
+	fake := newFakeDeployer(t)
+	e := newDeployTestEnv(t, fake)
+	memberPass := "member password test 123"
+	memberID := addTestUser(t, e, "example", auth.RoleMember, memberPass)
+	adminClient := login(t, e, "admin", e.password)
+	memberClient := login(t, e, "example", memberPass)
+
+	memberCSRF, reqID := checkMemberDeployPageAndRequestCreation(t, e, fake, memberClient, memberID)
+	checkMemberDeployAPI(t, e, memberClient, reqID)
+	adminCSRF := checkAdminDeployPageAndApprovalCSRF(t, e, fake, adminClient, reqID)
+	jobID := approveDeployAndVerify(t, e, fake, adminClient, reqID, adminCSRF)
+	checkSecondApproveConflicts(t, e, fake, adminClient, reqID, adminCSRF)
+	checkDeployJobPagesAndAPIs(t, e, adminClient, memberClient, jobID, reqID)
+	checkDeployOtherRequestHidden(t, e, memberClient)
+	checkAdminDirectDeployAndRollback(t, e, fake, adminClient, adminCSRF)
+	checkMemberJSONRequestRejectAndConflict(t, e, adminClient, memberClient, memberCSRF, adminCSRF)
 }
 
 func TestDeployApprovalFailureReleasesRequest(t *testing.T) {

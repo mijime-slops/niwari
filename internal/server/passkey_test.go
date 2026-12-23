@@ -40,19 +40,20 @@ func TestPasskeyEndpointsDisabledWithoutRPID(t *testing.T) {
 	}
 }
 
-func TestPasskeyLoginBeginOptions(t *testing.T) {
-	env := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) {}, enablePasskeys)
-	client := env.client(t)
-
-	resp, body := doRequest(t, client, http.MethodGet, env.server.URL+"/niwari/login", nil)
+func checkPasskeyLoginUI(t *testing.T, client *http.Client, baseURL string) {
+	t.Helper()
+	resp, body := doRequest(t, client, http.MethodGet, baseURL+"/niwari/login", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login page status = %d", resp.StatusCode)
 	}
 	if !strings.Contains(body, "passkey-login-button") || !strings.Contains(body, "/niwari/static/passkey.js") {
 		t.Fatal("login page did not expose the passkey login UI")
 	}
+}
 
-	resp, body = doRequest(t, client, http.MethodPost, env.server.URL+"/niwari/passkey/login/begin", url.Values{})
+func requestPasskeyLoginOptions(t *testing.T, client *http.Client, baseURL string) *http.Response {
+	t.Helper()
+	resp, body := doRequest(t, client, http.MethodPost, baseURL+"/niwari/passkey/login/begin", url.Values{})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login begin status = %d: %s", resp.StatusCode, body)
 	}
@@ -82,7 +83,11 @@ func TestPasskeyLoginBeginOptions(t *testing.T) {
 	if len(options.PublicKey.AllowedCredentials) != 0 {
 		t.Fatalf("allowCredentials = %v, want discoverable (empty)", options.PublicKey.AllowedCredentials)
 	}
+	return resp
+}
 
+func checkPasskeyCeremonyCookie(t *testing.T, resp *http.Response) {
+	t.Helper()
 	var ceremonyCookie *http.Cookie
 	for _, cookie := range resp.Cookies() {
 		if cookie.Name == passkeyCookieName {
@@ -95,6 +100,15 @@ func TestPasskeyLoginBeginOptions(t *testing.T) {
 	if !ceremonyCookie.HttpOnly {
 		t.Fatal("ceremony cookie is not HttpOnly")
 	}
+}
+
+func TestPasskeyLoginBeginOptions(t *testing.T) {
+	env := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) {}, enablePasskeys)
+	client := env.client(t)
+
+	checkPasskeyLoginUI(t, client, env.server.URL)
+	resp := requestPasskeyLoginOptions(t, client, env.server.URL)
+	checkPasskeyCeremonyCookie(t, resp)
 }
 
 func TestPasskeyRegisterBeginOptions(t *testing.T) {

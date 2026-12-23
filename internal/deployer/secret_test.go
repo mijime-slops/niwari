@@ -24,7 +24,19 @@ name = "svc/STATIC_SECRET"
 `,
 	})
 	ctx := context.Background()
-	// The gateway caller has no secret capabilities at all.
+	assertGatewaySecretDenied(t, h, ctx, secretValue)
+	setUpSecretFixtures(t, h, ctx, secretValue)
+	assertAliceSecretAccess(t, h, ctx, secretValue)
+	assertBobSecretAccess(t, h, ctx, secretValue)
+	assertSecretStorageProtected(t, h, ctx, secretValue)
+	jobID, done := deploySecretService(t, h, ctx)
+	assertSecretInjection(t, h, secretValue)
+	assertSecretRedaction(t, h, ctx, jobID, done, secretValue)
+	assertSecretAudit(t, h, ctx)
+}
+
+func assertGatewaySecretDenied(t *testing.T, h *testHarness, ctx context.Context, secretValue string) {
+	t.Helper()
 	_, err := h.gateway.PutSecret(ctx, "svc/API_KEY", secretValue, nil)
 	if err == nil {
 		t.Fatal("gateway created a secret")
@@ -39,7 +51,10 @@ name = "svc/STATIC_SECRET"
 	if _, err := h.gateway.ListSecrets(ctx); err == nil {
 		t.Fatal("gateway listed secret metadata")
 	}
+}
 
+func setUpSecretFixtures(t *testing.T, h *testHarness, ctx context.Context, secretValue string) {
+	t.Helper()
 	perms := map[string][]string{
 		"operator": {PermRead, PermUpdate, PermDelete},
 		"alice":    {PermRead},
@@ -52,7 +67,10 @@ name = "svc/STATIC_SECRET"
 	if _, err := h.operator.PutSecret(ctx, "svc/STATIC_SECRET", "second-secret", perms); err != nil {
 		t.Fatal(err)
 	}
+}
 
+func assertAliceSecretAccess(t *testing.T, h *testHarness, ctx context.Context, secretValue string) {
+	t.Helper()
 	// alice can read but not update/delete.
 	got, err := h.alice.GetSecret(ctx, "svc/API_KEY")
 	if err != nil || got != secretValue {
@@ -68,6 +86,10 @@ name = "svc/STATIC_SECRET"
 	} else if apiErr, ok := asAPIError(err); !ok || apiErr.StatusCode != http.StatusForbidden {
 		t.Fatalf("alice delete error = %#v", err)
 	}
+}
+
+func assertBobSecretAccess(t *testing.T, h *testHarness, ctx context.Context, secretValue string) {
+	t.Helper()
 	// bob can update but not read/delete.
 	if _, err := h.bob.GetSecret(ctx, "svc/API_KEY"); err == nil {
 		t.Fatal("bob read secret")
@@ -78,6 +100,10 @@ name = "svc/STATIC_SECRET"
 	if err := h.bob.DeleteSecret(ctx, "svc/API_KEY"); err == nil {
 		t.Fatal("bob deleted secret")
 	}
+}
+
+func assertSecretStorageProtected(t *testing.T, h *testHarness, ctx context.Context, secretValue string) {
+	t.Helper()
 	// list metadata never contains the value.
 	metas, err := h.operator.ListSecrets(ctx)
 	if err != nil {
@@ -104,7 +130,10 @@ name = "svc/STATIC_SECRET"
 			t.Fatalf("%s mode = %04o", path, info.Mode().Perm())
 		}
 	}
+}
 
+func deploySecretService(t *testing.T, h *testHarness, ctx context.Context) (string, Job) {
+	t.Helper()
 	// Deploy injects the secret into the env file only, and redacts logs.
 	h.makeBranch("feature/secret", map[string]string{"s.txt": "s\n"}, "secret deploy")
 	job, err := h.operator.Deploy(ctx, "svc", "feature/secret", "operator")
@@ -115,6 +144,11 @@ name = "svc/STATIC_SECRET"
 	if done.Status != JobSucceeded {
 		t.Fatalf("job = %+v", done)
 	}
+	return job.ID, done
+}
+
+func assertSecretInjection(t *testing.T, h *testHarness, secretValue string) {
+	t.Helper()
 	envRaw, err := os.ReadFile(h.envFile)
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +163,11 @@ name = "svc/STATIC_SECRET"
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("env file mode = %04o", info.Mode().Perm())
 	}
-	logs, err := h.operator.Logs(ctx, job.ID)
+}
+
+func assertSecretRedaction(t *testing.T, h *testHarness, ctx context.Context, jobID string, done Job, secretValue string) {
+	t.Helper()
+	logs, err := h.operator.Logs(ctx, jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +188,10 @@ name = "svc/STATIC_SECRET"
 	if strings.Contains(string(auditRaw), secretValue) {
 		t.Fatal("secret leaked into audit log")
 	}
+}
+
+func assertSecretAudit(t *testing.T, h *testHarness, ctx context.Context) {
+	t.Helper()
 	entries, err := h.operator.ListAudit(ctx, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +330,15 @@ func TestJobContinuesAcrossHTTPServerRestart(t *testing.T) {
 func TestUnitOperationsFixedMenu(t *testing.T) {
 	h := newTestHarness(t, harnessOptions{})
 	ctx := context.Background()
+	assertUnitStatusJob(t, h, ctx)
+	assertUnitActionsAndWorker(t, h, ctx)
+	assertUnitRejections(t, h, ctx)
+	assertUnitPermissionsAndAllowList(t, h, ctx)
+	assertUnitInactiveStatusAndAudit(t, h, ctx)
+}
 
+func assertUnitStatusJob(t *testing.T, h *testHarness, ctx context.Context) {
+	t.Helper()
 	// status is async job too and returns systemctl output in Output/logs.
 	job, err := h.operator.UnitOp(ctx, "svc", "", "status", "alice")
 	if err != nil {
@@ -305,7 +355,10 @@ func TestUnitOperationsFixedMenu(t *testing.T) {
 	if err != nil || !strings.Contains(logs, "systemctl --user status") {
 		t.Fatalf("logs = %q err=%v", logs, err)
 	}
+}
 
+func assertUnitActionsAndWorker(t *testing.T, h *testHarness, ctx context.Context) {
+	t.Helper()
 	// restart, start, stop and an allowed secondary unit.
 	for _, action := range []string{UnitRestart, UnitStart, UnitStop} {
 		job, err := h.operator.UnitOp(ctx, "svc", "", action, "operator")
@@ -316,7 +369,7 @@ func TestUnitOperationsFixedMenu(t *testing.T) {
 			t.Fatalf("%s job = %+v", action, done)
 		}
 	}
-	job, err = h.operator.UnitOp(ctx, "svc", "svc-worker.service", UnitRestart, "operator")
+	job, err := h.operator.UnitOp(ctx, "svc", "svc-worker.service", UnitRestart, "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +388,10 @@ func TestUnitOperationsFixedMenu(t *testing.T) {
 			t.Errorf("systemctl log missing %q:\n%s", want, log)
 		}
 	}
+}
 
+func assertUnitRejections(t *testing.T, h *testHarness, ctx context.Context) {
+	t.Helper()
 	// Arbitrary actions and units are rejected.
 	for _, tc := range []struct {
 		unit, action string
@@ -356,7 +412,10 @@ func TestUnitOperationsFixedMenu(t *testing.T) {
 	} else if apiErr, ok := asAPIError(err); !ok || apiErr.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown service error=%#v", err)
 	}
+}
 
+func assertUnitPermissionsAndAllowList(t *testing.T, h *testHarness, ctx context.Context) {
+	t.Helper()
 	// A caller without unit.control is forbidden.
 	if _, err := h.gateway.UnitOp(ctx, "svc", "", UnitRestart, "gateway"); err == nil {
 		t.Fatal("caller without unit.control accepted unit op")
@@ -372,14 +431,17 @@ func TestUnitOperationsFixedMenu(t *testing.T) {
 		t.Fatalf("disallowed operation error=%#v", err)
 	}
 	h.engine.manifests["svc"].Operations = []string{UnitRestart, UnitStart, UnitStop, UnitStatus}
+}
 
+func assertUnitInactiveStatusAndAudit(t *testing.T, h *testHarness, ctx context.Context) {
+	t.Helper()
 	// systemctl status exit code 3 (inactive/stopped) is a successful status query.
 	writeFile(t, filepath.Join(h.root, "status-exit-3"), "1", 0o600)
-	job, err = h.operator.UnitOp(ctx, "svc", "", UnitStatus, "operator")
+	job, err := h.operator.UnitOp(ctx, "svc", "", UnitStatus, "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
-	done = h.waitJob(h.operator, job.ID)
+	done := h.waitJob(h.operator, job.ID)
 	if done.Status != JobSucceeded || !strings.Contains(done.Output, "inactive") {
 		t.Fatalf("inactive status job = %+v", done)
 	}

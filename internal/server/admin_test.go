@@ -34,13 +34,8 @@ func TestAdminCSRFAndAuthorization(t *testing.T) {
 	}
 }
 
-func TestAdminUserCentricLayout(t *testing.T) {
-	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client := login(t, e, "admin", e.password)
-	resp, console := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", resp.StatusCode)
-	}
+func checkAdminConsoleLayout(t *testing.T, console string) {
+	t.Helper()
 	if strings.Contains(console, `class="tabs"`) {
 		t.Fatal("admin console still has a tab bar")
 	}
@@ -57,13 +52,10 @@ func TestAdminUserCentricLayout(t *testing.T) {
 	if strings.Contains(console, `class="summary-row user-row"`) || strings.Contains(console, `class="list-row user-row"`) {
 		t.Fatal("admin console should be a destination list, not the account list")
 	}
+}
 
-	// The account list stays lean: one summary row per account. Per-user
-	// operations live on the detail page only.
-	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("users status = %d", resp.StatusCode)
-	}
+func checkAdminUsersListLayout(t *testing.T, body, adminID string) {
+	t.Helper()
 	if !strings.Contains(body, `class="count-chip"`) {
 		t.Fatal("admin users page has no count chip")
 	}
@@ -71,30 +63,26 @@ func TestAdminUserCentricLayout(t *testing.T) {
 		t.Fatal("admin users page has no user summary row")
 	}
 	for _, unwanted := range []string{
-		`/users/` + e.admin + `/delete"`,
-		`/users/` + e.admin + `/disable"`,
-		`/users/` + e.admin + `/setup"`,
+		`/users/` + adminID + `/delete"`,
+		`/users/` + adminID + `/disable"`,
+		`/users/` + adminID + `/setup"`,
 		`/admin/instances/`,
 	} {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("list page still carries action form %q", unwanted)
 		}
 	}
-
-	detail := regexp.MustCompile(`href="/niwari/admin/users/(` + e.admin + `)"`).FindString(body)
+	detail := regexp.MustCompile(`href="/niwari/admin/users/(` + adminID + `)"`).FindString(body)
 	if detail == "" {
 		t.Fatal("user row has no detail link")
 	}
+}
 
-	// The detail page gathers the account's instances, usage, actions, and
-	// its own audit trail in one place.
-	resp, page := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users/"+e.admin, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("detail status = %d", resp.StatusCode)
-	}
+func checkAdminUserDetailPage(t *testing.T, page, adminID string) {
+	t.Helper()
 	for _, want := range []string{
-		`action="/niwari/admin/users/` + e.admin + `/delete"`,
-		`action="/niwari/admin/users/` + e.admin + `/setup"`,
+		`action="/niwari/admin/users/` + adminID + `/delete"`,
+		`action="/niwari/admin/users/` + adminID + `/setup"`,
 		`name="view" value="user"`,
 		"このユーザーの監査ログ",
 		`href="/niwari/admin/users"`,
@@ -103,6 +91,32 @@ func TestAdminUserCentricLayout(t *testing.T) {
 			t.Errorf("detail page is missing %q", want)
 		}
 	}
+}
+
+func TestAdminUserCentricLayout(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client := login(t, e, "admin", e.password)
+	resp, console := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	checkAdminConsoleLayout(t, console)
+
+	// The account list stays lean: one summary row per account. Per-user
+	// operations live on the detail page only.
+	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("users status = %d", resp.StatusCode)
+	}
+	checkAdminUsersListLayout(t, body, e.admin)
+
+	// The detail page gathers the account's instances, usage, actions, and
+	// its own audit trail in one place.
+	resp, page := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users/"+e.admin, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("detail status = %d", resp.StatusCode)
+	}
+	checkAdminUserDetailPage(t, page, e.admin)
 
 	// A missing account answers with the error page, not a broken render.
 	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users/usr_nope", nil)
@@ -169,16 +183,9 @@ func TestAdminAuditRendersDeletedInstanceTarget(t *testing.T) {
 	}
 }
 
-func TestAdminCanViewAnotherUsersContainer(t *testing.T) {
-	var gotUser, gotPassword string
-	backend := func(w http.ResponseWriter, r *http.Request) {
-		gotUser, gotPassword, _ = r.BasicAuth()
-		_, _ = io.WriteString(w, "ok")
-	}
-	e := newTestEnv(t, backend)
+func createExampleMemberInstance(t *testing.T, e *testEnv) store.Instance {
+	t.Helper()
 	ctx := context.Background()
-	client := login(t, e, "admin", e.password)
-
 	hash, _ := auth.HashPassword("example password 123")
 	memberID, _ := ids.New("usr")
 	if _, err := e.db.CreateUser(ctx, store.User{ID: memberID, Username: "example", PasswordHash: hash, Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
@@ -201,6 +208,19 @@ func TestAdminCanViewAnotherUsersContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return instance
+}
+
+func TestAdminCanViewAnotherUsersContainer(t *testing.T) {
+	var gotUser, gotPassword string
+	backend := func(w http.ResponseWriter, r *http.Request) {
+		gotUser, gotPassword, _ = r.BasicAuth()
+		_, _ = io.WriteString(w, "ok")
+	}
+	e := newTestEnv(t, backend)
+	ctx := context.Background()
+	client := login(t, e, "admin", e.password)
+	instance := createExampleMemberInstance(t, e)
 
 	_, adminPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
 	csrf := csrfFrom(t, adminPage)
@@ -217,7 +237,7 @@ func TestAdminCanViewAnotherUsersContainer(t *testing.T) {
 	if gotUser != "opencode" || gotPassword != "example-container-password" {
 		t.Fatalf("proxied as user=%q password=%q", gotUser, gotPassword)
 	}
-	if _, err := e.db.GetInstanceByUserService(ctx, e.admin, service.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := e.db.GetInstanceByUserService(ctx, e.admin, instance.ServiceID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("admin instance was created during view-as: %v", err)
 	}
 

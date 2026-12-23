@@ -50,17 +50,7 @@ func ParseEnvFile(path string) ([]EnvEntry, error) {
 		if seen[key] {
 			return nil, fmt.Errorf("%s:%d: duplicate variable %s", path, lineNo, key)
 		}
-		value := strings.TrimSpace(line[idx+1:])
-		if len(value) >= 2 {
-			if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
-				quote := value[0]
-				value = value[1 : len(value)-1]
-				if quote == '"' {
-					value = strings.ReplaceAll(value, `\"`, `"`)
-					value = strings.ReplaceAll(value, `\\`, `\`)
-				}
-			}
-		}
+		value := unquoteEnvValue(strings.TrimSpace(line[idx+1:]))
 		if strings.ContainsAny(value, "\r\n\x00") {
 			return nil, fmt.Errorf("%s:%d: value for %s must be a single line", path, lineNo, key)
 		}
@@ -71,6 +61,21 @@ func ParseEnvFile(path string) ([]EnvEntry, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return entries, nil
+}
+
+func unquoteEnvValue(value string) string {
+	if len(value) < 2 {
+		return value
+	}
+	if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
+		quote := value[0]
+		value = value[1 : len(value)-1]
+		if quote == '"' {
+			value = strings.ReplaceAll(value, `\"`, `"`)
+			value = strings.ReplaceAll(value, `\\`, `\`)
+		}
+	}
+	return value
 }
 
 // RenderEnv renders a systemd EnvironmentFile from static env values and

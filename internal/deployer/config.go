@@ -142,18 +142,28 @@ func (c *Config) AuditPath() string {
 	return filepath.Join(c.StateDir, "audit.jsonl")
 }
 
+func validateConfigPath(name, path string, optional bool) error {
+	if optional && path == "" {
+		return nil
+	}
+	if path == "" || !filepath.IsAbs(path) {
+		return fmt.Errorf("%s must be an absolute path", name)
+	}
+	return nil
+}
+
 func (c *Config) Validate() error {
-	if c.Socket == "" || !filepath.IsAbs(c.Socket) {
-		return fmt.Errorf("socket must be an absolute path")
+	if err := validateConfigPath("socket", c.Socket, false); err != nil {
+		return err
 	}
-	if c.StateDir == "" || !filepath.IsAbs(c.StateDir) {
-		return fmt.Errorf("state_dir must be an absolute path")
+	if err := validateConfigPath("state_dir", c.StateDir, false); err != nil {
+		return err
 	}
-	if c.ServicesDir == "" || !filepath.IsAbs(c.ServicesDir) {
-		return fmt.Errorf("services_dir must be an absolute path")
+	if err := validateConfigPath("services_dir", c.ServicesDir, false); err != nil {
+		return err
 	}
-	if c.AuditFile != "" && !filepath.IsAbs(c.AuditFile) {
-		return fmt.Errorf("audit_file must be an absolute path")
+	if err := validateConfigPath("audit_file", c.AuditFile, true); err != nil {
+		return err
 	}
 	if len(c.Callers) == 0 {
 		return fmt.Errorf("at least one [[caller]] is required")
@@ -161,42 +171,48 @@ func (c *Config) Validate() error {
 	seen := make(map[string]bool)
 	seenTokens := make(map[string]string)
 	for i := range c.Callers {
-		caller := &c.Callers[i]
-		if !callerNamePattern.MatchString(caller.Name) {
-			return fmt.Errorf("caller name %q is invalid", caller.Name)
+		if err := validateCaller(&c.Callers[i], seen, seenTokens); err != nil {
+			return err
 		}
-		if seen[caller.Name] {
-			return fmt.Errorf("duplicate caller %q", caller.Name)
-		}
-		seen[caller.Name] = true
-		if caller.TokenFile == "" {
-			return fmt.Errorf("caller %s has no token_file", caller.Name)
-		}
-		tokenPath := expandHome(caller.TokenFile)
-		info, err := os.Stat(tokenPath)
-		if err != nil {
-			return fmt.Errorf("caller %s token_file: %w", caller.Name, err)
-		}
-		if info.Mode().Perm()&0o077 != 0 {
-			return fmt.Errorf("caller %s token_file %s must be mode 0600 (got %04o)", caller.Name, tokenPath, info.Mode().Perm())
-		}
-		raw, err := os.ReadFile(tokenPath)
-		if err != nil {
-			return fmt.Errorf("caller %s token_file: %w", caller.Name, err)
-		}
-		token := strings.TrimSpace(string(raw))
-		if len(token) < 16 {
-			return fmt.Errorf("caller %s token must be at least 16 characters", caller.Name)
-		}
-		if prev, ok := seenTokens[token]; ok {
-			return fmt.Errorf("callers %s and %s share a token", prev, caller.Name)
-		}
-		seenTokens[token] = caller.Name
-		caller.token = token
-		for _, cap := range caller.Capabilities {
-			if !knownCapabilities[cap] {
-				return fmt.Errorf("caller %s has unknown capability %q", caller.Name, cap)
-			}
+	}
+	return nil
+}
+
+func validateCaller(caller *CallerConfig, seen map[string]bool, seenTokens map[string]string) error {
+	if !callerNamePattern.MatchString(caller.Name) {
+		return fmt.Errorf("caller name %q is invalid", caller.Name)
+	}
+	if seen[caller.Name] {
+		return fmt.Errorf("duplicate caller %q", caller.Name)
+	}
+	seen[caller.Name] = true
+	if caller.TokenFile == "" {
+		return fmt.Errorf("caller %s has no token_file", caller.Name)
+	}
+	tokenPath := expandHome(caller.TokenFile)
+	info, err := os.Stat(tokenPath)
+	if err != nil {
+		return fmt.Errorf("caller %s token_file: %w", caller.Name, err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("caller %s token_file %s must be mode 0600 (got %04o)", caller.Name, tokenPath, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(tokenPath)
+	if err != nil {
+		return fmt.Errorf("caller %s token_file: %w", caller.Name, err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if len(token) < 16 {
+		return fmt.Errorf("caller %s token must be at least 16 characters", caller.Name)
+	}
+	if prev, ok := seenTokens[token]; ok {
+		return fmt.Errorf("callers %s and %s share a token", prev, caller.Name)
+	}
+	seenTokens[token] = caller.Name
+	caller.token = token
+	for _, cap := range caller.Capabilities {
+		if !knownCapabilities[cap] {
+			return fmt.Errorf("caller %s has unknown capability %q", caller.Name, cap)
 		}
 	}
 	return nil

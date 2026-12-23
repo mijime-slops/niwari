@@ -23,56 +23,72 @@ func cmdToken(client *apiClient, opts Options, jsonMode bool, args []string) err
 	rest := args[1:]
 	switch sub {
 	case "list":
-		positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
-		if err != nil {
-			return err
-		}
-		if len(positionals) != 0 {
-			return &usageError{message: fmt.Sprintf("token list expects 0 argument(s), got %d", len(positionals))}
-		}
-		return tokenListCommand(client, opts, jsonMode, flags["user"])
+		return cmdTokenList(client, opts, jsonMode, rest)
 	case "create":
-		positionals, flags, err := parseCommandArgs(rest, map[string]string{
-			"--user": "user", "--expiry": "expiry", "--name": "name",
-		})
-		if err != nil {
-			return err
-		}
-		if len(positionals) > 1 {
-			return &usageError{message: fmt.Sprintf("token create expects at most 1 argument, got %d", len(positionals))}
-		}
-		name := strings.TrimSpace(flags["name"])
-		if len(positionals) == 1 {
-			if name != "" {
-				return &usageError{message: "token create takes a name either as an argument or --name, not both"}
-			}
-			name = strings.TrimSpace(positionals[0])
-		}
-		if name == "" {
-			name = "cli"
-		}
-		return tokenCreateCommand(client, opts, jsonMode, name, flags["expiry"], flags["user"])
+		return cmdTokenCreate(client, opts, jsonMode, rest)
 	case "revoke":
-		positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
-		if err != nil {
-			return err
-		}
-		if len(positionals) != 1 {
-			return &usageError{message: fmt.Sprintf("token revoke expects 1 argument(s), got %d", len(positionals))}
-		}
-		return tokenRevokeCommand(client, opts, jsonMode, positionals[0], flags["user"])
+		return cmdTokenRevoke(client, opts, jsonMode, rest)
 	case "rm", "delete":
-		positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
-		if err != nil {
-			return err
-		}
-		if len(positionals) != 1 {
-			return &usageError{message: fmt.Sprintf("token rm expects 1 argument(s), got %d", len(positionals))}
-		}
-		return tokenDeleteCommand(client, opts, jsonMode, positionals[0], flags["user"])
+		return cmdTokenDelete(client, opts, jsonMode, rest)
 	default:
 		return &usageError{message: fmt.Sprintf("unknown token subcommand %q", sub)}
 	}
+}
+
+func cmdTokenList(client *apiClient, opts Options, jsonMode bool, rest []string) error {
+	positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
+	if err != nil {
+		return err
+	}
+	if len(positionals) != 0 {
+		return &usageError{message: fmt.Sprintf("token list expects 0 argument(s), got %d", len(positionals))}
+	}
+	return tokenListCommand(client, opts, jsonMode, flags["user"])
+}
+
+func cmdTokenCreate(client *apiClient, opts Options, jsonMode bool, rest []string) error {
+	positionals, flags, err := parseCommandArgs(rest, map[string]string{
+		"--user": "user", "--expiry": "expiry", "--name": "name",
+	})
+	if err != nil {
+		return err
+	}
+	if len(positionals) > 1 {
+		return &usageError{message: fmt.Sprintf("token create expects at most 1 argument, got %d", len(positionals))}
+	}
+	name := strings.TrimSpace(flags["name"])
+	if len(positionals) == 1 {
+		if name != "" {
+			return &usageError{message: "token create takes a name either as an argument or --name, not both"}
+		}
+		name = strings.TrimSpace(positionals[0])
+	}
+	if name == "" {
+		name = "cli"
+	}
+	return tokenCreateCommand(client, opts, jsonMode, name, flags["expiry"], flags["user"])
+}
+
+func cmdTokenRevoke(client *apiClient, opts Options, jsonMode bool, rest []string) error {
+	positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
+	if err != nil {
+		return err
+	}
+	if len(positionals) != 1 {
+		return &usageError{message: fmt.Sprintf("token revoke expects 1 argument(s), got %d", len(positionals))}
+	}
+	return tokenRevokeCommand(client, opts, jsonMode, positionals[0], flags["user"])
+}
+
+func cmdTokenDelete(client *apiClient, opts Options, jsonMode bool, rest []string) error {
+	positionals, flags, err := parseCommandArgs(rest, map[string]string{"--user": "user"})
+	if err != nil {
+		return err
+	}
+	if len(positionals) != 1 {
+		return &usageError{message: fmt.Sprintf("token rm expects 1 argument(s), got %d", len(positionals))}
+	}
+	return tokenDeleteCommand(client, opts, jsonMode, positionals[0], flags["user"])
 }
 
 func tokenListCommand(client *apiClient, opts Options, jsonMode bool, user string) error {

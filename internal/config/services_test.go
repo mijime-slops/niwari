@@ -91,6 +91,12 @@ model:
 		t.Fatalf("defs = %d", len(defs))
 	}
 	hermes := defs[0]
+	assertHermesServiceDefinition(t, hermes)
+	assertHermesRenderedConfig(t, hermes)
+}
+
+func assertHermesServiceDefinition(t *testing.T, hermes ServiceDef) {
+	t.Helper()
 	if hermes.Name != "hermes" || hermes.Path != "/" || hermes.Auth != ServiceAuthBasic {
 		t.Fatalf("hermes = %+v", hermes)
 	}
@@ -106,6 +112,10 @@ model:
 	if len(hermes.ConfigFiles) != 1 {
 		t.Fatalf("config files = %d", len(hermes.ConfigFiles))
 	}
+}
+
+func assertHermesRenderedConfig(t *testing.T, hermes ServiceDef) {
+	t.Helper()
 	rendered, err := hermes.ConfigFiles[0].Render(ConfigFileData{
 		LLMBaseURL: "http://127.0.0.1:8080/api/v1",
 		LLMModel:   "deepseek-v4.1-flash",
@@ -193,6 +203,16 @@ content = "providers: {{ .LLMBaseURL }} {{ range .LLMModels }}{{ . }}{{ end }}"
 		t.Fatalf("defs = %d", len(defs))
 	}
 	oc := defs[0]
+	assertOpenCodeService(t, oc)
+	assertOpenCodeHealthAndExec(t, oc)
+	dsh := defs[1]
+	assertDSHBasics(t, dsh)
+	assertDSHConfig(t, dsh)
+	assertDSHConfigFileAndValidation(t, dsh, defs)
+}
+
+func assertOpenCodeService(t *testing.T, oc ServiceDef) {
+	t.Helper()
 	if oc.Name != "opencode" || oc.Path != "/" || oc.Auth != ServiceAuthBasic {
 		t.Fatalf("opencode = %+v", oc)
 	}
@@ -208,13 +228,20 @@ content = "providers: {{ .LLMBaseURL }} {{ range .LLMModels }}{{ . }}{{ end }}"
 	if len(oc.Aliases) != 2 || oc.Aliases[1] != "/ide" {
 		t.Fatalf("aliases = %v", oc.Aliases)
 	}
+}
+
+func assertOpenCodeHealthAndExec(t *testing.T, oc ServiceDef) {
+	t.Helper()
 	if oc.HealthMethod != "GET" || oc.HealthPath != "/api/info" || !oc.HealthAuth {
 		t.Fatalf("health = %+v", oc)
 	}
 	if !oc.TmpExec {
 		t.Fatal("tmp_exec must be honored")
 	}
-	dsh := defs[1]
+}
+
+func assertDSHBasics(t *testing.T, dsh ServiceDef) {
+	t.Helper()
 	if dsh.TmpExec {
 		t.Fatal("tmp_exec must default to false")
 	}
@@ -224,6 +251,10 @@ content = "providers: {{ .LLMBaseURL }} {{ range .LLMModels }}{{ . }}{{ end }}"
 	if dsh.HealthMethod != "HEAD" || dsh.HealthPath != "/manifest.webmanifest" || dsh.HealthAuth {
 		t.Fatalf("token health = %+v", dsh.HealthPath)
 	}
+}
+
+func assertDSHConfig(t *testing.T, dsh ServiceDef) {
+	t.Helper()
 	if dsh.Title != "dsh" || dsh.Description != "harness" {
 		t.Fatalf("title/description = %q/%q", dsh.Title, dsh.Description)
 	}
@@ -239,6 +270,10 @@ content = "providers: {{ .LLMBaseURL }} {{ range .LLMModels }}{{ . }}{{ end }}"
 	if dsh.Env["DSH_HOME"] != "/data" || dsh.Env["TMPDIR"] != "/data/tmp" {
 		t.Fatalf("env = %v", dsh.Env)
 	}
+}
+
+func assertDSHConfigFileAndValidation(t *testing.T, dsh ServiceDef, defs []ServiceDef) {
+	t.Helper()
 	if len(dsh.ConfigFiles) != 1 || dsh.ConfigFiles[0].Target != "/config/provider.patch.yml" {
 		t.Fatalf("config files = %+v", dsh.ConfigFiles)
 	}
@@ -299,17 +334,33 @@ func TestDefaultDSHRecipeReproducesPatch(t *testing.T) {
 	t.Setenv("NIWARI_LLM_BASE_URL", "http://127.0.0.1:8000/api/v1")
 	t.Setenv("NIWARI_LLM_API_KEY", "tk-test")
 	t.Setenv("NIWARI_DSH_IMAGE", "localhost/dsh-web:local")
-	cfg := Default()
+	dsh := enabledDefaultDSH(t, Default())
+	assertDefaultDSHRecipe(t, dsh)
+	rendered := renderDefaultDSHPatch(t, dsh)
+	assertDefaultDSHPatch(t, dsh, rendered)
+}
+
+func enabledDefaultDSH(t *testing.T, cfg Config) ServiceDef {
+	t.Helper()
 	dsh, ok := cfg.ServiceByName("dsh")
 	if !ok || !dsh.Enabled {
 		t.Fatalf("dsh = %+v ok=%v", dsh, ok)
 	}
+	return dsh
+}
+
+func assertDefaultDSHRecipe(t *testing.T, dsh ServiceDef) {
+	t.Helper()
 	if dsh.Command[0] != "/bin/sh" || !strings.Contains(dsh.Command[2], "exec dsh --profile web") {
 		t.Fatalf("command = %v", dsh.Command)
 	}
 	if dsh.Env["NIWARI_LLM_API_KEY"] != "tk-test" {
 		t.Fatalf("env = %v", dsh.Env)
 	}
+}
+
+func renderDefaultDSHPatch(t *testing.T, dsh ServiceDef) string {
+	t.Helper()
 	rendered, err := dsh.ConfigFiles[0].Render(ConfigFileData{
 		InstanceID:      "ins_test",
 		LLMBaseURL:      "http://gateway.test/api/v1",
@@ -320,6 +371,11 @@ func TestDefaultDSHRecipeReproducesPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return rendered
+}
+
+func assertDefaultDSHPatch(t *testing.T, dsh ServiceDef, rendered string) {
+	t.Helper()
 	if strings.Contains(rendered, "tk-test") || !strings.Contains(rendered, "apiKeyEnv") {
 		t.Fatal("provider config leaked a credential or lacked apiKeyEnv")
 	}
@@ -570,6 +626,17 @@ enabled  = false
 		t.Fatalf("defs = %d", len(defs))
 	}
 	shared := defs[0]
+	assertSharedProxyDefinition(t, shared)
+	assertSharedProxyAccess(t, shared)
+
+	tool := defs[1]
+	assertToolProxy(t, tool, password)
+	assertProxySharedCredentialAndUpstream(t, shared, tool)
+	assertProxyServicesValidate(t, defs)
+}
+
+func assertSharedProxyDefinition(t *testing.T, shared ServiceDef) {
+	t.Helper()
 	if shared.Kind != ServiceKindProxy || shared.Path != "/" || !shared.RootCapable || shared.RootDefault {
 		t.Fatalf("shared = %+v", shared)
 	}
@@ -579,6 +646,10 @@ enabled  = false
 	if shared.Auth != "" || shared.Image != "" || shared.Port != 0 {
 		t.Fatalf("container fields leaked in: %+v", shared)
 	}
+}
+
+func assertSharedProxyAccess(t *testing.T, shared ServiceDef) {
+	t.Helper()
 	// Roles are normalized to lower case; the empty list means everyone.
 	if len(shared.Roles) != 2 || shared.Roles[0] != auth.RoleMember || shared.Roles[1] != auth.RoleAdmin {
 		t.Fatalf("roles = %v", shared.Roles)
@@ -589,8 +660,10 @@ enabled  = false
 	if shared.OtariDashboard {
 		t.Fatal("user-defined service must not run the otari sign-in")
 	}
+}
 
-	tool := defs[1]
+func assertToolProxy(t *testing.T, tool ServiceDef, password string) {
+	t.Helper()
 	if tool.Enabled {
 		t.Fatal("enabled must be honored")
 	}
@@ -601,6 +674,10 @@ enabled  = false
 	if !ok || user != "tooluser" || pass != password {
 		t.Fatalf("basic credential = %q/%q ok=%v", user, pass, ok)
 	}
+}
+
+func assertProxySharedCredentialAndUpstream(t *testing.T, shared, tool ServiceDef) {
+	t.Helper()
 	if _, _, ok := shared.BasicCredential(); ok {
 		t.Fatal("credential-less proxy reports a credential")
 	}
@@ -608,7 +685,10 @@ enabled  = false
 	if tool.Upstream.Path != "/base" {
 		t.Fatalf("upstream base path = %q", tool.Upstream.Path)
 	}
+}
 
+func assertProxyServicesValidate(t *testing.T, defs []ServiceDef) {
+	t.Helper()
 	cfg := Default()
 	cfg.Services = append(DefaultServices(cfg), defs...)
 	if err := cfg.Validate(); err != nil {
@@ -649,27 +729,43 @@ func TestParseProxyServiceRejects(t *testing.T) {
 }
 
 func TestAppendBuiltinServices(t *testing.T) {
-	base := func() *Config {
-		cfg := Default()
-		cfg.LLMBackend = "shared"
-		return &cfg
-	}
+	assertBuiltinSkippedForSharedBackend(t)
+	assertBuiltinOtariServiceAppended(t)
+	assertBuiltinOtariUsesAdminURL(t)
+	assertBuiltinOtariRespectsUserDefinition(t)
+}
 
+func builtinSharedConfig() *Config {
+	cfg := Default()
+	cfg.LLMBackend = "shared"
+	return &cfg
+}
+
+func builtinOtariConfig() *Config {
+	cfg := builtinSharedConfig()
+	cfg.LLMBackend = "otari"
+	cfg.LLMKeyMode = "per-user"
+	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
+	cfg.OtariMasterKey = "mk-test"
+	return cfg
+}
+
+func assertBuiltinSkippedForSharedBackend(t *testing.T) {
+	t.Helper()
 	// A non-otari backend gets nothing.
-	cfg := base()
+	cfg := builtinSharedConfig()
 	if err := AppendBuiltinServices(cfg); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cfg.ServiceByName("otari"); ok {
 		t.Fatal("shared backend gained an otari service")
 	}
+}
 
+func assertBuiltinOtariServiceAppended(t *testing.T) {
+	t.Helper()
 	// The otari backend gains the admin-only dashboard service.
-	cfg = base()
-	cfg.LLMBackend = "otari"
-	cfg.LLMKeyMode = "per-user"
-	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
-	cfg.OtariMasterKey = "mk-test"
+	cfg := builtinOtariConfig()
 	if err := AppendBuiltinServices(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -677,6 +773,14 @@ func TestAppendBuiltinServices(t *testing.T) {
 	if !ok {
 		t.Fatal("built-in otari service missing")
 	}
+	assertBuiltinOtariDefinition(t, def)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("appended services invalid: %v", err)
+	}
+}
+
+func assertBuiltinOtariDefinition(t *testing.T, def ServiceDef) {
+	t.Helper()
 	if def.Kind != ServiceKindProxy || !def.OtariDashboard || def.Path != "/" || len(def.Aliases) != 1 || def.Aliases[0] != "/otari" {
 		t.Fatalf("otari def = %+v", def)
 	}
@@ -689,32 +793,27 @@ func TestAppendBuiltinServices(t *testing.T) {
 	if def.RootDefault {
 		t.Fatal("the built-in otari service must not be root_default")
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("appended services invalid: %v", err)
-	}
+}
 
+func assertBuiltinOtariUsesAdminURL(t *testing.T) {
+	t.Helper()
 	// An OtariAdminURL pointing at loopback keeps containers on the shared
 	// address while the dashboard proxy goes direct.
-	cfg = base()
-	cfg.LLMBackend = "otari"
-	cfg.LLMKeyMode = "per-user"
-	cfg.LLMBaseURL = "http://203.0.113.10:8000/api/v1"
+	cfg := builtinOtariConfig()
 	cfg.OtariAdminURL = "http://127.0.0.1:8000/api/v1"
-	cfg.OtariMasterKey = "mk-test"
 	if err := AppendBuiltinServices(cfg); err != nil {
 		t.Fatal(err)
 	}
-	def, _ = cfg.ServiceByName("otari")
+	def, _ := cfg.ServiceByName("otari")
 	if def.Upstream.String() != "http://127.0.0.1:8000" {
 		t.Fatalf("admin URL upstream = %q", def.Upstream)
 	}
+}
 
+func assertBuiltinOtariRespectsUserDefinition(t *testing.T) {
+	t.Helper()
 	// A user-defined otari service suppresses the built-in one.
-	cfg = base()
-	cfg.LLMBackend = "otari"
-	cfg.LLMKeyMode = "per-user"
-	cfg.LLMBaseURL = "http://127.0.0.1:8000/api/v1"
-	cfg.OtariMasterKey = "mk-test"
+	cfg := builtinOtariConfig()
 	cfg.Services = append(cfg.Services, ServiceDef{Name: "otari", Kind: ServiceKindProxy, Path: "/", Aliases: []string{"/otari"}, Enabled: true, RootCapable: true})
 	if err := AppendBuiltinServices(cfg); err != nil {
 		t.Fatal(err)

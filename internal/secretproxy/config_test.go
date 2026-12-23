@@ -7,6 +7,12 @@ import (
 )
 
 func TestParseConfigRoutesAndDefaults(t *testing.T) {
+	checkExplicitRouteConfig(t)
+	checkDefaultRouteConfig(t)
+}
+
+func checkExplicitRouteConfig(t *testing.T) {
+	t.Helper()
 	raw := `
 approval_timeout = "2s"
 approval_window = "5m"
@@ -39,12 +45,22 @@ audit = true
 		t.Fatalf("routes = %+v", cfg.Routes)
 	}
 	route := cfg.Routes[0]
+	checkExplicitRouteFields(t, route)
+	checkRouteMatching(t, route)
+}
+
+func checkExplicitRouteFields(t *testing.T, route Route) {
+	t.Helper()
 	if route.Name != "git-api" || route.Secret != "git_token" || route.Host != "api.example.test" {
 		t.Fatalf("route = %+v", route)
 	}
 	if route.Approval != "once" || !route.Audit || route.Inject.Header != "Authorization" || route.Inject.Format != "Bearer {secret}" {
 		t.Fatalf("route options = %+v", route)
 	}
+}
+
+func checkRouteMatching(t *testing.T, route Route) {
+	t.Helper()
 	if !route.MatchPath("/v1/repos") || !route.MatchPath("/health") || route.MatchPath("/other") {
 		t.Fatalf("path matching is wrong")
 	}
@@ -60,7 +76,10 @@ audit = true
 	if route.MatchHost("other.example.test", "443") {
 		t.Fatal("host mismatch accepted")
 	}
+}
 
+func checkDefaultRouteConfig(t *testing.T) {
+	t.Helper()
 	// Defaults apply when inject/approval/audit/kind are omitted.
 	def, err := ParseConfig([]byte(`
 [[secrets]]
@@ -93,6 +112,12 @@ methods = ["GET"]
 }
 
 func TestParseConfigPassthroughSettings(t *testing.T) {
+	checkPassthroughPatternsConfig(t)
+	checkPassthroughDefaultBehavior(t)
+}
+
+func checkPassthroughPatternsConfig(t *testing.T) {
+	t.Helper()
 	cfg, err := ParseConfig([]byte(`
 passthrough = ["*.OpenCode.ai", "api.example.test", "[2001:db8::1]"]
 passthrough_audit = "none"
@@ -122,7 +147,10 @@ passthrough_audit = "none"
 			t.Errorf("AllowsPassthrough(%q) = true", denied)
 		}
 	}
+}
 
+func checkPassthroughDefaultBehavior(t *testing.T) {
+	t.Helper()
 	// Omitted passthrough means allow all hosts; explicitly empty means deny
 	// all non-route hosts. Passthrough auditing defaults to host-only.
 	def := DefaultConfig()

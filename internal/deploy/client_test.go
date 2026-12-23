@@ -49,6 +49,19 @@ func TestClientUnixProtocol(t *testing.T) {
 	}
 	defer func() { _ = ln.Close() }()
 	mux := http.NewServeMux()
+	registerUnixProtocolHandlers(t, mux)
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	c := New(socket, "niwari", "test-token", 2*time.Second)
+	ctx := context.Background()
+	assertUnixProtocolDeployCalls(t, ctx, c)
+	assertUnixProtocolJobQueries(t, ctx, c)
+	assertUnixProtocolBusyError(t, ctx, c)
+}
+
+func registerUnixProtocolHandlers(t *testing.T, mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/services", func(w http.ResponseWriter, r *http.Request) {
 		checkAuth(t, r)
 		_ = json.NewEncoder(w).Encode(map[string]any{"services": []ServiceInfo{{Name: "niwari", TargetBranch: "main", Unit: "niwari.service", Rollback: "git"}}})
@@ -88,12 +101,10 @@ func TestClientUnixProtocol(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "service is busy", "job_id": "job_active"})
 	})
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
-	defer func() { _ = srv.Close() }()
+}
 
-	c := New(socket, "niwari", "test-token", 2*time.Second)
-	ctx := context.Background()
+func assertUnixProtocolDeployCalls(t *testing.T, ctx context.Context, c *Client) {
+	t.Helper()
 	services, err := c.ListServices(ctx)
 	if err != nil || len(services) != 1 || services[0].Name != "niwari" {
 		t.Fatalf("services = %+v err=%v", services, err)
@@ -106,6 +117,10 @@ func TestClientUnixProtocol(t *testing.T) {
 	if err != nil || rb.Operation != "rollback" {
 		t.Fatalf("rollback = %+v err=%v", rb, err)
 	}
+}
+
+func assertUnixProtocolJobQueries(t *testing.T, ctx context.Context, c *Client) {
+	t.Helper()
 	got, err := c.GetJob(ctx, "job_test_1")
 	if err != nil || got.Status != "succeeded" {
 		t.Fatalf("job = %+v err=%v", got, err)
@@ -118,7 +133,11 @@ func TestClientUnixProtocol(t *testing.T) {
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("jobs = %+v err=%v", jobs, err)
 	}
-	_, err = c.GetJob(ctx, "job_busy")
+}
+
+func assertUnixProtocolBusyError(t *testing.T, ctx context.Context, c *Client) {
+	t.Helper()
+	_, err := c.GetJob(ctx, "job_busy")
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.JobID != "job_active" || !strings.Contains(apiErr.Message, "busy") {
 		t.Fatalf("error = %#v", err)

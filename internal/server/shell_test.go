@@ -120,6 +120,13 @@ func TestShellExecReturnsOutputAndWritesAudit(t *testing.T) {
 		"command":     "cat /tmp/secret",
 		"instance_id": instance.ID,
 	})
+	assertShellExecOutput(t, resp, result, raw, marker, instance)
+	assertShellExecRuntimeCall(t, e, instance)
+	assertShellExecAudit(t, e, userID, instance, marker)
+}
+
+func assertShellExecOutput(t *testing.T, resp *http.Response, result shellExecResponse, raw, marker string, instance store.Instance) {
+	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d body = %s", resp.StatusCode, raw)
 	}
@@ -132,7 +139,10 @@ func TestShellExecReturnsOutputAndWritesAudit(t *testing.T) {
 	if result.InstanceID != instance.ID {
 		t.Fatalf("instance id = %q, want %q", result.InstanceID, instance.ID)
 	}
+}
 
+func assertShellExecRuntimeCall(t *testing.T, e *testEnv, instance store.Instance) {
+	t.Helper()
 	e.runtime.mu.Lock()
 	args, maxOutput := e.runtime.execArgs, e.runtime.execMax
 	e.runtime.mu.Unlock()
@@ -142,7 +152,10 @@ func TestShellExecReturnsOutputAndWritesAudit(t *testing.T) {
 	if maxOutput != shellMaxOutput {
 		t.Fatalf("max output = %d, want %d", maxOutput, shellMaxOutput)
 	}
+}
 
+func assertShellExecAudit(t *testing.T, e *testEnv, userID string, instance store.Instance, marker string) {
+	t.Helper()
 	var audit *store.AuditLog
 	for _, entry := range testAuditRows(t, e) {
 		if entry.Action == "shell_exec" {

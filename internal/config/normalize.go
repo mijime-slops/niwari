@@ -306,54 +306,12 @@ func parseUpstreamURL(raw string) (*url.URL, error) {
 // owns no container, so every container-only field must stay unset: a typo
 // like a stray image would otherwise look configured while doing nothing.
 func normalizeProxyService(entry serviceEntry, name, path string, roles []string) (ServiceDef, error) {
-	if entry.RootDefault != nil && *entry.RootDefault {
-		return ServiceDef{}, fmt.Errorf("proxy services cannot set root_default")
-	}
 	auth := strings.ToLower(strings.TrimSpace(entry.Auth))
-	switch auth {
-	case "":
-	case ServiceAuthBasic:
-	default:
-		return ServiceDef{}, fmt.Errorf("proxy services must use auth = %q or leave it unset", ServiceAuthBasic)
+	if err := validateProxyBaseFields(entry, auth); err != nil {
+		return ServiceDef{}, err
 	}
-	if strings.TrimSpace(entry.Image) != "" {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set image")
-	}
-	if entry.Port != 0 {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set port")
-	}
-	if len(entry.Command) > 0 {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set command")
-	}
-	if len(entry.Env) > 0 {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set env")
-	}
-	if len(entry.SecretEnv) > 0 {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set secret_env")
-	}
-	if strings.TrimSpace(entry.Workdir) != "" {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set workdir")
-	}
-	if len(entry.ConfigFiles) > 0 {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set config_file")
-	}
-	if len(entry.Mounts) > 0 {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set mount")
-	}
-	if entry.TmpExec {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set tmp_exec")
-	}
-	if strings.TrimSpace(entry.TokenPattern) != "" {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set token_pattern")
-	}
-	if strings.TrimSpace(entry.CookiePrefix) != "" {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set auth_cookie_prefix")
-	}
-	if entry.Health != nil {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set health (there is no container to wait for)")
-	}
-	if strings.TrimSpace(entry.IdleTimeout) != "" {
-		return ServiceDef{}, fmt.Errorf("proxy services must not set idle_timeout (there is no container to stop)")
+	if err := validateProxyUnusedFields(entry); err != nil {
+		return ServiceDef{}, err
 	}
 	upstream, err := parseUpstreamURL(entry.Upstream)
 	if err != nil {
@@ -362,15 +320,9 @@ func normalizeProxyService(entry serviceEntry, name, path string, roles []string
 	username := strings.TrimSpace(entry.Username)
 	passwordEnv := strings.TrimSpace(entry.PasswordEnv)
 	if auth == ServiceAuthBasic {
-		if passwordEnv == "" {
-			return ServiceDef{}, fmt.Errorf("auth = %q requires password_env", ServiceAuthBasic)
-		}
-		if !envNamePattern.MatchString(passwordEnv) {
-			return ServiceDef{}, fmt.Errorf("password_env %q is not a valid variable name", entry.PasswordEnv)
-		}
-		password := os.Getenv(passwordEnv)
-		if strings.TrimSpace(password) == "" {
-			return ServiceDef{}, fmt.Errorf("password_env %s is not set in the gateway environment", passwordEnv)
+		password, err := validateProxyBasicAuth(entry, passwordEnv)
+		if err != nil {
+			return ServiceDef{}, err
 		}
 		return proxyServiceDef(entry, name, path, roles, auth, upstream, username, password), nil
 	}
@@ -381,6 +333,76 @@ func normalizeProxyService(entry serviceEntry, name, path string, roles []string
 		return ServiceDef{}, fmt.Errorf("username requires auth = %q", ServiceAuthBasic)
 	}
 	return proxyServiceDef(entry, name, path, roles, auth, upstream, "", ""), nil
+}
+
+func validateProxyBaseFields(entry serviceEntry, auth string) error {
+	if entry.RootDefault != nil && *entry.RootDefault {
+		return fmt.Errorf("proxy services cannot set root_default")
+	}
+	switch auth {
+	case "":
+	case ServiceAuthBasic:
+	default:
+		return fmt.Errorf("proxy services must use auth = %q or leave it unset", ServiceAuthBasic)
+	}
+	if strings.TrimSpace(entry.Image) != "" {
+		return fmt.Errorf("proxy services must not set image")
+	}
+	if entry.Port != 0 {
+		return fmt.Errorf("proxy services must not set port")
+	}
+	if len(entry.Command) > 0 {
+		return fmt.Errorf("proxy services must not set command")
+	}
+	if len(entry.Env) > 0 {
+		return fmt.Errorf("proxy services must not set env")
+	}
+	if len(entry.SecretEnv) > 0 {
+		return fmt.Errorf("proxy services must not set secret_env")
+	}
+	return nil
+}
+
+func validateProxyUnusedFields(entry serviceEntry) error {
+	if strings.TrimSpace(entry.Workdir) != "" {
+		return fmt.Errorf("proxy services must not set workdir")
+	}
+	if len(entry.ConfigFiles) > 0 {
+		return fmt.Errorf("proxy services must not set config_file")
+	}
+	if len(entry.Mounts) > 0 {
+		return fmt.Errorf("proxy services must not set mount")
+	}
+	if entry.TmpExec {
+		return fmt.Errorf("proxy services must not set tmp_exec")
+	}
+	if strings.TrimSpace(entry.TokenPattern) != "" {
+		return fmt.Errorf("proxy services must not set token_pattern")
+	}
+	if strings.TrimSpace(entry.CookiePrefix) != "" {
+		return fmt.Errorf("proxy services must not set auth_cookie_prefix")
+	}
+	if entry.Health != nil {
+		return fmt.Errorf("proxy services must not set health (there is no container to wait for)")
+	}
+	if strings.TrimSpace(entry.IdleTimeout) != "" {
+		return fmt.Errorf("proxy services must not set idle_timeout (there is no container to stop)")
+	}
+	return nil
+}
+
+func validateProxyBasicAuth(entry serviceEntry, passwordEnv string) (string, error) {
+	if passwordEnv == "" {
+		return "", fmt.Errorf("auth = %q requires password_env", ServiceAuthBasic)
+	}
+	if !envNamePattern.MatchString(passwordEnv) {
+		return "", fmt.Errorf("password_env %q is not a valid variable name", entry.PasswordEnv)
+	}
+	password := os.Getenv(passwordEnv)
+	if strings.TrimSpace(password) == "" {
+		return "", fmt.Errorf("password_env %s is not set in the gateway environment", passwordEnv)
+	}
+	return password, nil
 }
 
 func proxyServiceDef(entry serviceEntry, name, path string, roles []string, auth string, upstream *url.URL, username, password string) ServiceDef {

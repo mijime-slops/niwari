@@ -91,19 +91,35 @@ func newDashboardTestEnv(t *testing.T, otariURL string, provider llmkey.Provider
 // forwarded to the Otari origin with the Niwari session cookie stripped and
 // the dashboard's own session cookie passed through. The dashboard cookie
 // must never reach a proxied user container.
-func TestOtariDashboardService(t *testing.T) {
-	var (
-		mu            sync.Mutex
-		gotPath       string
-		gotCookie     string
-		gotProto      string
-		containerSeen bool
-	)
+type otariDashboardHarness struct {
+	env           *testEnv
+	mu            sync.Mutex
+	gotPath       string
+	gotCookie     string
+	gotProto      string
+	containerSeen bool
+}
+
+func (h *otariDashboardHarness) snapshot() (path, cookie, proto string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gotPath, h.gotCookie, h.gotProto
+}
+
+func (h *otariDashboardHarness) sawContainerDashboardCookie() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.containerSeen
+}
+
+func newOtariDashboardHarness(t *testing.T) *otariDashboardHarness {
+	t.Helper()
+	h := &otariDashboardHarness{}
 	otari := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		gotPath, gotCookie, gotProto = r.URL.Path, r.Header.Get("Cookie"), r.Header.Get("X-Forwarded-Proto")
-		cookie := gotCookie
-		mu.Unlock()
+		h.mu.Lock()
+		h.gotPath, h.gotCookie, h.gotProto = r.URL.Path, r.Header.Get("Cookie"), r.Header.Get("X-Forwarded-Proto")
+		cookie := h.gotCookie
+		h.mu.Unlock()
 		if strings.Contains(cookie, "niwari_session") {
 			t.Errorf("the Niwari session cookie reached Otari: %q", cookie)
 		}
@@ -113,17 +129,26 @@ func TestOtariDashboardService(t *testing.T) {
 	t.Cleanup(otari.Close)
 
 	provider := &dashboardProviderStub{}
-	e := newDashboardTestEnv(t, otari.URL, provider, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		containerSeen = strings.Contains(r.Header.Get("Cookie"), "otari_dashboard_session")
-		mu.Unlock()
+	h.env = newDashboardTestEnv(t, otari.URL, provider, func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		h.containerSeen = strings.Contains(r.Header.Get("Cookie"), "otari_dashboard_session")
+		h.mu.Unlock()
 		_, _ = io.WriteString(w, "ok")
 	})
+	return h
+}
+
+func checkOtariDashboardServiceDef(t *testing.T, e *testEnv) {
+	t.Helper()
 	otariDef, ok := e.gateway.cfg.ServiceByName("otari")
 	if !ok || otariDef.Kind != config.ServiceKindProxy || !otariDef.OtariDashboard || !otariDef.AllowsRole(auth.RoleAdmin) || otariDef.AllowsRole(auth.RoleMember) {
 		t.Fatalf("built-in otari service = %+v ok=%v", otariDef, ok)
 	}
+}
 
+func checkOtariDashboardMemberAccess(t *testing.T, h *otariDashboardHarness) {
+	t.Helper()
+	e := h.env
 	// Members never see the card and are refused at the alias and the
 	// service header alike.
 	hash, _ := auth.HashPassword("member password 123")
@@ -155,16 +180,18 @@ func TestOtariDashboardService(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "ok") {
 		t.Fatalf("member stale-root status=%d body=%q", resp.StatusCode, body)
 	}
+}
 
+func checkOtariDashboardAdminRouting(t *testing.T, e *testEnv, admin *http.Client) {
+	t.Helper()
 	// An administrator sees the card, switches their root through the
 	// alias, and reaches the dashboard at "/". Its own cookie passes
 	// through while the Niwari session stays behind.
-	admin := login(t, e, "admin", e.password)
-	_, body = doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/home", nil)
+	_, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/home", nil)
 	if !strings.Contains(body, `href="/otari"`) {
 		t.Fatal("admin home missing the otari card")
 	}
-	resp, _ = doRequest(t, admin, http.MethodGet, e.server.URL+"/otari", nil)
+	resp, _ := doRequest(t, admin, http.MethodGet, e.server.URL+"/otari", nil)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
 		t.Fatalf("admin alias status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
@@ -175,9 +202,12 @@ func TestOtariDashboardService(t *testing.T) {
 	if setCookie := resp.Header.Get("Set-Cookie"); !strings.Contains(setCookie, "otari_dashboard_session") {
 		t.Fatalf("dashboard Set-Cookie did not pass through: %q", setCookie)
 	}
-	mu.Lock()
-	path, proto := gotPath, gotProto
-	mu.Unlock()
+}
+
+func checkOtariDashboardCookieIsolation(t *testing.T, h *otariDashboardHarness, admin *http.Client) {
+	t.Helper()
+	e := h.env
+	path, _, proto := h.snapshot()
 	if path != "/" {
 		t.Fatalf("upstream path = %q", path)
 	}
@@ -187,13 +217,11 @@ func TestOtariDashboardService(t *testing.T) {
 
 	// The browser now holds the dashboard's cookie; the next root request
 	// must carry it to Otari while the Niwari session stays behind.
-	resp, body = doRequest(t, admin, http.MethodGet, e.server.URL+"/api/v1/bootstrap", nil)
+	resp, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/api/v1/bootstrap", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "otari dashboard for /api/v1/bootstrap") {
 		t.Fatalf("admin follow-up status=%d body=%q", resp.StatusCode, body)
 	}
-	mu.Lock()
-	cookie := gotCookie
-	mu.Unlock()
+	_, cookie, _ := h.snapshot()
 	if strings.Contains(cookie, "niwari_session") {
 		t.Fatalf("the Niwari session cookie reached Otari: %q", cookie)
 	}
@@ -207,12 +235,19 @@ func TestOtariDashboardService(t *testing.T) {
 	if _, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/dsh/manifest", nil); !strings.Contains(body, "ok") {
 		t.Fatalf("container request failed: %q", body)
 	}
-	mu.Lock()
-	leaked := containerSeen
-	mu.Unlock()
-	if leaked {
+	if h.sawContainerDashboardCookie() {
 		t.Fatal("the Otari dashboard session cookie reached a user container")
 	}
+}
+
+func TestOtariDashboardService(t *testing.T) {
+	h := newOtariDashboardHarness(t)
+	e := h.env
+	checkOtariDashboardServiceDef(t, e)
+	checkOtariDashboardMemberAccess(t, h)
+	admin := login(t, e, "admin", e.password)
+	checkOtariDashboardAdminRouting(t, e, admin)
+	checkOtariDashboardCookieIsolation(t, h, admin)
 }
 
 // budgetStub is an llmkey provider whose keys report a fixed budget, for
@@ -306,24 +341,27 @@ func truncateString(s string, n int) string {
 // triggers one server-side sign-in whose cookie rides back on the same
 // response, a working session is left alone, an expired session is replaced,
 // and API-style requests never trigger the control calls at all.
-func TestOtariDashboardAutoSignIn(t *testing.T) {
-	var (
-		mu       sync.Mutex
-		session  string
-		signins  int
-		probes   int
-		apiCalls int
-	)
+type otariAutoSignInState struct {
+	mu       sync.Mutex
+	session  string
+	signins  int
+	probes   int
+	apiCalls int
+}
+
+func newOtariAutoSignInServer(t *testing.T) (*httptest.Server, *otariAutoSignInState) {
+	t.Helper()
+	state := &otariAutoSignInState{}
 	otari := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
+		state.mu.Lock()
 		cookie := r.Header.Get("Cookie")
 		path, method := r.URL.Path, r.Method
-		mu.Unlock()
+		state.mu.Unlock()
 		if strings.Contains(cookie, "niwari_session") {
 			t.Errorf("the Niwari session cookie reached Otari: %q", cookie)
 		}
-		mu.Lock()
-		defer mu.Unlock()
+		state.mu.Lock()
+		defer state.mu.Unlock()
 		switch {
 		case method == http.MethodPost && path == "/api/v1/auth/session":
 			var body map[string]any
@@ -333,27 +371,32 @@ func TestOtariDashboardAutoSignIn(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			signins++
-			session = fmt.Sprintf("s%d", signins)
-			http.SetCookie(w, &http.Cookie{Name: "otari_dashboard_session", Value: session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+			state.signins++
+			state.session = fmt.Sprintf("s%d", state.signins)
+			http.SetCookie(w, &http.Cookie{Name: "otari_dashboard_session", Value: state.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": "u-1"})
 		case method == http.MethodGet && path == "/api/v1/auth/profile":
-			probes++
-			if session != "" && strings.Contains(cookie, "otari_dashboard_session="+session) {
+			state.probes++
+			if state.session != "" && strings.Contains(cookie, "otari_dashboard_session="+state.session) {
 				w.WriteHeader(http.StatusOK)
 				return
 			}
 			w.WriteHeader(http.StatusUnauthorized)
 		default:
 			if strings.HasPrefix(path, "/api/") {
-				apiCalls++
+				state.apiCalls++
 			}
 			_, _ = io.WriteString(w, "otari dashboard for "+path)
 		}
 	}))
 	t.Cleanup(otari.Close)
+	return otari, state
+}
 
+func newOtariAutoSignInHarness(t *testing.T) (*testEnv, *otariAutoSignInState) {
+	t.Helper()
+	otari, state := newOtariAutoSignInServer(t)
 	provider := &dashboardProviderStub{
 		credential: map[string]any{"email": "operator@example.com", "password": "correct otari password"},
 	}
@@ -369,8 +412,11 @@ func TestOtariDashboardAutoSignIn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}, provider)
-	admin := login(t, e, "admin", e.password)
+	return e, state
+}
 
+func checkOtariAutoSignInFirstVisit(t *testing.T, e *testEnv, state *otariAutoSignInState, admin *http.Client) {
+	t.Helper()
 	// First visit: the alias only switches the default root, so the sign-in
 	// control calls happen on the "/" page that follows. No Otari cookie is
 	// present yet, so one probe and one sign-in hand the session cookie
@@ -386,35 +432,61 @@ func TestOtariDashboardAutoSignIn(t *testing.T) {
 	if setCookie := resp.Header.Get("Set-Cookie"); !strings.Contains(setCookie, "otari_dashboard_session=s1") {
 		t.Fatalf("first navigation Set-Cookie = %q", setCookie)
 	}
+	state.mu.Lock()
+	signins, probes := state.signins, state.probes
+	state.mu.Unlock()
 	if signins != 1 || probes != 1 {
 		t.Fatalf("first navigation: signins=%d probes=%d", signins, probes)
 	}
+}
 
+func checkOtariAutoSignInReuseAndExpiry(t *testing.T, e *testEnv, state *otariAutoSignInState, admin *http.Client) {
+	t.Helper()
 	// Second visit with the working cookie: no further sign-in.
 	navigateHTML(t, admin, e.server.URL+"/settings")
+	state.mu.Lock()
+	signins, probes := state.signins, state.probes
+	state.mu.Unlock()
 	if signins != 1 || probes != 2 {
 		t.Fatalf("second navigation: signins=%d probes=%d", signins, probes)
 	}
 
 	// The session dies server-side; the next navigation signs in again.
-	mu.Lock()
-	session = "revoked"
-	mu.Unlock()
-	resp, _ = navigateHTML(t, admin, e.server.URL+"/settings")
+	state.mu.Lock()
+	state.session = "revoked"
+	state.mu.Unlock()
+	resp, _ := navigateHTML(t, admin, e.server.URL+"/settings")
 	if setCookie := resp.Header.Get("Set-Cookie"); !strings.Contains(setCookie, "otari_dashboard_session=s2") {
 		t.Fatalf("expired session Set-Cookie = %q", setCookie)
 	}
+	state.mu.Lock()
+	signins = state.signins
+	state.mu.Unlock()
 	if signins != 2 {
 		t.Fatalf("expired session signins=%d", signins)
 	}
+}
 
+func checkOtariAutoSignInAPIBypass(t *testing.T, e *testEnv, state *otariAutoSignInState, admin *http.Client) {
+	t.Helper()
 	// API-style traffic (the SPA's fetches) never pays for the control calls.
 	req, _ := http.NewRequest(http.MethodGet, e.server.URL+"/api/v1/usage/summary", nil)
-	resp, _ = doRequestRaw(t, admin, req)
+	resp, _ := doRequestRaw(t, admin, req)
 	resp.Body.Close()
+	state.mu.Lock()
+	signins, probes := state.signins, state.probes
+	state.mu.Unlock()
 	if signins != 2 || probes != 3 {
 		t.Fatalf("api fetch: signins=%d probes=%d", signins, probes)
 	}
+}
+
+func TestOtariDashboardAutoSignIn(t *testing.T) {
+	e, state := newOtariAutoSignInHarness(t)
+	admin := login(t, e, "admin", e.password)
+	checkOtariAutoSignInFirstVisit(t, e, state, admin)
+	checkOtariAutoSignInReuseAndExpiry(t, e, state, admin)
+	checkOtariAutoSignInAPIBypass(t, e, state, admin)
 }
 
 // TestOtariDashboardAutoSignInWithMasterKey verifies the fallback

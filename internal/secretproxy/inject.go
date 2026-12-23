@@ -77,41 +77,79 @@ func templateReferencesSecret(tmpl *template.Template) bool {
 func nodeReferencesSecret(node parse.Node) bool {
 	switch n := node.(type) {
 	case *parse.ListNode:
-		if n == nil {
-			return false
-		}
-		for _, child := range n.Nodes {
-			if nodeReferencesSecret(child) {
-				return true
-			}
-		}
+		return listReferencesSecret(n)
 	case *parse.ActionNode:
-		return n != nil && pipeReferencesSecret(n.Pipe)
+		return actionReferencesSecret(n)
 	case *parse.PipeNode:
 		return pipeReferencesSecret(n)
 	case *parse.CommandNode:
-		if n == nil {
-			return false
-		}
-		for _, arg := range n.Args {
-			if nodeReferencesSecret(arg) {
-				return true
-			}
-		}
+		return commandReferencesSecret(n)
 	case *parse.FieldNode:
-		return n != nil && len(n.Ident) == 1 && n.Ident[0] == "Secret"
+		return fieldReferencesSecret(n)
 	case *parse.ChainNode:
-		return n != nil && nodeReferencesSecret(n.Node)
+		return chainReferencesSecret(n)
 	case *parse.IfNode:
-		return n != nil && branchReferencesSecret(n.BranchNode)
+		return ifReferencesSecret(n)
 	case *parse.RangeNode:
-		return n != nil && branchReferencesSecret(n.BranchNode)
+		return rangeReferencesSecret(n)
 	case *parse.WithNode:
-		return n != nil && branchReferencesSecret(n.BranchNode)
+		return withReferencesSecret(n)
 	case *parse.TemplateNode:
-		return n != nil && pipeReferencesSecret(n.Pipe)
+		return templateNodeReferencesSecret(n)
 	}
 	return false
+}
+
+func listReferencesSecret(n *parse.ListNode) bool {
+	if n == nil {
+		return false
+	}
+	for _, child := range n.Nodes {
+		if nodeReferencesSecret(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func actionReferencesSecret(n *parse.ActionNode) bool {
+	return n != nil && pipeReferencesSecret(n.Pipe)
+}
+
+func commandReferencesSecret(n *parse.CommandNode) bool {
+	if n == nil {
+		return false
+	}
+	for _, arg := range n.Args {
+		if nodeReferencesSecret(arg) {
+			return true
+		}
+	}
+	return false
+}
+
+func fieldReferencesSecret(n *parse.FieldNode) bool {
+	return n != nil && len(n.Ident) == 1 && n.Ident[0] == "Secret"
+}
+
+func chainReferencesSecret(n *parse.ChainNode) bool {
+	return n != nil && nodeReferencesSecret(n.Node)
+}
+
+func ifReferencesSecret(n *parse.IfNode) bool {
+	return n != nil && branchReferencesSecret(n.BranchNode)
+}
+
+func rangeReferencesSecret(n *parse.RangeNode) bool {
+	return n != nil && branchReferencesSecret(n.BranchNode)
+}
+
+func withReferencesSecret(n *parse.WithNode) bool {
+	return n != nil && branchReferencesSecret(n.BranchNode)
+}
+
+func templateNodeReferencesSecret(n *parse.TemplateNode) bool {
+	return n != nil && pipeReferencesSecret(n.Pipe)
 }
 
 func pipeReferencesSecret(pipe *parse.PipeNode) bool {

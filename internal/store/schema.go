@@ -11,35 +11,24 @@ func (db *DB) migrate() error {
 	if _, err := db.conn.Exec(schema); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
-	if err := db.addColumn("users", "default_root_service", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
+	columns := []struct {
+		table, column, decl string
+	}{
+		{"users", "default_root_service", "TEXT NOT NULL DEFAULT ''"},
+		{"user_llm_keys", "budget_usd", "REAL NOT NULL DEFAULT 0"},
+		{"user_llm_keys", "budget_reset", "TEXT NOT NULL DEFAULT ''"},
+		{"user_llm_keys", "allowed_models", "TEXT NOT NULL DEFAULT ''"},
+		{"user_llm_keys", "scopes", "TEXT NOT NULL DEFAULT ''"},
+		{"sessions", "view_as_user_id", "TEXT NOT NULL DEFAULT ''"},
+		{"sessions", "view_as_service", "TEXT NOT NULL DEFAULT ''"},
+		{"instances", "stopped_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"api_tokens", "created_by", "TEXT NOT NULL DEFAULT ''"},
+		{"api_tokens", "created_by_admin", "INTEGER NOT NULL DEFAULT 0"},
 	}
-	if err := db.addColumn("user_llm_keys", "budget_usd", "REAL NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
-	if err := db.addColumn("user_llm_keys", "budget_reset", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-	if err := db.addColumn("user_llm_keys", "allowed_models", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-	if err := db.addColumn("user_llm_keys", "scopes", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-	if err := db.addColumn("sessions", "view_as_user_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-	if err := db.addColumn("sessions", "view_as_service", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-	if err := db.addColumn("instances", "stopped_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
-	if err := db.addColumn("api_tokens", "created_by", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-	if err := db.addColumn("api_tokens", "created_by_admin", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
+	for _, column := range columns {
+		if err := db.addColumn(column.table, column.column, column.decl); err != nil {
+			return err
+		}
 	}
 	// Existing stopped rows predate stopped_at. Their updated_at is the last
 	// state change, so use it as the best available stop timestamp instead of

@@ -39,6 +39,12 @@ func TestServiceSwitcherAndDSHProxy(t *testing.T) {
 	}
 	e := newTestEnv(t, backend)
 	client := login(t, e, "admin", e.password)
+	assertDSHHomeAndMountRedirects(t, e, client)
+	assertDSHTokenExchangeAndCookies(t, e, client, &gotPath, &gotHost, &gotAuth, &gotCookie)
+}
+
+func assertDSHHomeAndMountRedirects(t *testing.T, e *testEnv, client *http.Client) {
+	t.Helper()
 	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `href="/dsh/"`) || !strings.Contains(body, `href="/opencode"`) {
 		t.Fatalf("home status=%d body=%s", resp.StatusCode, body)
@@ -51,12 +57,16 @@ func TestServiceSwitcherAndDSHProxy(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/dsh/?token=test-launch-token" {
 		t.Fatalf("launch redirect status=%d location=%s", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/dsh/?token=test-launch-token", nil)
-	if resp.StatusCode != http.StatusSeeOther || gotPath != "/" || gotHost != strings.TrimPrefix(e.server.URL, "http://") {
-		t.Fatalf("token exchange status=%d path=%s host=%s", resp.StatusCode, gotPath, gotHost)
+}
+
+func assertDSHTokenExchangeAndCookies(t *testing.T, e *testEnv, client *http.Client, gotPath, gotHost, gotAuth, gotCookie *string) {
+	t.Helper()
+	resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/dsh/?token=test-launch-token", nil)
+	if resp.StatusCode != http.StatusSeeOther || *gotPath != "/" || *gotHost != strings.TrimPrefix(e.server.URL, "http://") {
+		t.Fatalf("token exchange status=%d path=%s host=%s", resp.StatusCode, *gotPath, *gotHost)
 	}
-	if gotAuth != "" || strings.Contains(gotCookie, "niwari_session") || strings.Contains(gotCookie, "ocg_session") {
-		t.Fatalf("dsh auth=%q cookie=%q", gotAuth, gotCookie)
+	if *gotAuth != "" || strings.Contains(*gotCookie, "niwari_session") || strings.Contains(*gotCookie, "ocg_session") {
+		t.Fatalf("dsh auth=%q cookie=%q", *gotAuth, *gotCookie)
 	}
 	if !strings.Contains(resp.Header.Get("Set-Cookie"), "Path=/dsh/") {
 		t.Fatalf("dsh cookie path was not rewritten: %s", resp.Header.Get("Set-Cookie"))
@@ -288,62 +298,65 @@ func TestHeaderServiceSwitch(t *testing.T) {
 	}
 	e := extraBasicRootEnv(t, backend)
 	client := login(t, e, "admin", e.password)
+	assertHeaderServiceBaselineAndSwitch(t, e, client, &gotUser, &gotHeader, &gotPath)
+	assertHeaderServiceErrorsAndMountPrecedence(t, e, client, &gotUser, &gotPath)
+}
 
-	// Baseline: root requests work without the header.
-	baseResp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/api/info", nil)
-	if baseResp.StatusCode != http.StatusOK || gotUser != "opencode" {
-		t.Fatalf("baseline root: status=%d user=%q", baseResp.StatusCode, gotUser)
+func doServiceHeaderRequest(t *testing.T, client *http.Client, target, service string) (*http.Response, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, target, nil)
+	if service != "" {
+		req.Header.Set("X-Niwari-Service", service)
 	}
-
-	// The header reroutes root requests to another basic service, with the
-	// path forwarded unchanged and the header stripped before forwarding.
-	req, _ := http.NewRequest(http.MethodGet, e.server.URL+"/api/info", nil)
-	req.Header.Set("X-Niwari-Service", "mirror")
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	respBody, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || gotUser != "mirror" || gotPath != "/api/info" {
-		t.Fatalf("header switch: status=%d user=%q path=%q body=%.200s", resp.StatusCode, gotUser, gotPath, respBody)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp, string(body)
+}
+
+func assertHeaderServiceBaselineAndSwitch(t *testing.T, e *testEnv, client *http.Client, gotUser, gotHeader, gotPath *string) {
+	t.Helper()
+	// Baseline: root requests work without the header.
+	baseResp, _ := doServiceHeaderRequest(t, client, e.server.URL+"/api/info", "")
+	if baseResp.StatusCode != http.StatusOK || *gotUser != "opencode" {
+		t.Fatalf("baseline root: status=%d user=%q", baseResp.StatusCode, *gotUser)
 	}
-	if gotHeader != "" {
+
+	// The header reroutes root requests to another basic service, with the
+	// path forwarded unchanged and the header stripped before forwarding.
+	resp, respBody := doServiceHeaderRequest(t, client, e.server.URL+"/api/info", "mirror")
+	if resp.StatusCode != http.StatusOK || *gotUser != "mirror" || *gotPath != "/api/info" {
+		t.Fatalf("header switch: status=%d user=%q path=%q body=%.200s", resp.StatusCode, *gotUser, *gotPath, respBody)
+	}
+	if *gotHeader != "" {
 		t.Fatalf("X-Niwari-Service leaked to the backend")
 	}
 	vary := strings.Join(resp.Header.Values("Vary"), ", ")
 	if !strings.Contains(vary, serviceHeader) || !strings.Contains(vary, "Cookie") {
 		t.Fatalf("vary = %q", vary)
 	}
+}
 
+func assertHeaderServiceErrorsAndMountPrecedence(t *testing.T, e *testEnv, client *http.Client, gotUser, gotPath *string) {
+	t.Helper()
 	// Unknown, disabled and token services are explicit errors.
 	for name, want := range map[string]string{
 		"nope": "unknown service",
 		"dsh":  "does not support header routing",
 	} {
-		req, _ := http.NewRequest(http.MethodGet, e.server.URL+"/api/info", nil)
-		req.Header.Set("X-Niwari-Service", name)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), want) {
+		resp, body := doServiceHeaderRequest(t, client, e.server.URL+"/api/info", name)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, want) {
 			t.Fatalf("header %s: status=%d body=%s", name, resp.StatusCode, body)
 		}
 	}
 
 	// Path mounts keep winning over the header.
-	req, _ = http.NewRequest(http.MethodGet, e.server.URL+"/mirror/x", nil)
-	req.Header.Set("X-Niwari-Service", "alt")
-	resp, err = client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || gotUser != "mirror" || gotPath != "/x" {
-		t.Fatalf("mount precedence: status=%d user=%q path=%q", resp.StatusCode, gotUser, gotPath)
+	resp, _ := doServiceHeaderRequest(t, client, e.server.URL+"/mirror/x", "alt")
+	if resp.StatusCode != http.StatusOK || *gotUser != "mirror" || *gotPath != "/x" {
+		t.Fatalf("mount precedence: status=%d user=%q path=%q", resp.StatusCode, *gotUser, *gotPath)
 	}
 }
 
@@ -355,19 +368,29 @@ func TestPerUserDefaultRoot(t *testing.T) {
 	}
 	e := extraBasicRootEnv(t, backend)
 	client := login(t, e, "admin", e.password)
+	assertInitialDefaultRoot(t, e, client, &gotUser)
+	assertAliasSwitchToAlt(t, e, client, &gotUser)
+	assertHeaderOverridesStoredRoot(t, e, client, &gotUser)
+	assertSwitchBackRestoresDefaultRoot(t, e, client, &gotUser)
+}
 
+func assertInitialDefaultRoot(t *testing.T, e *testEnv, client *http.Client, gotUser *string) {
+	t.Helper()
 	// Without a preference the global root_default answers at "/".
 	resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/", nil)
-	if resp.StatusCode != http.StatusOK || gotUser != "opencode" {
-		t.Fatalf("default root: status=%d user=%q", resp.StatusCode, gotUser)
+	if resp.StatusCode != http.StatusOK || *gotUser != "opencode" {
+		t.Fatalf("default root: status=%d user=%q", resp.StatusCode, *gotUser)
 	}
 	homeResp, homeBody := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/home", nil)
 	if homeResp.StatusCode != http.StatusOK || !strings.Contains(homeBody, `href="/opencode"`) || !strings.Contains(homeBody, `href="/alt"`) {
 		t.Fatalf("home does not list the root services: %s", homeBody)
 	}
+}
 
+func assertAliasSwitchToAlt(t *testing.T, e *testEnv, client *http.Client, gotUser *string) {
+	t.Helper()
 	// A root alias switches the user's default and lands at "/".
-	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/alt", nil)
+	resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/alt", nil)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
 		t.Fatalf("switch status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
@@ -376,35 +399,35 @@ func TestPerUserDefaultRoot(t *testing.T) {
 		t.Fatalf("default root not stored: %+v err=%v", user, err)
 	}
 	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/", nil)
-	if resp.StatusCode != http.StatusOK || gotUser != "alt" {
-		t.Fatalf("per-user root: status=%d user=%q", resp.StatusCode, gotUser)
+	if resp.StatusCode != http.StatusOK || *gotUser != "alt" {
+		t.Fatalf("per-user root: status=%d user=%q", resp.StatusCode, *gotUser)
 	}
 	// Deep links through the alias carry over.
 	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/alt/settings", nil)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/settings" {
 		t.Fatalf("switch deep link: status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
+}
 
+func assertHeaderOverridesStoredRoot(t *testing.T, e *testEnv, client *http.Client, gotUser *string) {
+	t.Helper()
 	// The header still wins over the stored preference.
-	req, _ := http.NewRequest(http.MethodGet, e.server.URL+"/api/info", nil)
-	req.Header.Set("X-Niwari-Service", "opencode")
-	resp2, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	resp, _ := doServiceHeaderRequest(t, client, e.server.URL+"/api/info", "opencode")
+	if resp.StatusCode != http.StatusOK || *gotUser != "opencode" {
+		t.Fatalf("header over preference: status=%d user=%q", resp.StatusCode, *gotUser)
 	}
-	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusOK || gotUser != "opencode" {
-		t.Fatalf("header over preference: status=%d user=%q", resp2.StatusCode, gotUser)
-	}
+}
 
+func assertSwitchBackRestoresDefaultRoot(t *testing.T, e *testEnv, client *http.Client, gotUser *string) {
+	t.Helper()
 	// Switching back through the OpenCode alias restores the global default.
-	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/opencode", nil)
+	resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/opencode", nil)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
 		t.Fatalf("switch back: status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/", nil)
-	if resp.StatusCode != http.StatusOK || gotUser != "opencode" {
-		t.Fatalf("restored root: status=%d user=%q", resp.StatusCode, gotUser)
+	if resp.StatusCode != http.StatusOK || *gotUser != "opencode" {
+		t.Fatalf("restored root: status=%d user=%q", resp.StatusCode, *gotUser)
 	}
 
 	// A stored preference for a service that disappeared falls back safely.
@@ -412,8 +435,8 @@ func TestPerUserDefaultRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/", nil)
-	if resp.StatusCode != http.StatusOK || gotUser != "opencode" {
-		t.Fatalf("vanished preference: status=%d user=%q", resp.StatusCode, gotUser)
+	if resp.StatusCode != http.StatusOK || *gotUser != "opencode" {
+		t.Fatalf("vanished preference: status=%d user=%q", resp.StatusCode, *gotUser)
 	}
 }
 
@@ -470,7 +493,13 @@ content = "models: {{ range .LLMModels }}{{ . }} {{ end }}"
 		cfg.Services = defs
 	})
 	client := login(t, e, "admin", e.password)
+	assertStubMountEntryRedirects(t, e, client)
+	assertStubTokenExchange(t, e, client, &gotPath, &gotAuth)
+	assertStubServesAndRootIsolation(t, e, client, &gotPath, &gotAuth)
+}
 
+func assertStubMountEntryRedirects(t *testing.T, e *testEnv, client *http.Client) {
+	t.Helper()
 	// The mount entry triggers the launch-token redirect.
 	resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/stub", nil)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/stub/" {
@@ -480,24 +509,32 @@ content = "models: {{ range .LLMModels }}{{ . }} {{ end }}"
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/stub/?token=test-launch-token" {
 		t.Fatalf("launch redirect: status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
+}
+
+func assertStubTokenExchange(t *testing.T, e *testEnv, client *http.Client, gotPath, gotAuth *string) {
+	t.Helper()
 	// The token exchange stores the service's cookie, scoped to the mount.
-	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/stub/?token=test-launch-token", nil)
-	if resp.StatusCode != http.StatusSeeOther || gotPath != "/" || gotAuth != "" {
-		t.Fatalf("token exchange: status=%d path=%q auth=%q", resp.StatusCode, gotPath, gotAuth)
+	resp, _ := doRequest(t, client, http.MethodGet, e.server.URL+"/stub/?token=test-launch-token", nil)
+	if resp.StatusCode != http.StatusSeeOther || *gotPath != "/" || *gotAuth != "" {
+		t.Fatalf("token exchange: status=%d path=%q auth=%q", resp.StatusCode, *gotPath, *gotAuth)
 	}
 	if !strings.Contains(resp.Header.Get("Set-Cookie"), "Path=/stub/") {
 		t.Fatalf("stub cookie path was not rewritten: %s", resp.Header.Get("Set-Cookie"))
 	}
+}
+
+func assertStubServesAndRootIsolation(t *testing.T, e *testEnv, client *http.Client, gotPath, gotAuth *string) {
+	t.Helper()
 	// With the cookie, the service serves normally.
 	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/stub/", nil)
-	if resp.StatusCode != http.StatusOK || body != "stub ok" || gotPath != "/" {
-		t.Fatalf("stub index: status=%d body=%q path=%q", resp.StatusCode, body, gotPath)
+	if resp.StatusCode != http.StatusOK || body != "stub ok" || *gotPath != "/" {
+		t.Fatalf("stub index: status=%d body=%q path=%q", resp.StatusCode, body, *gotPath)
 	}
 	// OpenCode at the root still sees its own credentials, not stub's.
 	resp, _ = doRequest(t, client, http.MethodGet, e.server.URL+"/api/info", nil)
 	resp.Body.Close()
-	if gotPath != "/api/info" || gotAuth == "" {
-		t.Fatalf("root service lost its auth: path=%q auth=%q", gotPath, gotAuth)
+	if *gotPath != "/api/info" || *gotAuth == "" {
+		t.Fatalf("root service lost its auth: path=%q auth=%q", *gotPath, *gotAuth)
 	}
 }
 
@@ -587,34 +624,46 @@ func TestResponseSecretScrub(t *testing.T) {
 		})
 	})
 	client := login(t, e, "admin", e.password)
+	assertSecretScrubEchoResponse(t, client, e.server.URL, llmKey, &gotAuth)
+	assertSecretScrubDeclaredSecret(t, client, e.server.URL)
+	assertSecretScrubStreamAndOversize(t, client, e.server.URL, llmKey)
+}
 
+func assertSecretScrubEchoResponse(t *testing.T, client *http.Client, baseURL, llmKey string, gotAuth *string) {
+	t.Helper()
 	// The injected password (in both raw and Authorization-header base64
 	// spelling) and the LLM key are redacted, and Content-Length stays honest.
-	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/echo", nil)
+	resp, body := doRequest(t, client, http.MethodGet, baseURL+"/echo", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("echo status=%d body=%s", resp.StatusCode, body)
 	}
-	if strings.Contains(body, llmKey) || strings.Contains(body, strings.TrimPrefix(gotAuth, "Basic ")) || !strings.Contains(body, `"key":"***"`) {
-		t.Fatalf("secrets survived a JSON response: auth=%q body=%s", gotAuth, body)
+	if strings.Contains(body, llmKey) || strings.Contains(body, strings.TrimPrefix(*gotAuth, "Basic ")) || !strings.Contains(body, `"key":"***"`) {
+		t.Fatalf("secrets survived a JSON response: auth=%q body=%s", *gotAuth, body)
 	}
 	if declared, _ := strconv.Atoi(resp.Header.Get("Content-Length")); declared != len(body) {
 		t.Fatalf("content-length=%d body-length=%d", declared, len(body))
 	}
+}
 
+func assertSecretScrubDeclaredSecret(t *testing.T, client *http.Client, baseURL string) {
+	t.Helper()
 	// A declared secret_env value is scrubbed without any length floor.
-	resp, body = doRequest(t, client, http.MethodGet, e.server.URL+"/sec/echo", nil)
+	resp, body := doRequest(t, client, http.MethodGet, baseURL+"/sec/echo", nil)
 	if resp.StatusCode != http.StatusOK || body != `{"declared":"***"}` {
 		t.Fatalf("declared secret: status=%d body=%s", resp.StatusCode, body)
 	}
+}
 
+func assertSecretScrubStreamAndOversize(t *testing.T, client *http.Client, baseURL, llmKey string) {
+	t.Helper()
 	// SSE streams must never be buffered, so they pass through as-is.
-	resp, body = doRequest(t, client, http.MethodGet, e.server.URL+"/stream", nil)
+	resp, body := doRequest(t, client, http.MethodGet, baseURL+"/stream", nil)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" || !strings.Contains(body, llmKey) {
 		t.Fatalf("stream: status=%d content-type=%q body=%q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
 
 	// Bodies too large to buffer stream through untouched.
-	resp, body = doRequest(t, client, http.MethodGet, e.server.URL+"/big", nil)
+	resp, body = doRequest(t, client, http.MethodGet, baseURL+"/big", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, llmKey) {
 		t.Fatalf("oversize body: status=%d contains_key=%v", resp.StatusCode, strings.Contains(body, llmKey))
 	}

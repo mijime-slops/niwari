@@ -168,67 +168,113 @@ func ParseConfig(data []byte) (Config, error) {
 		return Config{}, fmt.Errorf("decode niwac config: %w", err)
 	}
 	cfg := DefaultConfig()
-	var err error
 	if strings.TrimSpace(file.ApprovalTimeout) != "" {
-		cfg.ApprovalTimeout, err = time.ParseDuration(strings.TrimSpace(file.ApprovalTimeout))
-		if err != nil || cfg.ApprovalTimeout <= 0 {
-			return Config{}, fmt.Errorf("approval_timeout must be a positive duration")
+		timeout, err := parsePositiveDuration(file.ApprovalTimeout, "approval_timeout")
+		if err != nil {
+			return Config{}, err
 		}
+		cfg.ApprovalTimeout = timeout
 	}
 	if strings.TrimSpace(file.ApprovalWindow) != "" {
-		cfg.ApprovalWindow, err = time.ParseDuration(strings.TrimSpace(file.ApprovalWindow))
-		if err != nil || cfg.ApprovalWindow <= 0 {
-			return Config{}, fmt.Errorf("approval_window must be a positive duration")
+		window, err := parsePositiveDuration(file.ApprovalWindow, "approval_window")
+		if err != nil {
+			return Config{}, err
 		}
+		cfg.ApprovalWindow = window
 	}
 	if file.Passthrough != nil {
-		cfg.PassthroughConfigured = true
-		cfg.Passthrough = make([]string, 0, len(file.Passthrough))
-		for i, raw := range file.Passthrough {
-			pattern, err := normalizePassthroughPattern(raw)
-			if err != nil {
-				return Config{}, fmt.Errorf("passthrough #%d: %w", i+1, err)
-			}
-			cfg.Passthrough = append(cfg.Passthrough, pattern)
+		patterns, err := normalizePassthrough(file.Passthrough)
+		if err != nil {
+			return Config{}, err
 		}
+		cfg.PassthroughConfigured = true
+		cfg.Passthrough = patterns
 	}
-	auditMode := strings.ToLower(strings.TrimSpace(file.PassthroughAudit))
+	audit, err := parsePassthroughAudit(file.PassthroughAudit)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.PassthroughAudit = audit
+	secrets, declared, err := parseSecrets(file.Secrets)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Secrets = secrets
+	routes, err := normalizeRoutes(file.Routes, declared)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Routes = routes
+	return cfg, nil
+}
+
+func parsePositiveDuration(raw, field string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration", field)
+	}
+	return d, nil
+}
+
+func normalizePassthrough(raw []string) ([]string, error) {
+	patterns := make([]string, 0, len(raw))
+	for i, value := range raw {
+		pattern, err := normalizePassthroughPattern(value)
+		if err != nil {
+			return nil, fmt.Errorf("passthrough #%d: %w", i+1, err)
+		}
+		patterns = append(patterns, pattern)
+	}
+	return patterns, nil
+}
+
+func parsePassthroughAudit(raw string) (string, error) {
+	auditMode := strings.ToLower(strings.TrimSpace(raw))
 	if auditMode == "" {
 		auditMode = DefaultPassthroughAudit
 	}
 	switch auditMode {
 	case PassthroughAuditHost, PassthroughAuditNone:
-		cfg.PassthroughAudit = auditMode
+		return auditMode, nil
 	default:
-		return Config{}, fmt.Errorf("passthrough_audit must be %q or %q", PassthroughAuditHost, PassthroughAuditNone)
+		return "", fmt.Errorf("passthrough_audit must be %q or %q", PassthroughAuditHost, PassthroughAuditNone)
 	}
-	declared := make(map[string]string, len(file.Secrets))
-	for i, entry := range file.Secrets {
+}
+
+func parseSecrets(entries []fileSecret) ([]SecretDef, map[string]string, error) {
+	declared := make(map[string]string, len(entries))
+	var secrets []SecretDef
+	for i, entry := range entries {
 		name := strings.TrimSpace(entry.Name)
 		if !secretNamePattern.MatchString(name) {
-			return Config{}, fmt.Errorf("secret #%d: invalid name %q", i+1, entry.Name)
+			return nil, nil, fmt.Errorf("secret #%d: invalid name %q", i+1, entry.Name)
 		}
 		if _, exists := declared[name]; exists {
-			return Config{}, fmt.Errorf("secret #%d: duplicate name %q", i+1, name)
+			return nil, nil, fmt.Errorf("secret #%d: duplicate name %q", i+1, name)
 		}
 		kind := strings.TrimSpace(entry.Kind)
 		if kind == "" {
 			kind = DefaultSecretKind
 		}
 		if kind != DefaultSecretKind {
-			return Config{}, fmt.Errorf("secret %q: unsupported kind %q", name, entry.Kind)
+			return nil, nil, fmt.Errorf("secret %q: unsupported kind %q", name, entry.Kind)
 		}
 		declared[name] = kind
-		cfg.Secrets = append(cfg.Secrets, SecretDef{Name: name, Kind: kind})
+		secrets = append(secrets, SecretDef{Name: name, Kind: kind})
 	}
-	for i, entry := range file.Routes {
+	return secrets, declared, nil
+}
+
+func normalizeRoutes(entries []fileRoute, declared map[string]string) ([]Route, error) {
+	var routes []Route
+	for i, entry := range entries {
 		route, err := normalizeRoute(entry, declared)
 		if err != nil {
-			return Config{}, fmt.Errorf("route #%d: %w", i+1, err)
+			return nil, fmt.Errorf("route #%d: %w", i+1, err)
 		}
-		cfg.Routes = append(cfg.Routes, route)
+		routes = append(routes, route)
 	}
-	return cfg, nil
+	return routes, nil
 }
 
 func normalizeRoute(entry fileRoute, declared map[string]string) (Route, error) {
@@ -243,64 +289,21 @@ func normalizeRoute(entry fileRoute, declared map[string]string) (Route, error) 
 	if err := validateRouteHost(host); err != nil {
 		return Route{}, fmt.Errorf("host %q: %w", entry.Host, err)
 	}
-	if len(entry.Paths) == 0 {
-		return Route{}, fmt.Errorf("paths must list at least one pattern")
-	}
-	paths := make([]string, 0, len(entry.Paths))
-	patterns := make([]*regexp.Regexp, 0, len(entry.Paths))
-	for _, raw := range entry.Paths {
-		pattern := strings.TrimSpace(raw)
-		if pattern == "" {
-			return Route{}, fmt.Errorf("path pattern %q must be \"*\" or a path", raw)
-		}
-		if pattern != "*" && !strings.HasPrefix(pattern, "/") {
-			pattern = "/" + pattern
-		}
-		re, err := compilePathPattern(pattern)
-		if err != nil {
-			return Route{}, fmt.Errorf("path pattern %q: %w", raw, err)
-		}
-		paths = append(paths, pattern)
-		patterns = append(patterns, re)
-	}
-	if len(entry.Methods) == 0 {
-		return Route{}, fmt.Errorf("methods must list at least one HTTP method")
-	}
-	methods := make([]string, 0, len(entry.Methods))
-	seenMethods := make(map[string]bool, len(entry.Methods))
-	for _, raw := range entry.Methods {
-		method := strings.ToUpper(strings.TrimSpace(raw))
-		if !methodPattern.MatchString(method) {
-			return Route{}, fmt.Errorf("invalid method %q", raw)
-		}
-		if !seenMethods[method] {
-			seenMethods[method] = true
-			methods = append(methods, method)
-		}
-	}
-	header := strings.TrimSpace(entry.Inject.Header)
-	if header == "" {
-		header = DefaultInjectHeader
-	}
-	if !headerNamePattern.MatchString(header) {
-		return Route{}, fmt.Errorf("invalid inject header %q", entry.Inject.Header)
-	}
-	format := entry.Inject.Format
-	if strings.TrimSpace(format) == "" {
-		format = DefaultInjectFormat
-	}
-	injectTmpl, err := compileInjectTemplate(format)
+	paths, patterns, err := normalizeRoutePaths(entry.Paths)
 	if err != nil {
 		return Route{}, err
 	}
-	approval := strings.ToLower(strings.TrimSpace(entry.Approval))
-	if approval == "" {
-		approval = "none"
+	methods, err := normalizeRouteMethods(entry.Methods)
+	if err != nil {
+		return Route{}, err
 	}
-	switch approval {
-	case "none", "once", "always":
-	default:
-		return Route{}, fmt.Errorf("approval must be none, once or always")
+	inject, err := normalizeRouteInject(entry.Inject)
+	if err != nil {
+		return Route{}, err
+	}
+	approval, err := normalizeRouteApproval(entry.Approval)
+	if err != nil {
+		return Route{}, err
 	}
 	// Auditing is mandatory: every proxied request is recorded, so the field
 	// is accepted as documentation but cannot turn auditing off.
@@ -317,9 +320,84 @@ func normalizeRoute(entry fileRoute, declared map[string]string) (Route, error) 
 	}
 	return Route{
 		Name: name, Secret: secret, Host: host, Paths: paths, Methods: methods,
-		Inject: Inject{Header: header, Format: format, tmpl: injectTmpl}, Approval: approval, Audit: audit,
+		Inject: inject, Approval: approval, Audit: audit,
 		pathPatterns: patterns,
 	}, nil
+}
+
+func normalizeRoutePaths(rawPaths []string) ([]string, []*regexp.Regexp, error) {
+	if len(rawPaths) == 0 {
+		return nil, nil, fmt.Errorf("paths must list at least one pattern")
+	}
+	paths := make([]string, 0, len(rawPaths))
+	patterns := make([]*regexp.Regexp, 0, len(rawPaths))
+	for _, raw := range rawPaths {
+		pattern := strings.TrimSpace(raw)
+		if pattern == "" {
+			return nil, nil, fmt.Errorf("path pattern %q must be \"*\" or a path", raw)
+		}
+		if pattern != "*" && !strings.HasPrefix(pattern, "/") {
+			pattern = "/" + pattern
+		}
+		re, err := compilePathPattern(pattern)
+		if err != nil {
+			return nil, nil, fmt.Errorf("path pattern %q: %w", raw, err)
+		}
+		paths = append(paths, pattern)
+		patterns = append(patterns, re)
+	}
+	return paths, patterns, nil
+}
+
+func normalizeRouteMethods(rawMethods []string) ([]string, error) {
+	if len(rawMethods) == 0 {
+		return nil, fmt.Errorf("methods must list at least one HTTP method")
+	}
+	methods := make([]string, 0, len(rawMethods))
+	seenMethods := make(map[string]bool, len(rawMethods))
+	for _, raw := range rawMethods {
+		method := strings.ToUpper(strings.TrimSpace(raw))
+		if !methodPattern.MatchString(method) {
+			return nil, fmt.Errorf("invalid method %q", raw)
+		}
+		if !seenMethods[method] {
+			seenMethods[method] = true
+			methods = append(methods, method)
+		}
+	}
+	return methods, nil
+}
+
+func normalizeRouteInject(in fileInject) (Inject, error) {
+	header := strings.TrimSpace(in.Header)
+	if header == "" {
+		header = DefaultInjectHeader
+	}
+	if !headerNamePattern.MatchString(header) {
+		return Inject{}, fmt.Errorf("invalid inject header %q", in.Header)
+	}
+	format := in.Format
+	if strings.TrimSpace(format) == "" {
+		format = DefaultInjectFormat
+	}
+	injectTmpl, err := compileInjectTemplate(format)
+	if err != nil {
+		return Inject{}, err
+	}
+	return Inject{Header: header, Format: format, tmpl: injectTmpl}, nil
+}
+
+func normalizeRouteApproval(raw string) (string, error) {
+	approval := strings.ToLower(strings.TrimSpace(raw))
+	if approval == "" {
+		approval = "none"
+	}
+	switch approval {
+	case "none", "once", "always":
+		return approval, nil
+	default:
+		return "", fmt.Errorf("approval must be none, once or always")
+	}
 }
 
 // normalizePassthroughPattern validates a host pattern for the passthrough
@@ -336,12 +414,7 @@ func normalizePassthroughPattern(raw string) (string, error) {
 		return "", fmt.Errorf("host pattern %q must not contain a scheme, path, port, or whitespace", raw)
 	}
 	if strings.HasPrefix(pattern, "[") && strings.HasSuffix(pattern, "]") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(pattern, "["), "]")
-		ip := net.ParseIP(inner)
-		if ip == nil || ip.To4() != nil {
-			return "", fmt.Errorf("bracketed host pattern %q must be an IPv6 literal", raw)
-		}
-		return inner, nil
+		return normalizeBracketedHostPattern(pattern, raw)
 	}
 	if strings.Contains(pattern, ":") {
 		if net.ParseIP(pattern) == nil {
@@ -349,13 +422,29 @@ func normalizePassthroughPattern(raw string) (string, error) {
 		}
 		return pattern, nil
 	}
+	if err := validateHostPatternChars(pattern, raw); err != nil {
+		return "", err
+	}
+	return pattern, nil
+}
+
+func normalizeBracketedHostPattern(pattern, raw string) (string, error) {
+	inner := strings.TrimSuffix(strings.TrimPrefix(pattern, "["), "]")
+	ip := net.ParseIP(inner)
+	if ip == nil || ip.To4() != nil {
+		return "", fmt.Errorf("bracketed host pattern %q must be an IPv6 literal", raw)
+	}
+	return inner, nil
+}
+
+func validateHostPatternChars(pattern, raw string) error {
 	for _, r := range pattern {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' || r == '*' {
 			continue
 		}
-		return "", fmt.Errorf("invalid character %q in host pattern %q", r, raw)
+		return fmt.Errorf("invalid character %q in host pattern %q", r, raw)
 	}
-	return pattern, nil
+	return nil
 }
 
 // AllowsPassthrough reports whether host may be tunneled without TLS

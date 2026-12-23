@@ -196,6 +196,25 @@ func ValidateSpec(spec Spec) error {
 	if err := ValidateDeleteSpec(spec); err != nil {
 		return err
 	}
+	if err := validateSpecCore(spec); err != nil {
+		return err
+	}
+	if err := validateSpecCommandAndEnv(spec); err != nil {
+		return err
+	}
+	if err := validateSpecFilesAndToken(spec); err != nil {
+		return err
+	}
+	if err := validateSpecMounts(spec); err != nil {
+		return err
+	}
+	if spec.LLMBaseURL != "" && (spec.LLMAPIKey == "" || spec.LLMModel == "") {
+		return fmt.Errorf("LLM API key and model are required when LLM base URL is set")
+	}
+	return nil
+}
+
+func validateSpecCore(spec Spec) error {
 	if spec.Image == "" || spec.Port <= 0 || spec.Port > 65535 {
 		return fmt.Errorf("invalid image or port")
 	}
@@ -216,6 +235,10 @@ func ValidateSpec(spec Spec) error {
 			return fmt.Errorf("token pattern: %w", err)
 		}
 	}
+	return nil
+}
+
+func validateSpecCommandAndEnv(spec Spec) error {
 	for _, arg := range spec.Command {
 		if strings.TrimSpace(arg) == "" {
 			return fmt.Errorf("command must not contain empty arguments")
@@ -234,6 +257,10 @@ func ValidateSpec(spec Spec) error {
 			return fmt.Errorf("niwac binary path must be an absolute host path")
 		}
 	}
+	return nil
+}
+
+func validateSpecFilesAndToken(spec Spec) error {
 	for i, file := range spec.ConfigFiles {
 		if !strings.HasPrefix(file.Target, "/") || strings.TrimSpace(file.Content) == "" {
 			return fmt.Errorf("config file #%d needs an absolute target and rendered content", i+1)
@@ -247,6 +274,10 @@ func ValidateSpec(spec Spec) error {
 	if spec.SharedDir != "" && !strings.HasPrefix(spec.SharedDir, "/") {
 		return fmt.Errorf("shared directory must be an absolute path")
 	}
+	return nil
+}
+
+func validateSpecMounts(spec Spec) error {
 	seenTargets := make(map[string]bool, len(spec.Mounts))
 	for i, mount := range spec.Mounts {
 		if !strings.HasPrefix(mount.Host, "/") || !strings.HasPrefix(mount.Target, "/") {
@@ -259,9 +290,6 @@ func ValidateSpec(spec Spec) error {
 			return fmt.Errorf("mount #%d target %s is declared twice", i+1, mount.Target)
 		}
 		seenTargets[mount.Target] = true
-	}
-	if spec.LLMBaseURL != "" && (spec.LLMAPIKey == "" || spec.LLMModel == "") {
-		return fmt.Errorf("LLM API key and model are required when LLM base URL is set")
 	}
 	return nil
 }

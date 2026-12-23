@@ -52,7 +52,10 @@ func basicRequest(t *testing.T, method, target, username, password string) *http
 	return req
 }
 
-func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
+type basicAuthRouteSnapshot func() (user, password, path, raw string)
+
+func basicAuthRouteEnv(t *testing.T) (*testEnv, *http.Client, string, basicAuthRouteSnapshot) {
+	t.Helper()
 	var mu sync.Mutex
 	var gotUser, gotPassword, gotPath, gotRawAuth string
 	backend := func(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +79,11 @@ func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
 		defer mu.Unlock()
 		return gotUser, gotPassword, gotPath, gotRawAuth
 	}
+	return e, client, token, snapshot
+}
+
+func checkBasicAuthDefaultRoot(t *testing.T, client *http.Client, e *testEnv, token string, snapshot basicAuthRouteSnapshot) {
+	t.Helper()
 
 	// Without a stored preference the global root_default (OpenCode) answers.
 	resp, body := doRequestRaw(t, client, basicRequest(t, http.MethodGet, e.server.URL+"/api/info", "admin", token))
@@ -89,12 +97,16 @@ func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
 	if strings.Contains(raw, token) {
 		t.Fatalf("app token leaked in upstream Authorization: %q", raw)
 	}
+}
+
+func checkBasicAuthStoredDefaultAndExplicit(t *testing.T, client *http.Client, e *testEnv, token string, snapshot basicAuthRouteSnapshot) {
+	t.Helper()
 
 	// The user's stored default wins over the global default.
 	if err := e.db.SetUserDefaultRoot(context.Background(), e.admin, "alt"); err != nil {
 		t.Fatal(err)
 	}
-	resp, _ = doRequestRaw(t, client, basicRequest(t, http.MethodGet, e.server.URL+"/api/info", "admin", token))
+	resp, _ := doRequestRaw(t, client, basicRequest(t, http.MethodGet, e.server.URL+"/api/info", "admin", token))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("stored default status=%d", resp.StatusCode)
 	}
@@ -112,9 +124,13 @@ func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
 			t.Fatalf("explicit %s routed user=%q path=%q", username, user, path)
 		}
 	}
+}
+
+func checkBasicAuthPathMountsAndRejections(t *testing.T, client *http.Client, e *testEnv, token string, snapshot basicAuthRouteSnapshot) {
+	t.Helper()
 
 	// Path mounts work with Basic auth and strip their prefix as usual.
-	resp, _ = doRequestRaw(t, client, basicRequest(t, http.MethodGet, e.server.URL+"/mirror/x", "admin", token))
+	resp, _ := doRequestRaw(t, client, basicRequest(t, http.MethodGet, e.server.URL+"/mirror/x", "admin", token))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("path mount status=%d", resp.StatusCode)
 	}
@@ -122,7 +138,7 @@ func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
 		t.Fatalf("path mount routed user=%q path=%q", user, path)
 	}
 	// Path aliases still redirect to their mount, with Basic auth accepted.
-	resp, body = doRequestRaw(t, client, basicRequest(t, http.MethodGet, e.server.URL+"/m/x", "admin", token))
+	resp, body := doRequestRaw(t, client, basicRequest(t, http.MethodGet, e.server.URL+"/m/x", "admin", token))
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/mirror/x" {
 		t.Fatalf("path alias status=%d location=%q body=%s", resp.StatusCode, resp.Header.Get("Location"), body)
 	}
@@ -136,6 +152,10 @@ func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "not a root service") {
 		t.Fatalf("non-root explicit service status=%d body=%s", resp.StatusCode, body)
 	}
+}
+
+func checkBasicAuthAccessLog(t *testing.T, e *testEnv, token string) {
+	t.Helper()
 
 	// The access is recorded in the access log without the token value.
 	logs, err := e.db.ListAccess(context.Background(), 50)
@@ -158,6 +178,14 @@ func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
 	if !found {
 		t.Fatalf("basic auth access missing from access log: %+v", logs)
 	}
+}
+
+func TestBasicAuthRoutesToDefaultAndExplicitService(t *testing.T) {
+	e, client, token, snapshot := basicAuthRouteEnv(t)
+	checkBasicAuthDefaultRoot(t, client, e, token, snapshot)
+	checkBasicAuthStoredDefaultAndExplicit(t, client, e, token, snapshot)
+	checkBasicAuthPathMountsAndRejections(t, client, e, token, snapshot)
+	checkBasicAuthAccessLog(t, e, token)
 }
 
 func TestBasicAuthRootAliasIsStateless(t *testing.T) {

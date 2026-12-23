@@ -29,6 +29,11 @@ func writeEnvFile(t *testing.T, dir, content string) string {
 	return path
 }
 
+type modelSyncPatch struct {
+	path string
+	body map[string]any
+}
+
 func TestSyncEnablesDisablesRewritesAndRestarts(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
@@ -44,41 +49,7 @@ func TestSyncEnablesDisablesRewritesAndRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var patches []struct {
-		path string
-		body map[string]any
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer secret-key" {
-			t.Errorf("unexpected auth header %q", r.Header.Get("Authorization"))
-		}
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/hosted-providers/OpenCode Go/models":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": []any{
-					map[string]any{"id": "m1", "model": "contributor-alpha", "enabled": false},
-					map[string]any{"id": "m2", "model": "contributor-beta-free", "enabled": false, "input_price_per_million": nil},
-					map[string]any{"id": "m3", "model": "contributor-existing-price", "enabled": false, "input_price_per_million": 0.5, "output_price_per_million": 1.5},
-					map[string]any{"id": "m4", "model": "contributor-enable-on", "enabled": true},
-					map[string]any{"id": "m5", "model": "contributor-blocked", "enabled": true},
-					map[string]any{"id": "m6", "model": "non-managed", "enabled": false},
-				},
-			})
-		case r.Method == http.MethodPatch:
-			var body map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("decode patch body: %v", err)
-			}
-			patches = append(patches, struct {
-				path string
-				body map[string]any
-			}{path: r.URL.Path, body: body})
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
+	server, patches := newModelSyncTestServer(t)
 	defer server.Close()
 
 	var calls []commandCall
@@ -103,6 +74,54 @@ func TestSyncEnablesDisablesRewritesAndRestarts(t *testing.T) {
 		t.Fatalf("exit code = %d, stderr = %s, stdout = %s", code, stderr.String(), stdout.String())
 	}
 
+	assertModelSyncPatches(t, *patches)
+	assertModelSyncEnvFile(t, envPath)
+	assertModelSyncRestart(t, calls)
+	assertModelSyncOutput(t, stdout.String(), stderr.String())
+}
+
+func newModelSyncTestServer(t *testing.T) (*httptest.Server, *[]modelSyncPatch) {
+	t.Helper()
+	var patches []modelSyncPatch
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret-key" {
+			t.Errorf("unexpected auth header %q", r.Header.Get("Authorization"))
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/hosted-providers/OpenCode Go/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []any{
+					map[string]any{"id": "m1", "model": "contributor-alpha", "enabled": false},
+					map[string]any{"id": "m2", "model": "contributor-beta-free", "enabled": false, "input_price_per_million": nil},
+					map[string]any{"id": "m3", "model": "contributor-existing-price", "enabled": false, "input_price_per_million": 0.5, "output_price_per_million": 1.5},
+					map[string]any{"id": "m4", "model": "contributor-enable-on", "enabled": true},
+					map[string]any{"id": "m5", "model": "contributor-blocked", "enabled": true},
+					map[string]any{"id": "m6", "model": "non-managed", "enabled": false},
+				},
+			})
+		case r.Method == http.MethodPatch:
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode patch body: %v", err)
+			}
+			patches = append(patches, modelSyncPatch{path: r.URL.Path, body: body})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	return server, &patches
+}
+
+func assertModelSyncPatches(t *testing.T, patches []modelSyncPatch) {
+	t.Helper()
+	assertModelSyncPatchPaths(t, patches)
+	assertModelSyncPatchBodies(t, patches)
+}
+
+func assertModelSyncPatchPaths(t *testing.T, patches []modelSyncPatch) {
+	t.Helper()
 	if len(patches) != 4 {
 		t.Fatalf("got %d PATCH requests, want 4: %#v", len(patches), patches)
 	}
@@ -117,6 +136,10 @@ func TestSyncEnablesDisablesRewritesAndRestarts(t *testing.T) {
 			t.Errorf("patch[%d] path = %q, want %q", i, patches[i].path, want)
 		}
 	}
+}
+
+func assertModelSyncPatchBodies(t *testing.T, patches []modelSyncPatch) {
+	t.Helper()
 	if patches[0].body["enabled"] != true || patches[0].body["input_price_per_million"] != 0.10 || patches[0].body["output_price_per_million"] != 0.20 {
 		t.Errorf("alpha body = %#v", patches[0].body)
 	}
@@ -129,7 +152,10 @@ func TestSyncEnablesDisablesRewritesAndRestarts(t *testing.T) {
 	if patches[3].body["enabled"] != false || len(patches[3].body) != 1 {
 		t.Errorf("disable body = %#v", patches[3].body)
 	}
+}
 
+func assertModelSyncEnvFile(t *testing.T, envPath string) {
+	t.Helper()
 	data, err := os.ReadFile(envPath)
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +174,10 @@ func TestSyncEnablesDisablesRewritesAndRestarts(t *testing.T) {
 	if info.Mode().Perm() != 0o640 {
 		t.Errorf("mode = %o, want 640", info.Mode().Perm())
 	}
+}
 
+func assertModelSyncRestart(t *testing.T, calls []commandCall) {
+	t.Helper()
 	if len(calls) != 1 {
 		t.Fatalf("got %d commands, want 1: %#v", len(calls), calls)
 	}
@@ -167,8 +196,10 @@ func TestSyncEnablesDisablesRewritesAndRestarts(t *testing.T) {
 	if !foundDBus {
 		t.Errorf("DBUS_SESSION_BUS_ADDRESS was not set in restart env")
 	}
+}
 
-	out := stdout.String()
+func assertModelSyncOutput(t *testing.T, stdout, stderr string) {
+	t.Helper()
 	for _, want := range []string{
 		"model sync: enable contributor-alpha on OpenCode Go (price $0.10/$0.20)\n",
 		"model sync: enable contributor-beta-free on OpenCode Go (price $0.00/$0.00)\n",
@@ -177,12 +208,12 @@ func TestSyncEnablesDisablesRewritesAndRestarts(t *testing.T) {
 		"model sync: NIWARI_LLM_MODELS -> existing,extra,contributor-alpha,contributor-beta-free,contributor-enable-on,contributor-existing-price\n",
 		"model sync: restarted niwari.service\n",
 	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("stdout missing %q:\n%s", want, out)
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, stdout)
 		}
 	}
-	if stderr.Len() != 0 {
-		t.Errorf("unexpected stderr: %s", stderr.String())
+	if stderr != "" {
+		t.Errorf("unexpected stderr: %s", stderr)
 	}
 }
 
@@ -299,95 +330,111 @@ func TestErrorsUsageAndRestartFailure(t *testing.T) {
 	dir := t.TempDir()
 
 	t.Run("missing env file", func(t *testing.T) {
-		var stdout, stderr strings.Builder
-		code := Run([]string{"--env-file", filepath.Join(dir, "missing.env")}, Options{
-			Stdout: &stdout, Stderr: &stderr,
-			Getenv: envGetter(nil), UserHomeDir: func() (string, error) { return dir, nil },
-		})
-		if code != 1 || !strings.Contains(stderr.String(), "model sync: error: env file not found: ") {
-			t.Errorf("code=%d stderr=%s", code, stderr.String())
-		}
+		testModelSyncMissingEnvFile(t, dir)
 	})
-
 	t.Run("missing config", func(t *testing.T) {
-		envPath := writeEnvFile(t, dir, "NIWARI_LLM_MODELS=x\n")
-		var stdout, stderr strings.Builder
-		code := Run([]string{"--env-file", envPath}, Options{
-			Stdout: &stdout, Stderr: &stderr,
-			Getenv: envGetter(map[string]string{}), UserHomeDir: func() (string, error) { return dir, nil },
-		})
-		if code != 1 || !strings.Contains(stderr.String(), "NIWARI_OTARI_ADMIN_URL (or NIWARI_LLM_BASE_URL) is not set") {
-			t.Errorf("code=%d stderr=%s", code, stderr.String())
-		}
+		testModelSyncMissingConfig(t, dir)
 	})
-
 	t.Run("api status error", func(t *testing.T) {
-		envPath := writeEnvFile(t, dir, "NIWARI_LLM_MODELS=x\n")
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte("boom-detail"))
-		}))
-		defer server.Close()
-		var stdout, stderr strings.Builder
-		code := Run([]string{"--env-file", envPath}, Options{
-			Stdout: &stdout, Stderr: &stderr,
-			Getenv:      envGetter(map[string]string{"NIWARI_OTARI_ADMIN_URL": server.URL, "NIWARI_OTARI_MASTER_KEY": "k"}),
-			UserHomeDir: func() (string, error) { return dir, nil },
-		})
-		if code != 1 || !strings.Contains(stderr.String(), "-> 500: boom-detail") {
-			t.Errorf("code=%d stderr=%s", code, stderr.String())
-		}
+		testModelSyncAPIStatusError(t, dir)
 	})
-
 	t.Run("restart failure", func(t *testing.T) {
-		envPath := writeEnvFile(t, dir, "NIWARI_LLM_MODELS=old\n")
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet {
-				_, _ = w.Write([]byte(`{"data":[{"id":"1","model":"contributor-alpha","enabled":true}]}`))
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer server.Close()
-		var stdout, stderr strings.Builder
-		code := Run([]string{"--env-file", envPath}, Options{
-			Stdout: &stdout, Stderr: &stderr,
-			Getenv:      envGetter(map[string]string{"NIWARI_LLM_BASE_URL": server.URL, "NIWARI_OTARI_MASTER_KEY": "k"}),
-			UserHomeDir: func() (string, error) { return dir, nil },
-			RunCommand: func(name string, args []string, env []string) (CommandResult, error) {
-				return CommandResult{Stderr: "unit failed\n", ExitCode: 1}, nil
-			},
-		})
-		if code != 1 || !strings.Contains(stderr.String(), "systemctl restart niwari.service failed: unit failed") {
-			t.Errorf("code=%d stderr=%s", code, stderr.String())
-		}
-		data, _ := os.ReadFile(envPath)
-		if !strings.Contains(string(data), "NIWARI_LLM_MODELS=old,contributor-alpha\n") {
-			t.Errorf("env file should still be rewritten before restart failure: %s", data)
-		}
+		testModelSyncRestartFailure(t, dir)
 	})
+	t.Run("help", func(t *testing.T) { testModelSyncHelp(t, dir) })
+	t.Run("bad flag", func(t *testing.T) { testModelSyncBadFlag(t, dir) })
+	t.Run("extra arg", func(t *testing.T) { testModelSyncExtraArg(t, dir) })
+}
 
-	t.Run("help", func(t *testing.T) {
-		var stdout, stderr strings.Builder
-		code := Run([]string{"--help"}, Options{Stdout: &stdout, Stderr: &stderr, UserHomeDir: func() (string, error) { return dir, nil }})
-		if code != 0 || !strings.Contains(stdout.String(), "usage: otari-model-sync") || !strings.Contains(stdout.String(), "--dry-run") {
-			t.Errorf("code=%d stdout=%s", code, stdout.String())
-		}
+func testModelSyncMissingEnvFile(t *testing.T, dir string) {
+	var stdout, stderr strings.Builder
+	code := Run([]string{"--env-file", filepath.Join(dir, "missing.env")}, Options{
+		Stdout: &stdout, Stderr: &stderr,
+		Getenv: envGetter(nil), UserHomeDir: func() (string, error) { return dir, nil },
 	})
+	if code != 1 || !strings.Contains(stderr.String(), "model sync: error: env file not found: ") {
+		t.Errorf("code=%d stderr=%s", code, stderr.String())
+	}
+}
 
-	t.Run("bad flag", func(t *testing.T) {
-		var stdout, stderr strings.Builder
-		code := Run([]string{"--nope"}, Options{Stdout: &stdout, Stderr: &stderr, UserHomeDir: func() (string, error) { return dir, nil }})
-		if code != 2 || stderr.Len() == 0 {
-			t.Errorf("code=%d stderr=%s", code, stderr.String())
-		}
+func testModelSyncMissingConfig(t *testing.T, dir string) {
+	envPath := writeEnvFile(t, dir, "NIWARI_LLM_MODELS=x\n")
+	var stdout, stderr strings.Builder
+	code := Run([]string{"--env-file", envPath}, Options{
+		Stdout: &stdout, Stderr: &stderr,
+		Getenv: envGetter(map[string]string{}), UserHomeDir: func() (string, error) { return dir, nil },
 	})
+	if code != 1 || !strings.Contains(stderr.String(), "NIWARI_OTARI_ADMIN_URL (or NIWARI_LLM_BASE_URL) is not set") {
+		t.Errorf("code=%d stderr=%s", code, stderr.String())
+	}
+}
 
-	t.Run("extra arg", func(t *testing.T) {
-		var stdout, stderr strings.Builder
-		code := Run([]string{"extra"}, Options{Stdout: &stdout, Stderr: &stderr, UserHomeDir: func() (string, error) { return dir, nil }})
-		if code != 2 || !strings.Contains(stderr.String(), "usage: otari-model-sync") {
-			t.Errorf("code=%d stderr=%s", code, stderr.String())
-		}
+func testModelSyncAPIStatusError(t *testing.T, dir string) {
+	envPath := writeEnvFile(t, dir, "NIWARI_LLM_MODELS=x\n")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("boom-detail"))
+	}))
+	defer server.Close()
+	var stdout, stderr strings.Builder
+	code := Run([]string{"--env-file", envPath}, Options{
+		Stdout: &stdout, Stderr: &stderr,
+		Getenv:      envGetter(map[string]string{"NIWARI_OTARI_ADMIN_URL": server.URL, "NIWARI_OTARI_MASTER_KEY": "k"}),
+		UserHomeDir: func() (string, error) { return dir, nil },
 	})
+	if code != 1 || !strings.Contains(stderr.String(), "-> 500: boom-detail") {
+		t.Errorf("code=%d stderr=%s", code, stderr.String())
+	}
+}
+
+func testModelSyncRestartFailure(t *testing.T, dir string) {
+	envPath := writeEnvFile(t, dir, "NIWARI_LLM_MODELS=old\n")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"data":[{"id":"1","model":"contributor-alpha","enabled":true}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	var stdout, stderr strings.Builder
+	code := Run([]string{"--env-file", envPath}, Options{
+		Stdout: &stdout, Stderr: &stderr,
+		Getenv:      envGetter(map[string]string{"NIWARI_LLM_BASE_URL": server.URL, "NIWARI_OTARI_MASTER_KEY": "k"}),
+		UserHomeDir: func() (string, error) { return dir, nil },
+		RunCommand: func(name string, args []string, env []string) (CommandResult, error) {
+			return CommandResult{Stderr: "unit failed\n", ExitCode: 1}, nil
+		},
+	})
+	if code != 1 || !strings.Contains(stderr.String(), "systemctl restart niwari.service failed: unit failed") {
+		t.Errorf("code=%d stderr=%s", code, stderr.String())
+	}
+	data, _ := os.ReadFile(envPath)
+	if !strings.Contains(string(data), "NIWARI_LLM_MODELS=old,contributor-alpha\n") {
+		t.Errorf("env file should still be rewritten before restart failure: %s", data)
+	}
+}
+
+func testModelSyncHelp(t *testing.T, dir string) {
+	var stdout, stderr strings.Builder
+	code := Run([]string{"--help"}, Options{Stdout: &stdout, Stderr: &stderr, UserHomeDir: func() (string, error) { return dir, nil }})
+	if code != 0 || !strings.Contains(stdout.String(), "usage: otari-model-sync") || !strings.Contains(stdout.String(), "--dry-run") {
+		t.Errorf("code=%d stdout=%s", code, stdout.String())
+	}
+}
+
+func testModelSyncBadFlag(t *testing.T, dir string) {
+	var stdout, stderr strings.Builder
+	code := Run([]string{"--nope"}, Options{Stdout: &stdout, Stderr: &stderr, UserHomeDir: func() (string, error) { return dir, nil }})
+	if code != 2 || stderr.Len() == 0 {
+		t.Errorf("code=%d stderr=%s", code, stderr.String())
+	}
+}
+
+func testModelSyncExtraArg(t *testing.T, dir string) {
+	var stdout, stderr strings.Builder
+	code := Run([]string{"extra"}, Options{Stdout: &stdout, Stderr: &stderr, UserHomeDir: func() (string, error) { return dir, nil }})
+	if code != 2 || !strings.Contains(stderr.String(), "usage: otari-model-sync") {
+		t.Errorf("code=%d stderr=%s", code, stderr.String())
+	}
 }

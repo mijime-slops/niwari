@@ -18,19 +18,7 @@ func (a *app) rollbackService(run *runner, cfg *config, st *state, service strin
 		return nil, newUpdateError("no previous image recorded for rollback")
 	}
 	if run.dryRun {
-		fromDisplay := "none"
-		var fromValue any
-		if current != nil {
-			fromDisplay = shortIDOrNone(current.ImageID)
-			fromValue = nullableID(current.ImageID)
-		}
-		run.info(fmt.Sprintf("would restore %s from %s to %s",
-			stable, fromDisplay, shortID(previous.ImageID)), service)
-		return &outcome{status: "planned", fields: []field{
-			{Key: "from", Value: fromValue},
-			{Key: "to", Value: previous.ImageID},
-			{Key: "version", Value: previous.Version},
-		}}, nil
+		return rollbackDryRunOutcome(run, service, stable, current, previous), nil
 	}
 
 	target := previous.Tag
@@ -53,23 +41,8 @@ func (a *app) rollbackService(run *runner, cfg *config, st *state, service strin
 	}
 
 	if service == "otari" {
-		if healthErr := a.restartOtariAndCheck(run, cfg); healthErr != nil {
-			if !isUpdateError(healthErr) {
-				return nil, healthErr
-			}
-			if oldID != "" {
-				if err := a.tagImage(cfg, oldID, stable); err != nil {
-					return nil, err
-				}
-				if restoreErr := a.restartOtariAndCheck(run, cfg); restoreErr != nil {
-					if !isUpdateError(restoreErr) {
-						return nil, restoreErr
-					}
-					return nil, newUpdateError("rollback failed: " + healthErr.Error() +
-						"; restoring previous state also failed: " + restoreErr.Error())
-				}
-			}
-			return nil, newUpdateError("rollback failed; restored previous image: " + healthErr.Error())
+		if err := a.rollbackOtariRestart(run, cfg, stable, oldID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -86,4 +59,43 @@ func (a *app) rollbackService(run *runner, cfg *config, st *state, service strin
 		{Key: "to", Value: previous.ImageID},
 		{Key: "version", Value: previous.Version},
 	}}, nil
+}
+
+func rollbackDryRunOutcome(run *runner, service, stable string, current, previous *imageState) *outcome {
+	fromDisplay := "none"
+	var fromValue any
+	if current != nil {
+		fromDisplay = shortIDOrNone(current.ImageID)
+		fromValue = nullableID(current.ImageID)
+	}
+	run.info(fmt.Sprintf("would restore %s from %s to %s",
+		stable, fromDisplay, shortID(previous.ImageID)), service)
+	return &outcome{status: "planned", fields: []field{
+		{Key: "from", Value: fromValue},
+		{Key: "to", Value: previous.ImageID},
+		{Key: "version", Value: previous.Version},
+	}}
+}
+
+func (a *app) rollbackOtariRestart(run *runner, cfg *config, stable, oldID string) error {
+	healthErr := a.restartOtariAndCheck(run, cfg)
+	if healthErr == nil {
+		return nil
+	}
+	if !isUpdateError(healthErr) {
+		return healthErr
+	}
+	if oldID != "" {
+		if err := a.tagImage(cfg, oldID, stable); err != nil {
+			return err
+		}
+		if restoreErr := a.restartOtariAndCheck(run, cfg); restoreErr != nil {
+			if !isUpdateError(restoreErr) {
+				return restoreErr
+			}
+			return newUpdateError("rollback failed: " + healthErr.Error() +
+				"; restoring previous state also failed: " + restoreErr.Error())
+		}
+	}
+	return newUpdateError("rollback failed; restored previous image: " + healthErr.Error())
 }

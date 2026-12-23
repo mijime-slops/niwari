@@ -72,28 +72,56 @@ func VerifyPassword(password, encoded string) bool {
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false
 	}
-	version, err := strconv.Atoi(strings.TrimPrefix(parts[2], "v="))
-	if err != nil || version != argon2.Version {
+	if !validArgonVersion(parts[2]) {
 		return false
 	}
-	var memory, iterations uint32
-	var parallelism uint8
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &parallelism); err != nil {
+	memory, iterations, parallelism, ok := parseArgonParams(parts[3])
+	if !ok {
 		return false
 	}
-	if memory < 8 || iterations == 0 || parallelism == 0 || memory > 1024*1024 || iterations > 100 || parallelism > 32 {
+	salt, ok := decodeArgonSalt(parts[4])
+	if !ok {
 		return false
 	}
-	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil || len(salt) == 0 {
-		return false
-	}
-	expected, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil || len(expected) != argonKeyLength {
+	expected, ok := decodeArgonKey(parts[5])
+	if !ok {
 		return false
 	}
 	actual := argon2.IDKey([]byte(password), salt, iterations, memory, parallelism, argonKeyLength)
 	return subtle.ConstantTimeCompare(actual, expected) == 1
+}
+
+func validArgonVersion(raw string) bool {
+	version, err := strconv.Atoi(strings.TrimPrefix(raw, "v="))
+	return err == nil && version == argon2.Version
+}
+
+func parseArgonParams(raw string) (uint32, uint32, uint8, bool) {
+	var memory, iterations uint32
+	var parallelism uint8
+	if _, err := fmt.Sscanf(raw, "m=%d,t=%d,p=%d", &memory, &iterations, &parallelism); err != nil {
+		return 0, 0, 0, false
+	}
+	if memory < 8 || iterations == 0 || parallelism == 0 || memory > 1024*1024 || iterations > 100 || parallelism > 32 {
+		return 0, 0, 0, false
+	}
+	return memory, iterations, parallelism, true
+}
+
+func decodeArgonSalt(raw string) ([]byte, bool) {
+	salt, err := base64.RawStdEncoding.DecodeString(raw)
+	if err != nil || len(salt) == 0 {
+		return nil, false
+	}
+	return salt, true
+}
+
+func decodeArgonKey(raw string) ([]byte, bool) {
+	expected, err := base64.RawStdEncoding.DecodeString(raw)
+	if err != nil || len(expected) != argonKeyLength {
+		return nil, false
+	}
+	return expected, true
 }
 
 func RandomToken(bytes int) (string, error) {

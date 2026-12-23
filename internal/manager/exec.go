@@ -106,19 +106,7 @@ func (m *Manager) beginInstanceOp(ctx context.Context, userID, instanceID string
 // tried, and anything still ambiguous requires a selector.
 func (m *Manager) resolveExecInstance(ctx context.Context, userID, instanceID string) (store.Instance, store.Service, error) {
 	if instanceID != "" {
-		instance, err := m.store.GetInstance(ctx, instanceID)
-		if err != nil {
-			return store.Instance{}, store.Service{}, err
-		}
-		if instance.UserID != userID {
-			// Do not reveal whether somebody else's instance exists.
-			return store.Instance{}, store.Service{}, store.ErrNotFound
-		}
-		service, err := m.store.GetService(ctx, instance.ServiceID)
-		if err != nil {
-			return store.Instance{}, store.Service{}, err
-		}
-		return instance, service, nil
+		return m.resolveExplicitExecInstance(ctx, userID, instanceID)
 	}
 
 	instances, err := m.store.ListInstancesByUser(ctx, userID)
@@ -135,7 +123,26 @@ func (m *Manager) resolveExecInstance(ctx context.Context, userID, instanceID st
 		}
 		return instances[0], service, nil
 	}
+	return m.resolveDefaultExecInstance(ctx, userID, instances)
+}
 
+func (m *Manager) resolveExplicitExecInstance(ctx context.Context, userID, instanceID string) (store.Instance, store.Service, error) {
+	instance, err := m.store.GetInstance(ctx, instanceID)
+	if err != nil {
+		return store.Instance{}, store.Service{}, err
+	}
+	if instance.UserID != userID {
+		// Do not reveal whether somebody else's instance exists.
+		return store.Instance{}, store.Service{}, store.ErrNotFound
+	}
+	service, err := m.store.GetService(ctx, instance.ServiceID)
+	if err != nil {
+		return store.Instance{}, store.Service{}, err
+	}
+	return instance, service, nil
+}
+
+func (m *Manager) resolveDefaultExecInstance(ctx context.Context, userID string, instances []store.Instance) (store.Instance, store.Service, error) {
 	defaultService := ""
 	if user, err := m.store.GetUser(ctx, userID); err == nil {
 		defaultService = user.DefaultRoot

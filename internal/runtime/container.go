@@ -84,84 +84,17 @@ func createArgs(spec Spec, workdir, envPath string) ([]string, error) {
 // dropped payloads; services that compile and run test binaries (the
 // self-hosted development IDE) opt into exec via tmp_exec.
 func buildEnvData(spec Spec) (string, error) {
-	lines := []string{
-		"HOME=/data",
-		"XDG_CONFIG_HOME=/data/.config",
-		"XDG_DATA_HOME=/data/.local/share",
-		"XDG_STATE_HOME=/data/.local/state",
-		"XDG_CACHE_HOME=/data/.cache",
-	}
 	if spec.Auth() == ServiceAuthToken {
-		publicURL, err := url.Parse(spec.BaseURL)
-		if err != nil || publicURL.Host == "" {
-			return "", fmt.Errorf("invalid base URL for token-auth service")
-		}
-		servicePath := spec.ServicePath
-		if servicePath == "" {
-			servicePath = "/dsh/"
-		}
-		keys := make([]string, 0, len(spec.Env))
-		for key := range spec.Env {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			lines = append(lines, key+"="+spec.Env[key])
-		}
-		lines = append(lines,
-			"NIWARI_PORT="+strconv.Itoa(spec.Port),
-			"NIWARI_PUBLIC_URL="+strings.TrimRight(spec.BaseURL, "/")+servicePath,
-			"NIWARI_TRUSTED_HOST="+publicURL.Host,
-		)
-		return strings.Join(lines, "\n") + "\n", nil
+		return tokenEnvData(spec)
 	}
+	lines := baseEnvLines()
 	lines = append(lines, "OPENCODE_PASSWORD="+spec.BackendPassword)
 	if spec.LLMBaseURL != "" || spec.OpenCodeWorktreeDir != "" || spec.OpenCodeDisableTerminal {
-		config := map[string]any{"$schema": "https://opencode.ai/config.json"}
-		if spec.LLMBaseURL != "" {
-			models := spec.LLMModels
-			if len(models) == 0 {
-				models = []string{spec.LLMModel}
-			}
-			modelConfig := make(map[string]any, len(models))
-			for _, model := range models {
-				modelConfig[model] = map[string]any{"name": model}
-			}
-			providerName := spec.LLMProviderName
-			if providerName == "" {
-				providerName = "LLM"
-			}
-			config["model"] = "openai/" + spec.LLMModel
-			config["providers"] = map[string]any{
-				"openai": map[string]any{
-					"name": providerName,
-					"settings": map[string]any{
-						"baseURL": strings.TrimRight(spec.LLMBaseURL, "/"),
-						"apiKey":  "{env:NIWARI_LLM_API_KEY}",
-					},
-					"models": modelConfig,
-				},
-			}
-		}
-		if spec.OpenCodeWorktreeDir != "" {
-			config["worktree"] = map[string]any{"directory": spec.OpenCodeWorktreeDir}
-		}
-		if spec.OpenCodeDisableTerminal {
-			// OpenCode 2.4.2 normalises the deprecated permission map to the
-			// V2 permissions ruleset (permission.bash=deny becomes a shell
-			// deny), so write both spellings for images from either config
-			// generation. This removes the agent's shell tool; OpenCode's
-			// HTTP shell and PTY routes have no config switch and stay up.
-			config["permission"] = map[string]any{"bash": "deny"}
-			config["permissions"] = []map[string]any{
-				{"action": "shell", "resource": "*", "effect": "deny"},
-			}
-		}
-		inlineConfig, err := json.Marshal(config)
+		inlineConfig, err := encodeOpenCodeConfig(spec)
 		if err != nil {
-			return "", fmt.Errorf("encode OpenCode LLM config: %w", err)
+			return "", err
 		}
-		lines = append(lines, "OPENCODE_CONFIG_CONTENT="+string(inlineConfig))
+		lines = append(lines, "OPENCODE_CONFIG_CONTENT="+inlineConfig)
 		if spec.LLMBaseURL != "" {
 			lines = append(lines, "NIWARI_LLM_API_KEY="+spec.LLMAPIKey)
 		}
@@ -169,17 +102,101 @@ func buildEnvData(spec Spec) (string, error) {
 	// Extra environment (proxy settings, initial user variables, per-user
 	// credentials) applies to basic-auth services too. Sorted for a stable
 	// env file.
-	if len(spec.Env) > 0 {
-		keys := make([]string, 0, len(spec.Env))
-		for key := range spec.Env {
-			keys = append(keys, key)
+	lines = append(lines, envLines(spec.Env)...)
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func baseEnvLines() []string {
+	return []string{
+		"HOME=/data",
+		"XDG_CONFIG_HOME=/data/.config",
+		"XDG_DATA_HOME=/data/.local/share",
+		"XDG_STATE_HOME=/data/.local/state",
+		"XDG_CACHE_HOME=/data/.cache",
+	}
+}
+
+func envLines(env map[string]string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, len(keys))
+	for _, key := range keys {
+		lines = append(lines, key+"="+env[key])
+	}
+	return lines
+}
+
+func tokenEnvData(spec Spec) (string, error) {
+	publicURL, err := url.Parse(spec.BaseURL)
+	if err != nil || publicURL.Host == "" {
+		return "", fmt.Errorf("invalid base URL for token-auth service")
+	}
+	servicePath := spec.ServicePath
+	if servicePath == "" {
+		servicePath = "/dsh/"
+	}
+	lines := baseEnvLines()
+	lines = append(lines, envLines(spec.Env)...)
+	lines = append(lines,
+		"NIWARI_PORT="+strconv.Itoa(spec.Port),
+		"NIWARI_PUBLIC_URL="+strings.TrimRight(spec.BaseURL, "/")+servicePath,
+		"NIWARI_TRUSTED_HOST="+publicURL.Host,
+	)
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func encodeOpenCodeConfig(spec Spec) (string, error) {
+	config := map[string]any{"$schema": "https://opencode.ai/config.json"}
+	if spec.LLMBaseURL != "" {
+		models := spec.LLMModels
+		if len(models) == 0 {
+			models = []string{spec.LLMModel}
 		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			lines = append(lines, key+"="+spec.Env[key])
+		modelConfig := make(map[string]any, len(models))
+		for _, model := range models {
+			modelConfig[model] = map[string]any{"name": model}
+		}
+		providerName := spec.LLMProviderName
+		if providerName == "" {
+			providerName = "LLM"
+		}
+		config["model"] = "openai/" + spec.LLMModel
+		config["providers"] = map[string]any{
+			"openai": map[string]any{
+				"name": providerName,
+				"settings": map[string]any{
+					"baseURL": strings.TrimRight(spec.LLMBaseURL, "/"),
+					"apiKey":  "{env:NIWARI_LLM_API_KEY}",
+				},
+				"models": modelConfig,
+			},
 		}
 	}
-	return strings.Join(lines, "\n") + "\n", nil
+	if spec.OpenCodeWorktreeDir != "" {
+		config["worktree"] = map[string]any{"directory": spec.OpenCodeWorktreeDir}
+	}
+	if spec.OpenCodeDisableTerminal {
+		// OpenCode 2.4.2 normalises the deprecated permission map to the
+		// V2 permissions ruleset (permission.bash=deny becomes a shell
+		// deny), so write both spellings for images from either config
+		// generation. This removes the agent's shell tool; OpenCode's
+		// HTTP shell and PTY routes have no config switch and stay up.
+		config["permission"] = map[string]any{"bash": "deny"}
+		config["permissions"] = []map[string]any{
+			{"action": "shell", "resource": "*", "effect": "deny"},
+		}
+	}
+	inlineConfig, err := json.Marshal(config)
+	if err != nil {
+		return "", fmt.Errorf("encode OpenCode LLM config: %w", err)
+	}
+	return string(inlineConfig), nil
 }
 
 func specHash(spec Spec) string {

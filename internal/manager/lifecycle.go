@@ -114,30 +114,9 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 	if instance.State == string(runtime.StatusRunning) {
 		endpoint = m.endpointFor(instance.ID)
 	}
-	if endpoint == "" {
-		// The cold start is the expensive lifecycle step (image pull,
-		// container create, health check), so it gets its own span.
-		spanCtx, endSpan := telemetry.StartInstanceSpan(ctx, "niwari.instance.ensure", instance.ID, instance.ServiceID, instance.UserID)
-		spec, err := m.specWithKey(spanCtx, instance, service, password, llmKey)
-		if err != nil {
-			endSpan(err)
-			return nil, err
-		}
-		endpoint, err = m.runtime.Ensure(spanCtx, spec)
-		if err != nil {
-			endSpan(err)
-			m.dropCached(instance.ID)
-			_ = m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusFailed))
-			return nil, fmt.Errorf("ensure instance: %w", err)
-		}
-		m.cacheEndpoint(instance.ID, endpoint)
-		m.dropToken(instance.ID)
-		if err := m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusRunning)); err != nil {
-			endSpan(err)
-			return nil, err
-		}
-		endSpan(nil)
-		instance.State = string(runtime.StatusRunning)
+	endpoint, err = m.ensureInstanceForLease(ctx, &instance, service, password, llmKey, endpoint)
+	if err != nil {
+		return nil, err
 	}
 	m.touchActivity(ctx, instance.ID, false)
 	instance.LastActivityAt = time.Now().Unix()
@@ -148,6 +127,36 @@ func (m *Manager) Acquire(ctx context.Context, userID, serviceName string, track
 		m.activeMu.Unlock()
 	}
 	return lease, nil
+}
+
+func (m *Manager) ensureInstanceForLease(ctx context.Context, instance *store.Instance, service store.Service, password, llmKey, endpoint string) (string, error) {
+	if endpoint != "" {
+		return endpoint, nil
+	}
+	// The cold start is the expensive lifecycle step (image pull,
+	// container create, health check), so it gets its own span.
+	spanCtx, endSpan := telemetry.StartInstanceSpan(ctx, "niwari.instance.ensure", instance.ID, instance.ServiceID, instance.UserID)
+	spec, err := m.specWithKey(spanCtx, *instance, service, password, llmKey)
+	if err != nil {
+		endSpan(err)
+		return "", err
+	}
+	endpoint, err = m.runtime.Ensure(spanCtx, spec)
+	if err != nil {
+		endSpan(err)
+		m.dropCached(instance.ID)
+		_ = m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusFailed))
+		return "", fmt.Errorf("ensure instance: %w", err)
+	}
+	m.cacheEndpoint(instance.ID, endpoint)
+	m.dropToken(instance.ID)
+	if err := m.store.UpdateInstanceState(ctx, instance.ID, string(runtime.StatusRunning)); err != nil {
+		endSpan(err)
+		return "", err
+	}
+	endSpan(nil)
+	instance.State = string(runtime.StatusRunning)
+	return endpoint, nil
 }
 
 // createInstance provisions the store row of a user's first instance for a

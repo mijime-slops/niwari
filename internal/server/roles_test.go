@@ -17,6 +17,18 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	admin := login(t, e, "admin", e.password)
 	memberID, memberPassword := makeMember(t, e, "alice")
 
+	assertRoleAdminLinkAndList(t, e, admin)
+	csrf := assertRoleCreatePage(t, e, admin)
+	role := createOpsRole(t, e, admin, csrf)
+	detailCSRF := assertRoleAssignDetailPage(t, e, admin, memberID)
+	assignRoleAndAssertOverride(t, e, admin, memberID, role.ID, detailCSRF)
+	assertUserPermissionsAudit(t, e, memberID)
+	assertRoleUpdateRemovesLogsAndRestrictsMember(t, e, admin, memberID, role.ID, memberPassword, detailCSRF)
+	assertRoleDeleteCleansAssignmentsAndAudits(t, e, admin, role.ID, detailCSRF)
+}
+
+func assertRoleAdminLinkAndList(t *testing.T, e *testEnv, admin *http.Client) {
+	t.Helper()
 	resp, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(page, `href="/niwari/admin/roles"`) {
 		t.Fatalf("admin page has no role link: %d %s", resp.StatusCode, page)
@@ -31,7 +43,11 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if strings.Contains(body, `name="perm" value="`) {
 		t.Fatal("role list should stay a summary without inline permission checkboxes")
 	}
-	resp, body = doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/new", nil)
+}
+
+func assertRoleCreatePage(t *testing.T, e *testEnv, admin *http.Client) string {
+	t.Helper()
+	resp, body := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/new", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("role create page = %d %s", resp.StatusCode, body)
 	}
@@ -45,9 +61,12 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if !strings.Contains(body, `name="perm" value="`+perms.ShellExec+`"`) {
 		t.Fatal("create page has no permission checkboxes")
 	}
-	csrf := csrfFrom(t, body)
+	return csrfFrom(t, body)
+}
 
-	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles", url.Values{
+func createOpsRole(t *testing.T, e *testEnv, admin *http.Client, csrf string) store.Role {
+	t.Helper()
+	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles", url.Values{
 		"name": {"ops"}, "description": {"operations"}, "csrf": {csrf},
 		"perm": {perms.ShellExec, perms.LogsView},
 	})
@@ -61,7 +80,11 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if len(role.Permissions) != 2 {
 		t.Fatalf("role permissions = %v", role.Permissions)
 	}
+	return role
+}
 
+func assertRoleAssignDetailPage(t *testing.T, e *testEnv, admin *http.Client, memberID string) string {
+	t.Helper()
 	// Assign it to the member through the account detail form.
 	resp, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(detail, `action="/niwari/admin/users/`+memberID+`/roles"`) {
@@ -82,9 +105,13 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if !strings.Contains(detail, `perm-editor`) {
 		t.Fatal("user permissions should keep the tappable effective-permission chips")
 	}
-	csrf = csrfFrom(t, detail)
-	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
-		"default_role": {auth.RoleMember}, "role": {role.ID}, "csrf": {csrf},
+	return csrfFrom(t, detail)
+}
+
+func assignRoleAndAssertOverride(t *testing.T, e *testEnv, admin *http.Client, memberID, roleID, csrf string) {
+	t.Helper()
+	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
+		"default_role": {auth.RoleMember}, "role": {roleID}, "csrf": {csrf},
 		"override." + perms.ShellExec: {"deny"},
 	})
 	if resp.StatusCode != http.StatusOK {
@@ -100,7 +127,10 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 		!strings.Contains(body, `aria-label="シェル実行を継承に戻す" title="継承">`) {
 		t.Fatalf("saved override is not shown as a tappable deny chip: %s", body)
 	}
+}
 
+func assertUserPermissionsAudit(t *testing.T, e *testEnv, memberID string) {
+	t.Helper()
 	// The audit row names the actor and the target and records the change.
 	logs, err := e.db.ListAuditByUser(context.Background(), memberID, 50)
 	if err != nil {
@@ -122,18 +152,21 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if !strings.Contains(audited.Detail, "roles=member,ops") || !strings.Contains(audited.Detail, "deny="+perms.ShellExec) {
 		t.Fatalf("audit detail = %q", audited.Detail)
 	}
+}
 
+func assertRoleUpdateRemovesLogsAndRestrictsMember(t *testing.T, e *testEnv, admin *http.Client, memberID, roleID, memberPassword, csrf string) {
+	t.Helper()
 	// Removing logs.view from the role takes the console away again.
-	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles/"+role.ID, url.Values{
+	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles/"+roleID, url.Values{
 		"name": {"ops"}, "description": {"operations"}, "csrf": {csrf}, "perm": {perms.ShellExec},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("update role = %d %s", resp.StatusCode, body)
 	}
-	logs, _ = e.db.ListAudit(context.Background(), 50)
+	logs, _ := e.db.ListAudit(context.Background(), 50)
 	var updated bool
 	for _, entry := range logs {
-		if entry.Action == "role_update" && entry.Target == role.ID && strings.Contains(entry.Detail, "removed="+perms.LogsView) {
+		if entry.Action == "role_update" && entry.Target == roleID && strings.Contains(entry.Detail, "removed="+perms.LogsView) {
 			updated = true
 		}
 	}
@@ -144,9 +177,12 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/admin", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("role edit did not apply immediately: %d", resp.StatusCode)
 	}
+}
 
+func assertRoleDeleteCleansAssignmentsAndAudits(t *testing.T, e *testEnv, admin *http.Client, roleID, csrf string) {
+	t.Helper()
 	// Delete: assignments go away and the role page no longer lists it.
-	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles/"+role.ID+"/delete", url.Values{"csrf": {csrf}})
+	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/roles/"+roleID+"/delete", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusOK || strings.Contains(body, ">ops<") {
 		t.Fatalf("delete role = %d %s", resp.StatusCode, body)
 	}
@@ -154,10 +190,10 @@ func TestRolePagesCreateEditAssignAndDelete(t *testing.T) {
 	if len(assignments) != 0 {
 		t.Fatalf("assignments survived role deletion: %+v", assignments)
 	}
-	logs, _ = e.db.ListAudit(context.Background(), 50)
+	logs, _ := e.db.ListAudit(context.Background(), 50)
 	var deleted bool
 	for _, entry := range logs {
-		if entry.Action == "role_delete" && entry.Target == role.ID && entry.TargetName == "ops" {
+		if entry.Action == "role_delete" && entry.Target == roleID && entry.TargetName == "ops" {
 			deleted = true
 		}
 	}
@@ -172,7 +208,18 @@ func TestPermissionEditorsUseCompactExceptionAndAccordionLayout(t *testing.T) {
 	memberID, _ := makeMember(t, e, "alice")
 	role := makeRole(t, e, "ops", perms.ShellExec, perms.LogsView)
 
-	resp, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/"+role.ID, nil)
+	assertCompactRoleEditor(t, e, admin, role.ID)
+	setAccess(t, e, memberID, auth.RoleMember, nil, map[string]string{
+		perms.LogsView: "allow",
+		perms.UserRead: "deny",
+	})
+	csrf := assertCompactUserPermissionChips(t, e, admin, memberID)
+	saveOverridesAndAssertCompact(t, e, admin, memberID, csrf)
+}
+
+func assertCompactRoleEditor(t *testing.T, e *testEnv, admin *http.Client, roleID string) {
+	t.Helper()
+	resp, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/"+roleID, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("role edit page = %d", resp.StatusCode)
 	}
@@ -182,11 +229,10 @@ func TestPermissionEditorsUseCompactExceptionAndAccordionLayout(t *testing.T) {
 	if strings.Contains(page, `<details class="perm-group" data-perm-group open`) {
 		t.Fatal("role permission groups should start collapsed")
 	}
+}
 
-	setAccess(t, e, memberID, auth.RoleMember, nil, map[string]string{
-		perms.LogsView: "allow",
-		perms.UserRead: "deny",
-	})
+func assertCompactUserPermissionChips(t *testing.T, e *testEnv, admin *http.Client, memberID string) string {
+	t.Helper()
 	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
 	csrf := csrfFrom(t, detail)
 	if got := strings.Count(detail, `name="override.`); got != len(perms.Catalog()) {
@@ -213,7 +259,11 @@ func TestPermissionEditorsUseCompactExceptionAndAccordionLayout(t *testing.T) {
 		strings.Contains(detail, `チップをタップすると上書きを切り替えます`) {
 		t.Fatal("permission chip states must be conveyed visually rather than by labels or hints")
 	}
+	return csrf
+}
 
+func saveOverridesAndAssertCompact(t *testing.T, e *testEnv, admin *http.Client, memberID, csrf string) {
+	t.Helper()
 	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
 		"default_role":                {auth.RoleMember},
 		"csrf":                        {csrf},
@@ -244,7 +294,20 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 	role := makeRole(t, e, "ops", perms.ShellExec, perms.LogsView)
 	catalog := perms.Catalog()
 
-	resp, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/"+role.ID, nil)
+	assertRoleEditorChipToggleStates(t, e, admin, role.ID, catalog)
+	setAccess(t, e, memberID, auth.RoleMember, nil, map[string]string{
+		perms.LogsView: "allow",
+		perms.UserRead: "deny",
+	})
+	csrf := assertUserChipToggleStates(t, e, admin, memberID)
+	saveToggledOverridesAndAssert(t, e, admin, memberID, csrf)
+	assertAdminJSChipBehavior(t)
+	assertAdminCSSChipRules(t)
+}
+
+func assertRoleEditorChipToggleStates(t *testing.T, e *testEnv, admin *http.Client, roleID string, catalog []perms.Definition) {
+	t.Helper()
+	resp, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/"+roleID, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("role edit page = %d", resp.StatusCode)
 	}
@@ -262,11 +325,10 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 	if !strings.Contains(page, `data-perm-count>0/4`) || !strings.Contains(page, `data-perm-count>1/1`) {
 		t.Fatalf("role editor group counts are missing: %s", page)
 	}
+}
 
-	setAccess(t, e, memberID, auth.RoleMember, nil, map[string]string{
-		perms.LogsView: "allow",
-		perms.UserRead: "deny",
-	})
+func assertUserChipToggleStates(t *testing.T, e *testEnv, admin *http.Client, memberID string) string {
+	t.Helper()
 	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
 	if !containsAll(detail,
 		`class="perm-chip is-allow is-override" data-perm-chip`,
@@ -291,8 +353,11 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 		!strings.Contains(detail, `name="override.`+perms.ShellExec+`" value="inherit"`) {
 		t.Fatalf("inherited permission is not rendered on its chip: %s", detail)
 	}
+	return csrfFrom(t, detail)
+}
 
-	csrf := csrfFrom(t, detail)
+func saveToggledOverridesAndAssert(t *testing.T, e *testEnv, admin *http.Client, memberID, csrf string) {
+	t.Helper()
 	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", url.Values{
 		"default_role":               {auth.RoleMember},
 		"csrf":                       {csrf},
@@ -310,7 +375,10 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 	if got[perms.LogsView] != "allow" || got[perms.UserRead] != "deny" {
 		t.Fatalf("toggled overrides = %v", got)
 	}
+}
 
+func assertAdminJSChipBehavior(t *testing.T) {
+	t.Helper()
 	js, err := assets.ReadFile("static/admin.js")
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +404,10 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 			t.Errorf("admin.js still updates removed chip label %q", unwanted)
 		}
 	}
+}
 
+func assertAdminCSSChipRules(t *testing.T) {
+	t.Helper()
 	css, err := assets.ReadFile("static/style.css")
 	if err != nil {
 		t.Fatal(err)
@@ -380,6 +451,16 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 		t.Fatal("permission catalog is empty")
 	}
 
+	csrf := assertRoleCreateListsAllPermissions(t, e, admin, catalog)
+	createAllPermissionsRole(t, e, admin, catalog, csrf)
+	detailCSRF := assertAllOverrideChipsInherited(t, e, admin, memberID, catalog)
+	expected, body := applyAllOverridesAndAssertSaved(t, e, admin, memberID, catalog, detailCSRF)
+	assertOverrideChipCounts(t, body, catalog, expected)
+	clearAllOverridesAndAssertInherited(t, e, admin, memberID, catalog, detailCSRF)
+}
+
+func assertRoleCreateListsAllPermissions(t *testing.T, e *testEnv, admin *http.Client, catalog []perms.Definition) string {
+	t.Helper()
 	resp, createPage := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/roles/new", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("role new page = %d", resp.StatusCode)
@@ -392,7 +473,11 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 			t.Fatalf("role editor is missing %q", def.ID)
 		}
 	}
-	csrf := csrfFrom(t, createPage)
+	return csrfFrom(t, createPage)
+}
+
+func createAllPermissionsRole(t *testing.T, e *testEnv, admin *http.Client, catalog []perms.Definition, csrf string) {
+	t.Helper()
 	create := url.Values{"name": {"all"}, "description": {"all permissions"}, "csrf": {csrf}}
 	for _, def := range catalog {
 		create.Add("perm", def.ID)
@@ -413,7 +498,10 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 			t.Fatalf("saved role page does not confirm %q as selected", def.ID)
 		}
 	}
+}
 
+func assertAllOverrideChipsInherited(t *testing.T, e *testEnv, admin *http.Client, memberID string, catalog []perms.Definition) string {
+	t.Helper()
 	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
 	if got := strings.Count(detail, `name="override.`); got != len(catalog) {
 		t.Fatalf("effective permission chips render %d chips, want %d", got, len(catalog))
@@ -430,7 +518,11 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 			t.Fatalf("inherited permission %q is not rendered as an inherited chip", def.ID)
 		}
 	}
-	csrf = csrfFrom(t, detail)
+	return csrfFrom(t, detail)
+}
+
+func applyAllOverridesAndAssertSaved(t *testing.T, e *testEnv, admin *http.Client, memberID string, catalog []perms.Definition, csrf string) (map[string]string, string) {
+	t.Helper()
 	update := url.Values{"default_role": {auth.RoleMember}, "csrf": {csrf}}
 	expected := map[string]string{}
 	for i, def := range catalog {
@@ -467,6 +559,11 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 			t.Fatalf("saved override %q is not on its chip field", def.ID)
 		}
 	}
+	return expected, body
+}
+
+func assertOverrideChipCounts(t *testing.T, body string, catalog []perms.Definition, expected map[string]string) {
+	t.Helper()
 	allowCount := 0
 	for _, effect := range expected {
 		if effect == "allow" {
@@ -485,17 +582,20 @@ func TestAllPermissionsCanBeSetOverriddenAndConfirmed(t *testing.T) {
 	if got := strings.Count(body, `data-perm-chip-clear`); got != len(catalog) {
 		t.Fatalf("inherit clear buttons = %d, want %d", got, len(catalog))
 	}
+}
 
+func clearAllOverridesAndAssertInherited(t *testing.T, e *testEnv, admin *http.Client, memberID string, catalog []perms.Definition, csrf string) {
+	t.Helper()
 	// Clearing every exception returns the account to pure role inheritance.
 	clear := url.Values{"default_role": {auth.RoleMember}, "csrf": {csrf}}
 	for _, def := range catalog {
 		clear.Set("override."+def.ID, "inherit")
 	}
-	resp, body = doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", clear)
+	resp, body := doRequest(t, admin, http.MethodPost, e.server.URL+"/niwari/admin/users/"+memberID+"/roles", clear)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("clear all overrides = %d %s", resp.StatusCode, body)
 	}
-	overrides, _ = e.db.ListPermissionOverrides(context.Background())
+	overrides, _ := e.db.ListPermissionOverrides(context.Background())
 	if len(overrides) != 0 {
 		t.Fatalf("overrides survived clearing: %+v", overrides)
 	}

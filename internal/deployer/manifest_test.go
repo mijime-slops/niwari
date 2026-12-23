@@ -103,6 +103,12 @@ rollback = "git"
 func TestEnvFileParsingAndRendering(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.env")
+	secret := assertEnvFileParsing(t, path)
+	assertEnvFileRendering(t, dir, secret)
+}
+
+func assertEnvFileParsing(t *testing.T, path string) string {
+	t.Helper()
 	content := "# comment\nA=one\nSERVICE_URL=\"http://example.test:8080\"\nexport QUOTED='two words'\nEMPTY=\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -127,7 +133,11 @@ func TestEnvFileParsingAndRendering(t *testing.T) {
 	if _, err := ParseEnvFile(path); err == nil || strings.Contains(err.Error(), secret) {
 		t.Fatalf("parse error = %v", err)
 	}
+	return secret
+}
 
+func assertEnvFileRendering(t *testing.T, dir, secret string) {
+	t.Helper()
 	m := &Manifest{
 		Env:     map[string]string{"STATIC": "hello world"},
 		Secrets: []SecretRef{{Env: "API_KEY", Name: "svc/API_KEY"}},

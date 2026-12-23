@@ -359,35 +359,36 @@ func TestBuildEnvDataWorktreeDir(t *testing.T) {
 	}
 }
 
-func TestBuildEnvDataDisableTerminal(t *testing.T) {
-	parseEnv := func(t *testing.T, data string) map[string]string {
-		t.Helper()
-		values := make(map[string]string)
-		for _, line := range strings.Split(strings.TrimSpace(data), "\n") {
-			key, value, ok := strings.Cut(line, "=")
-			if !ok {
-				t.Fatalf("invalid env line %q", line)
-			}
-			values[key] = value
+func parseEnvData(t *testing.T, data string) map[string]string {
+	t.Helper()
+	values := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSpace(data), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("invalid env line %q", line)
 		}
-		return values
+		values[key] = value
 	}
-	type renderedConfig struct {
-		Model     string                     `json:"model"`
-		Providers map[string]json.RawMessage `json:"providers"`
-		Worktree  struct {
-			Directory string `json:"directory"`
-		} `json:"worktree"`
-		Permission struct {
-			Bash string `json:"bash"`
-		} `json:"permission"`
-		Permissions []struct {
-			Action   string `json:"action"`
-			Resource string `json:"resource"`
-			Effect   string `json:"effect"`
-		} `json:"permissions"`
-	}
+	return values
+}
 
+type disableTerminalConfig struct {
+	Model     string                     `json:"model"`
+	Providers map[string]json.RawMessage `json:"providers"`
+	Worktree  struct {
+		Directory string `json:"directory"`
+	} `json:"worktree"`
+	Permission struct {
+		Bash string `json:"bash"`
+	} `json:"permission"`
+	Permissions []struct {
+		Action   string `json:"action"`
+		Resource string `json:"resource"`
+		Effect   string `json:"effect"`
+	} `json:"permissions"`
+}
+
+func TestBuildEnvDataDisableTerminal(t *testing.T) {
 	spec := Spec{
 		ServiceName: "opencode", BackendPassword: "pw", Port: 4096,
 		ServiceAuth:             ServiceAuthBasic,
@@ -398,12 +399,29 @@ func TestBuildEnvDataDisableTerminal(t *testing.T) {
 		OpenCodeWorktreeDir:     "/data/worktrees",
 		OpenCodeDisableTerminal: true,
 	}
+	verifyDisableTerminalConfig(t, spec)
+
+	// The disable flag alone must emit config content, and must not hand out
+	// an API key when no LLM gateway is configured.
+	spec.LLMBaseURL = ""
+	spec.LLMAPIKey = ""
+	spec.OpenCodeWorktreeDir = ""
+	verifyDisableTerminalOnly(t, spec)
+
+	// Flag off with nothing else configured stays exactly as before: no
+	// OPENCODE_CONFIG_CONTENT at all.
+	spec.OpenCodeDisableTerminal = false
+	verifyDisableTerminalOff(t, spec)
+}
+
+func verifyDisableTerminalConfig(t *testing.T, spec Spec) {
+	t.Helper()
 	data, err := buildEnvData(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	values := parseEnv(t, data)
-	var cfg renderedConfig
+	values := parseEnvData(t, data)
+	var cfg disableTerminalConfig
 	if err := json.Unmarshal([]byte(values["OPENCODE_CONFIG_CONTENT"]), &cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -426,28 +444,26 @@ func TestBuildEnvDataDisableTerminal(t *testing.T) {
 	if values["NIWARI_LLM_API_KEY"] != "tk-test" {
 		t.Fatal("existing LLM API key lost")
 	}
+}
 
-	// The disable flag alone must emit config content, and must not hand out
-	// an API key when no LLM gateway is configured.
-	spec.LLMBaseURL = ""
-	spec.LLMAPIKey = ""
-	spec.OpenCodeWorktreeDir = ""
-	data, err = buildEnvData(spec)
+func verifyDisableTerminalOnly(t *testing.T, spec Spec) {
+	t.Helper()
+	data, err := buildEnvData(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	values = parseEnv(t, data)
+	values := parseEnvData(t, data)
 	if _, ok := values["OPENCODE_CONFIG_CONTENT"]; !ok {
 		t.Fatal("disable-only config was not generated")
 	}
 	if _, ok := values["NIWARI_LLM_API_KEY"]; ok {
 		t.Fatal("disable-only config handed out an API key")
 	}
+}
 
-	// Flag off with nothing else configured stays exactly as before: no
-	// OPENCODE_CONFIG_CONTENT at all.
-	spec.OpenCodeDisableTerminal = false
-	data, err = buildEnvData(spec)
+func verifyDisableTerminalOff(t *testing.T, spec Spec) {
+	t.Helper()
+	data, err := buildEnvData(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,31 +570,36 @@ func TestValidateSpec(t *testing.T) {
 		}
 	}
 	rapid.Check(t, func(t *rapid.T) {
-		spec := valid
-		switch rapid.IntRange(0, 9).Draw(t, "invalid field") {
-		case 0:
-			spec.InstanceID = ""
-		case 1:
-			spec.UserID = ""
-		case 2:
-			spec.ServiceID = ""
-		case 3:
-			spec.ContainerName = ""
-		case 4:
-			spec.VolumeName = ""
-		case 5:
-			spec.NetworkName = ""
-		case 6:
-			spec.BackendPassword = ""
-		case 7:
-			spec.ServiceName = ""
-		case 8:
-			spec.ServiceName = "Bad Name!"
-		case 9:
-			spec.ServiceAuth = "token"
-		}
+		spec := invalidSpecForCase(valid, rapid.IntRange(0, 9).Draw(t, "invalid field"))
 		if err := ValidateSpec(spec); err == nil {
 			t.Fatalf("invalid spec accepted: %+v", spec)
 		}
 	})
+}
+
+func invalidSpecForCase(valid Spec, choice int) Spec {
+	spec := valid
+	switch choice {
+	case 0:
+		spec.InstanceID = ""
+	case 1:
+		spec.UserID = ""
+	case 2:
+		spec.ServiceID = ""
+	case 3:
+		spec.ContainerName = ""
+	case 4:
+		spec.VolumeName = ""
+	case 5:
+		spec.NetworkName = ""
+	case 6:
+		spec.BackendPassword = ""
+	case 7:
+		spec.ServiceName = ""
+	case 8:
+		spec.ServiceName = "Bad Name!"
+	case 9:
+		spec.ServiceAuth = "token"
+	}
+	return spec
 }

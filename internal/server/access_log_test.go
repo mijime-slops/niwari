@@ -31,40 +31,60 @@ func testAuditRows(t *testing.T, e *testEnv) []store.AuditLog {
 	return logs
 }
 
+func proxyAccessTestRequest(t *testing.T, serverURL, method, path, body, contentType, token string) {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, serverURL+path, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Niwari-Test-Secret", "headersecret")
+	req.Header.Set("Cookie", "upstream_session=cookiessecret")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(data) != "ok" {
+		t.Fatalf("%s %s status=%d body=%q", method, path, resp.StatusCode, data)
+	}
+}
+
+func assertProxyAccessEntry(t *testing.T, e *testEnv, entry store.AccessLog, token string) {
+	t.Helper()
+	if entry.Action != "proxy_access" || entry.UserID != e.admin || entry.ActorName != "admin" {
+		t.Fatalf("proxy access row = %+v", entry)
+	}
+	if !strings.Contains(entry.Detail, "method=") || !strings.Contains(entry.Detail, "path=/api/info") || !strings.Contains(entry.Detail, "result=allowed") {
+		t.Fatalf("proxy access detail = %q", entry.Detail)
+	}
+	if strings.Contains(entry.Detail, "?") {
+		t.Fatalf("query string was logged: %q", entry.Detail)
+	}
+	joined := entry.Action + entry.Target + entry.TargetName + entry.Detail + entry.ActorName
+	for _, secret := range []string{token, "querysecret", "headersecret", "cookiessecret", "BODYSECRET"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("request secret %q leaked into access row: %+v", secret, entry)
+		}
+	}
+}
+
 func TestProxyAccessLogSeparatesFromAuditAndOmitsSecrets(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
 	token, _ := createBasicTestToken(t, e, e.admin)
 	beforeAccess := len(testAccessRows(t, e))
 	beforeAudit := len(testAuditRows(t, e))
 
-	do := func(method, path, body, contentType string) {
-		t.Helper()
-		var reader io.Reader
-		if body != "" {
-			reader = strings.NewReader(body)
-		}
-		req, err := http.NewRequest(method, e.server.URL+path, reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("X-Niwari-Test-Secret", "headersecret")
-		req.Header.Set("Cookie", "upstream_session=cookiessecret")
-		if contentType != "" {
-			req.Header.Set("Content-Type", contentType)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		data, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != http.StatusOK || string(data) != "ok" {
-			t.Fatalf("%s %s status=%d body=%q", method, path, resp.StatusCode, data)
-		}
-	}
-	do(http.MethodGet, "/api/info?access_token=querysecret", "", "")
-	do(http.MethodPost, "/api/info", "BODYSECRET", "application/json")
+	proxyAccessTestRequest(t, e.server.URL, http.MethodGet, "/api/info?access_token=querysecret", "", "", token)
+	proxyAccessTestRequest(t, e.server.URL, http.MethodPost, "/api/info", "BODYSECRET", "application/json", token)
 
 	audits := testAuditRows(t, e)
 	if len(audits) != beforeAudit {
@@ -75,22 +95,7 @@ func TestProxyAccessLogSeparatesFromAuditAndOmitsSecrets(t *testing.T) {
 		t.Fatalf("access rows = %d, want %d: %+v", len(access), beforeAccess+2, access)
 	}
 	for i := 0; i < 2; i++ {
-		entry := access[i]
-		if entry.Action != "proxy_access" || entry.UserID != e.admin || entry.ActorName != "admin" {
-			t.Fatalf("proxy access row = %+v", entry)
-		}
-		if !strings.Contains(entry.Detail, "method=") || !strings.Contains(entry.Detail, "path=/api/info") || !strings.Contains(entry.Detail, "result=allowed") {
-			t.Fatalf("proxy access detail = %q", entry.Detail)
-		}
-		if strings.Contains(entry.Detail, "?") {
-			t.Fatalf("query string was logged: %q", entry.Detail)
-		}
-		joined := entry.Action + entry.Target + entry.TargetName + entry.Detail + entry.ActorName
-		for _, secret := range []string{token, "querysecret", "headersecret", "cookiessecret", "BODYSECRET"} {
-			if strings.Contains(joined, secret) {
-				t.Fatalf("request secret %q leaked into access row: %+v", secret, entry)
-			}
-		}
+		assertProxyAccessEntry(t, e, access[i], token)
 	}
 	for _, entry := range audits {
 		if strings.Contains(entry.Action, "proxy_") {
@@ -276,6 +281,45 @@ func TestBasicAuthRejectionLoggedWithoutCredentials(t *testing.T) {
 	}
 }
 
+func accessLogPageSection(t *testing.T, body, id string) string {
+	t.Helper()
+	start := strings.Index(body, `id="`+id+`"`)
+	if start < 0 {
+		t.Fatalf("panel %s missing", id)
+	}
+	part := body[start:]
+	if end := strings.Index(part, "</section>"); end >= 0 {
+		part = part[:end]
+	}
+	return part
+}
+
+func checkAuditAccessPanel(t *testing.T, auditPanel string) {
+	t.Helper()
+	if !strings.Contains(auditPanel, "ユーザー無効化") || !strings.Contains(auditPanel, "ログイン") {
+		t.Fatalf("audit panel missing audit actions: %s", auditPanel)
+	}
+	for _, unwanted := range []string{"プロキシアクセス", "Basic認証失敗", "proxy_access", "basic_auth_rejected", "acc_", "aud_"} {
+		if strings.Contains(auditPanel, unwanted) {
+			t.Fatalf("audit panel contains %q: %s", unwanted, auditPanel)
+		}
+	}
+}
+
+func checkAccessAccessPanel(t *testing.T, accessPanel string) {
+	t.Helper()
+	for _, want := range []string{"プロキシアクセス", "Basic認証失敗", "OpenCode", "method=POST; path=/api/info; result=allowed"} {
+		if !strings.Contains(accessPanel, want) {
+			t.Fatalf("access panel missing %q: %s", want, accessPanel)
+		}
+	}
+	for _, unwanted := range []string{"ユーザー無効化", "ログイン", "user_disable", "acc_", "aud_"} {
+		if strings.Contains(accessPanel, unwanted) {
+			t.Fatalf("access panel contains %q: %s", unwanted, accessPanel)
+		}
+	}
+}
+
 func TestAdminAuditAndAccessPagesAreSeparated(t *testing.T) {
 	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
 	ctx := context.Background()
@@ -300,47 +344,19 @@ func TestAdminAuditAndAccessPagesAreSeparated(t *testing.T) {
 		}
 	}
 
-	panel := func(body, id string) string {
-		start := strings.Index(body, `id="`+id+`"`)
-		if start < 0 {
-			t.Fatalf("panel %s missing", id)
-		}
-		part := body[start:]
-		if end := strings.Index(part, "</section>"); end >= 0 {
-			part = part[:end]
-		}
-		return part
-	}
-
 	resp, auditPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/audit", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("audit page status = %d", resp.StatusCode)
 	}
-	auditPanel := panel(auditPage, "audit")
-	if !strings.Contains(auditPanel, "ユーザー無効化") || !strings.Contains(auditPanel, "ログイン") {
-		t.Fatalf("audit panel missing audit actions: %s", auditPanel)
-	}
-	for _, unwanted := range []string{"プロキシアクセス", "Basic認証失敗", "proxy_access", "basic_auth_rejected", "acc_", "aud_"} {
-		if strings.Contains(auditPanel, unwanted) {
-			t.Fatalf("audit panel contains %q: %s", unwanted, auditPanel)
-		}
-	}
+	auditPanel := accessLogPageSection(t, auditPage, "audit")
+	checkAuditAccessPanel(t, auditPanel)
 
 	resp, accessPage := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin/access", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("access page status = %d", resp.StatusCode)
 	}
-	accessPanel := panel(accessPage, "access")
-	for _, want := range []string{"プロキシアクセス", "Basic認証失敗", "OpenCode", "method=POST; path=/api/info; result=allowed"} {
-		if !strings.Contains(accessPanel, want) {
-			t.Fatalf("access panel missing %q: %s", want, accessPanel)
-		}
-	}
-	for _, unwanted := range []string{"ユーザー無効化", "ログイン", "user_disable", "acc_", "aud_"} {
-		if strings.Contains(accessPanel, unwanted) {
-			t.Fatalf("access panel contains %q: %s", unwanted, accessPanel)
-		}
-	}
+	accessPanel := accessLogPageSection(t, accessPage, "access")
+	checkAccessAccessPanel(t, accessPanel)
 
 	_, password := makeMember(t, e, "member")
 	member := login(t, e, "member", password)

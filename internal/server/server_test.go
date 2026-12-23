@@ -325,16 +325,29 @@ func csrfFrom(t *testing.T, body string) string {
 	return match[1]
 }
 
+type setupProxyCapture struct {
+	user     string
+	password string
+	cookie   string
+}
+
 func TestSetupLoginAndProxy(t *testing.T) {
-	var gotUser, gotPassword, gotCookie string
+	var capture setupProxyCapture
 	backend := func(w http.ResponseWriter, r *http.Request) {
-		gotUser, gotPassword, _ = r.BasicAuth()
-		gotCookie = r.Header.Get("Cookie")
+		capture.user, capture.password, _ = r.BasicAuth()
+		capture.cookie = r.Header.Get("Cookie")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}
 	e := newTestEnv(t, backend)
 	client := login(t, e, "admin", e.password)
+	setupURL := createMemberThroughAdminUI(t, e, client)
+	alice := completeMemberSetupAndLogin(t, e, setupURL)
+	assertSetupProxyForwardsBackendCredentials(t, e, alice, &capture)
+}
+
+func createMemberThroughAdminUI(t *testing.T, e *testEnv, client *http.Client) string {
+	t.Helper()
 	resp, body := doRequest(t, client, http.MethodGet, e.server.URL+"/niwari/admin", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "管理画面") {
 		t.Fatalf("admin page status=%d body=%s", resp.StatusCode, body)
@@ -354,8 +367,13 @@ func TestSetupLoginAndProxy(t *testing.T) {
 	}
 	setupURL := regexp.MustCompile(`value="([^"]*/niwari/setup\?token=[^"]+)"`).FindStringSubmatch(body)[1]
 	setupURL = e.server.URL + setupURL[strings.Index(setupURL, "/niwari/setup"):]
+	return setupURL
+}
+
+func completeMemberSetupAndLogin(t *testing.T, e *testEnv, setupURL string) *http.Client {
+	t.Helper()
 	alice := e.client(t)
-	resp, _ = doRequest(t, alice, http.MethodGet, setupURL, nil)
+	resp, _ := doRequest(t, alice, http.MethodGet, setupURL, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("setup page status = %d", resp.StatusCode)
 	}
@@ -364,7 +382,11 @@ func TestSetupLoginAndProxy(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("setup post status = %d", resp.StatusCode)
 	}
-	alice = login(t, e, "alice", "alice password 123")
+	return login(t, e, "alice", "alice password 123")
+}
+
+func assertSetupProxyForwardsBackendCredentials(t *testing.T, e *testEnv, alice *http.Client, capture *setupProxyCapture) {
+	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, e.server.URL+"/api/info", nil)
 	req.AddCookie(&http.Cookie{Name: "backend_cookie", Value: "keep"})
 	resp, err := alice.Do(req)
@@ -375,11 +397,11 @@ func TestSetupLoginAndProxy(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("proxy status = %d", resp.StatusCode)
 	}
-	if gotUser != "opencode" || gotPassword == "" {
-		t.Fatalf("backend basic auth = %q/%q", gotUser, gotPassword)
+	if capture.user != "opencode" || capture.password == "" {
+		t.Fatalf("backend basic auth = %q/%q", capture.user, capture.password)
 	}
-	if strings.Contains(gotCookie, "niwari_session") || strings.Contains(gotCookie, "ocg_session") || !strings.Contains(gotCookie, "backend_cookie=keep") {
-		t.Fatalf("backend cookie = %q", gotCookie)
+	if strings.Contains(capture.cookie, "niwari_session") || strings.Contains(capture.cookie, "ocg_session") || !strings.Contains(capture.cookie, "backend_cookie=keep") {
+		t.Fatalf("backend cookie = %q", capture.cookie)
 	}
 }
 

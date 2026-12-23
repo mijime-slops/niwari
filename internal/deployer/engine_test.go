@@ -290,6 +290,12 @@ func (h *testHarness) restartLogContent() string {
 func TestDeployFastForwardAndStatusLogs(t *testing.T) {
 	h := newTestHarness(t, harnessOptions{})
 	feature := h.makeBranch("feature/a", map[string]string{"a.txt": "a\n"}, "add a")
+	job := deployFastForwardJob(t, h, feature)
+	assertFastForwardStatusAndGeneration(t, h, job.ID, feature)
+}
+
+func deployFastForwardJob(t *testing.T, h *testHarness, feature string) Job {
+	t.Helper()
 	job, err := h.operator.Deploy(context.Background(), "svc", "feature/a", "alice-admin")
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +319,12 @@ func TestDeployFastForwardAndStatusLogs(t *testing.T) {
 	if log := h.restartLogContent(); !strings.Contains(log, "--user restart svc.service") {
 		t.Fatalf("systemctl log = %q", log)
 	}
-	logs, err := h.operator.Logs(context.Background(), job.ID)
+	return done
+}
+
+func assertFastForwardStatusAndGeneration(t *testing.T, h *testHarness, jobID, feature string) {
+	t.Helper()
+	logs, err := h.operator.Logs(context.Background(), jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,6 +347,19 @@ func TestDeployFastForwardAndStatusLogs(t *testing.T) {
 
 func TestDeployMergesNonFastForwardAndRollback(t *testing.T) {
 	h := newTestHarness(t, harnessOptions{})
+	feature, before := makeDivergedDeployBranch(t, h)
+	job, err := h.operator.Deploy(context.Background(), "svc", "feature/diverge", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := h.waitJob(h.operator, job.ID)
+	merged := assertMergedDeploy(t, h, done, before, feature)
+	assertMergedDeployLogsAndGeneration(t, h, job.ID, merged, before)
+	assertMergeRollback(t, h, merged, before)
+}
+
+func makeDivergedDeployBranch(t *testing.T, h *testHarness) (string, string) {
+	t.Helper()
 	runGit(t, h.repo, "checkout", "-q", "-b", "feature/diverge")
 	writeFile(t, filepath.Join(h.repo, "feature.txt"), "feature\n", 0o600)
 	runGit(t, h.repo, "add", ".")
@@ -345,13 +369,11 @@ func TestDeployMergesNonFastForwardAndRollback(t *testing.T) {
 	writeFile(t, filepath.Join(h.repo, "main.txt"), "main\n", 0o600)
 	runGit(t, h.repo, "add", ".")
 	runGit(t, h.repo, "commit", "-q", "-m", "main moves")
-	before := h.head()
+	return feature, h.head()
+}
 
-	job, err := h.operator.Deploy(context.Background(), "svc", "feature/diverge", "operator")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := h.waitJob(h.operator, job.ID)
+func assertMergedDeploy(t *testing.T, h *testHarness, done Job, before, feature string) string {
+	t.Helper()
 	if done.Status != JobSucceeded {
 		t.Fatalf("status = %s, job = %+v", done.Status, done)
 	}
@@ -371,7 +393,12 @@ func TestDeployMergesNonFastForwardAndRollback(t *testing.T) {
 			t.Errorf("merged worktree missing %s: %v", file, err)
 		}
 	}
-	logs, err := h.operator.Logs(context.Background(), job.ID)
+	return merged
+}
+
+func assertMergedDeployLogsAndGeneration(t *testing.T, h *testHarness, jobID, merged, before string) {
+	t.Helper()
+	logs, err := h.operator.Logs(context.Background(), jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +415,10 @@ func TestDeployMergesNonFastForwardAndRollback(t *testing.T) {
 	if gen.Current != merged || gen.Previous != before {
 		t.Fatalf("generation = %+v, want current=%s previous=%s", gen, merged, before)
 	}
+}
 
+func assertMergeRollback(t *testing.T, h *testHarness, merged, before string) {
+	t.Helper()
 	rbJob, err := h.operator.Rollback(context.Background(), "svc", "operator")
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +433,7 @@ func TestDeployMergesNonFastForwardAndRollback(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(h.repo, "feature.txt")); err == nil && !info.IsDir() {
 		t.Fatal("feature file remained after rollback of merge commit")
 	}
-	gen, err = h.engine.LoadGeneration("svc")
+	gen, err := h.engine.LoadGeneration("svc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,6 +444,18 @@ func TestDeployMergesNonFastForwardAndRollback(t *testing.T) {
 
 func TestDeployConflictRejectedAndLeavesMainIntact(t *testing.T) {
 	h := newTestHarness(t, harnessOptions{})
+	before := makeConflictedDeployBranch(t, h)
+	job, err := h.operator.Deploy(context.Background(), "svc", "feature/conflict", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := h.waitJob(h.operator, job.ID)
+	assertConflictLeavesMainIntact(t, h, done, before)
+	assertConflictLogs(t, h, job.ID)
+}
+
+func makeConflictedDeployBranch(t *testing.T, h *testHarness) string {
+	t.Helper()
 	runGit(t, h.repo, "checkout", "-q", "-b", "feature/conflict")
 	writeFile(t, filepath.Join(h.repo, "README.md"), "feature\n", 0o600)
 	runGit(t, h.repo, "add", ".")
@@ -422,13 +464,11 @@ func TestDeployConflictRejectedAndLeavesMainIntact(t *testing.T) {
 	writeFile(t, filepath.Join(h.repo, "README.md"), "main\n", 0o600)
 	runGit(t, h.repo, "add", ".")
 	runGit(t, h.repo, "commit", "-q", "-m", "main edit")
-	before := h.head()
+	return h.head()
+}
 
-	job, err := h.operator.Deploy(context.Background(), "svc", "feature/conflict", "operator")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := h.waitJob(h.operator, job.ID)
+func assertConflictLeavesMainIntact(t *testing.T, h *testHarness, done Job, before string) {
+	t.Helper()
 	if done.Status != JobFailed {
 		t.Fatalf("status = %s, job = %+v", done.Status, done)
 	}
@@ -454,7 +494,11 @@ func TestDeployConflictRejectedAndLeavesMainIntact(t *testing.T) {
 	if log := h.restartLogContent(); log != "" {
 		t.Fatalf("systemctl called on merge conflict: %q", log)
 	}
-	logs, err := h.operator.Logs(context.Background(), job.ID)
+}
+
+func assertConflictLogs(t *testing.T, h *testHarness, jobID string) {
+	t.Helper()
+	logs, err := h.operator.Logs(context.Background(), jobID)
 	if err != nil {
 		t.Fatal(err)
 	}

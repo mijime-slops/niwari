@@ -587,99 +587,103 @@ func TestStoppedRetentionDeletesExpiredInstanceAndAudits(t *testing.T) {
 
 func TestStoppedRetentionKeepsRecentRunningAndActiveInstances(t *testing.T) {
 	ctx := context.Background()
+	t.Run("recently stopped", func(t *testing.T) { checkStoppedRetentionKeepsRecent(t, ctx) })
+	t.Run("running", func(t *testing.T) { checkStoppedRetentionKeepsRunning(t, ctx) })
+	t.Run("active connection", func(t *testing.T) { checkStoppedRetentionKeepsActive(t, ctx) })
+	t.Run("disabled by zero", func(t *testing.T) { checkStoppedRetentionDisabled(t, ctx) })
+}
 
-	t.Run("recently stopped", func(t *testing.T) {
-		m, db, rt, _ := newTestManager(t)
-		m.cfg.StoppedRetention = time.Hour
-		userID := createTestUser(t, db)
-		lease, err := m.Acquire(ctx, userID, "opencode", false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lease.Release()
-		if err := m.Stop(ctx, lease.Instance.ID); err != nil {
-			t.Fatal(err)
-		}
-		m.retentionOnce(ctx)
-		if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
-			t.Fatalf("recently stopped instance deleted: %v", err)
-		}
-		rt.mu.Lock()
-		deleteN := rt.deleteN
-		rt.mu.Unlock()
-		if deleteN != 0 {
-			t.Fatalf("Delete called %d times, want 0", deleteN)
-		}
-	})
+func checkStoppedRetentionKeepsRecent(t *testing.T, ctx context.Context) {
+	m, db, rt, _ := newTestManager(t)
+	m.cfg.StoppedRetention = time.Hour
+	userID := createTestUser(t, db)
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	if err := m.Stop(ctx, lease.Instance.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.retentionOnce(ctx)
+	if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
+		t.Fatalf("recently stopped instance deleted: %v", err)
+	}
+	rt.mu.Lock()
+	deleteN := rt.deleteN
+	rt.mu.Unlock()
+	if deleteN != 0 {
+		t.Fatalf("Delete called %d times, want 0", deleteN)
+	}
+}
 
-	t.Run("running", func(t *testing.T) {
-		m, db, rt, _ := newTestManager(t)
-		m.cfg.StoppedRetention = time.Millisecond
-		userID := createTestUser(t, db)
-		lease, err := m.Acquire(ctx, userID, "opencode", false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lease.Release()
-		m.retentionOnce(ctx)
-		if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
-			t.Fatalf("running instance deleted: %v", err)
-		}
-		rt.mu.Lock()
-		deleteN := rt.deleteN
-		rt.mu.Unlock()
-		if deleteN != 0 {
-			t.Fatalf("Delete called %d times, want 0", deleteN)
-		}
-	})
+func checkStoppedRetentionKeepsRunning(t *testing.T, ctx context.Context) {
+	m, db, rt, _ := newTestManager(t)
+	m.cfg.StoppedRetention = time.Millisecond
+	userID := createTestUser(t, db)
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	m.retentionOnce(ctx)
+	if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
+		t.Fatalf("running instance deleted: %v", err)
+	}
+	rt.mu.Lock()
+	deleteN := rt.deleteN
+	rt.mu.Unlock()
+	if deleteN != 0 {
+		t.Fatalf("Delete called %d times, want 0", deleteN)
+	}
+}
 
-	t.Run("active connection", func(t *testing.T) {
-		m, db, rt, _ := newTestManager(t)
-		m.cfg.StoppedRetention = time.Millisecond
-		userID := createTestUser(t, db)
-		lease, err := m.Acquire(ctx, userID, "opencode", true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := m.StopForced(ctx, lease.Instance.ID); err != nil {
-			t.Fatal(err)
-		}
-		m.retentionOnce(ctx)
-		if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
-			t.Fatalf("actively connected instance deleted: %v", err)
-		}
-		rt.mu.Lock()
-		deleteN := rt.deleteN
-		rt.mu.Unlock()
-		if deleteN != 0 {
-			t.Fatalf("Delete called %d times, want 0", deleteN)
-		}
-		lease.Release()
-	})
+func checkStoppedRetentionKeepsActive(t *testing.T, ctx context.Context) {
+	m, db, rt, _ := newTestManager(t)
+	m.cfg.StoppedRetention = time.Millisecond
+	userID := createTestUser(t, db)
+	lease, err := m.Acquire(ctx, userID, "opencode", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StopForced(ctx, lease.Instance.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.retentionOnce(ctx)
+	if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
+		t.Fatalf("actively connected instance deleted: %v", err)
+	}
+	rt.mu.Lock()
+	deleteN := rt.deleteN
+	rt.mu.Unlock()
+	if deleteN != 0 {
+		t.Fatalf("Delete called %d times, want 0", deleteN)
+	}
+	lease.Release()
+}
 
-	t.Run("disabled by zero", func(t *testing.T) {
-		m, db, rt, _ := newTestManager(t)
-		m.cfg.StoppedRetention = 0
-		userID := createTestUser(t, db)
-		lease, err := m.Acquire(ctx, userID, "opencode", false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lease.Release()
-		if err := m.Stop(ctx, lease.Instance.ID); err != nil {
-			t.Fatal(err)
-		}
-		m.retentionOnce(ctx)
-		if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
-			t.Fatalf("instance deleted with retention disabled: %v", err)
-		}
-		rt.mu.Lock()
-		deleteN := rt.deleteN
-		rt.mu.Unlock()
-		if deleteN != 0 {
-			t.Fatalf("Delete called %d times, want 0", deleteN)
-		}
-	})
+func checkStoppedRetentionDisabled(t *testing.T, ctx context.Context) {
+	m, db, rt, _ := newTestManager(t)
+	m.cfg.StoppedRetention = 0
+	userID := createTestUser(t, db)
+	lease, err := m.Acquire(ctx, userID, "opencode", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	if err := m.Stop(ctx, lease.Instance.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.retentionOnce(ctx)
+	if _, err := db.GetInstance(ctx, lease.Instance.ID); err != nil {
+		t.Fatalf("instance deleted with retention disabled: %v", err)
+	}
+	rt.mu.Lock()
+	deleteN := rt.deleteN
+	rt.mu.Unlock()
+	if deleteN != 0 {
+		t.Fatalf("Delete called %d times, want 0", deleteN)
+	}
 }
 
 func TestStoppedRetentionRetriesAfterDeleteFailure(t *testing.T) {
@@ -730,60 +734,73 @@ func TestStoppedRetentionRetriesAfterDeleteFailure(t *testing.T) {
 
 func TestLifecycleProperty(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		m, db, _, _ := newTestManager(t)
-		userID := createTestUser(t, db)
-		ctx := context.Background()
-		var leases []*Lease
-		checkLeasedMutation := func(name string, mutate func(context.Context, string) error) {
-			instances, _ := db.ListInstancesByUser(ctx, userID)
-			if len(instances) == 0 {
-				return
-			}
-			err := mutate(ctx, instances[0].ID)
-			if len(leases) > 0 && err == nil {
-				t.Fatalf("%s succeeded while leases were active", name)
-			}
-			if len(leases) == 0 && err != nil {
-				t.Fatalf("%s failed without active leases: %v", name, err)
-			}
-		}
-		for i := 0; i < 20; i++ {
-			switch rapid.IntRange(0, 3).Draw(t, "operation") {
-			case 0:
-				lease, err := m.Acquire(ctx, userID, "opencode", true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				leases = append(leases, lease)
-			case 1:
-				if len(leases) > 0 {
-					leases[0].Release()
-					leases = leases[1:]
-				}
-			case 2:
-				checkLeasedMutation("Stop", m.Stop)
-			case 3:
-				checkLeasedMutation("Delete", m.Delete)
-			}
-		}
-		for _, lease := range leases {
-			lease.Release()
-		}
-		instances, err := db.ListInstancesByUser(ctx, userID)
+		runLifecycleProperty(t)
+	})
+}
+
+func runLifecycleProperty(t *rapid.T) {
+	m, db, _, _ := newTestManager(t)
+	userID := createTestUser(t, db)
+	ctx := context.Background()
+	var leases []*Lease
+	for i := 0; i < 20; i++ {
+		runLifecycleStep(t, ctx, m, db, userID, &leases)
+	}
+	for _, lease := range leases {
+		lease.Release()
+	}
+	checkLifecycleFinalState(t, ctx, db, userID, m)
+}
+
+func runLifecycleStep(t *rapid.T, ctx context.Context, m *Manager, db *store.DB, userID string, leases *[]*Lease) {
+	switch rapid.IntRange(0, 3).Draw(t, "operation") {
+	case 0:
+		lease, err := m.Acquire(ctx, userID, "opencode", true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(instances) > 1 {
-			t.Fatalf("instance count = %d, want at most 1", len(instances))
+		*leases = append(*leases, lease)
+	case 1:
+		if len(*leases) > 0 {
+			(*leases)[0].Release()
+			*leases = (*leases)[1:]
 		}
-		m.activeMu.Lock()
-		for id, count := range m.active {
-			if count != 0 {
-				t.Fatalf("instance %q still has %d active leases", id, count)
-			}
+	case 2:
+		checkLeasedMutation(t, ctx, db, userID, *leases, "Stop", m.Stop)
+	case 3:
+		checkLeasedMutation(t, ctx, db, userID, *leases, "Delete", m.Delete)
+	}
+}
+
+func checkLeasedMutation(t *rapid.T, ctx context.Context, db *store.DB, userID string, leases []*Lease, name string, mutate func(context.Context, string) error) {
+	instances, _ := db.ListInstancesByUser(ctx, userID)
+	if len(instances) == 0 {
+		return
+	}
+	err := mutate(ctx, instances[0].ID)
+	if len(leases) > 0 && err == nil {
+		t.Fatalf("%s succeeded while leases were active", name)
+	}
+	if len(leases) == 0 && err != nil {
+		t.Fatalf("%s failed without active leases: %v", name, err)
+	}
+}
+
+func checkLifecycleFinalState(t *rapid.T, ctx context.Context, db *store.DB, userID string, m *Manager) {
+	instances, err := db.ListInstancesByUser(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(instances) > 1 {
+		t.Fatalf("instance count = %d, want at most 1", len(instances))
+	}
+	m.activeMu.Lock()
+	for id, count := range m.active {
+		if count != 0 {
+			t.Fatalf("instance %q still has %d active leases", id, count)
 		}
-		m.activeMu.Unlock()
-	})
+	}
+	m.activeMu.Unlock()
 }
 
 func TestInvalidateForcesRuntimeEnsure(t *testing.T) {

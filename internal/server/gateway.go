@@ -171,6 +171,28 @@ func (s *Server) resolveService(r *http.Request, session *store.Session) (config
 		def, reason := s.explicitBasicService(name)
 		return def, path, false, reason
 	}
+	if def, trimmed, ok := s.matchPathMount(path); ok {
+		return def, trimmed, true, ""
+	}
+	// Root fallback. The header selects any enabled basic-auth service and
+	// forwards the request path unchanged.
+	if def, present, reason := s.resolveHeaderService(r); present {
+		if reason != "" {
+			return config.ServiceDef{}, "", false, reason
+		}
+		return def, path, false, ""
+	}
+	if name := basicServiceFrom(r); name != "" {
+		def, reason := s.explicitBasicService(name)
+		return def, path, false, reason
+	}
+	if def, ok := s.resolveSessionRoot(session); ok {
+		return def, path, false, ""
+	}
+	return config.ServiceDef{}, "", false, ""
+}
+
+func (s *Server) matchPathMount(path string) (config.ServiceDef, string, bool) {
 	var best config.ServiceDef
 	bestLen := -1
 	trimmed := ""
@@ -183,47 +205,58 @@ func (s *Server) resolveService(r *http.Request, session *store.Session) (config
 			trimmed = strings.TrimPrefix(path, def.StripPrefix())
 		}
 	}
-	if bestLen >= 0 {
-		return best, trimmed, true, ""
+	if bestLen < 0 {
+		return config.ServiceDef{}, "", false
 	}
-	// Root fallback. The header selects any enabled basic-auth service and
-	// forwards the request path unchanged.
-	if name := strings.TrimSpace(r.Header.Get(serviceHeader)); name != "" {
-		def, ok := s.cfg.ServiceByName(name)
-		if !ok {
-			return config.ServiceDef{}, "", false, "unknown service " + name
-		}
-		// Proxy services have no per-instance credential to exchange, so
-		// they accept header routing like basic container services; token
-		// services still do not.
-		if def.Kind != config.ServiceKindProxy && def.Auth != config.ServiceAuthBasic {
-			return config.ServiceDef{}, "", false, "service " + name + " does not support header routing"
-		}
-		if !def.Enabled {
-			return config.ServiceDef{}, "", false, "service " + name + " is disabled"
-		}
-		return def, path, false, ""
+	return best, trimmed, true
+}
+
+func (s *Server) resolveHeaderService(r *http.Request) (config.ServiceDef, bool, string) {
+	name := strings.TrimSpace(r.Header.Get(serviceHeader))
+	if name == "" {
+		return config.ServiceDef{}, false, ""
 	}
-	if name := basicServiceFrom(r); name != "" {
-		def, reason := s.explicitBasicService(name)
-		return def, path, false, reason
+	def, ok := s.cfg.ServiceByName(name)
+	if !ok {
+		return config.ServiceDef{}, true, "unknown service " + name
 	}
+	// Proxy services have no per-instance credential to exchange, so
+	// they accept header routing like basic container services; token
+	// services still do not.
+	if def.Kind != config.ServiceKindProxy && def.Auth != config.ServiceAuthBasic {
+		return config.ServiceDef{}, true, "service " + name + " does not support header routing"
+	}
+	if !def.Enabled {
+		return config.ServiceDef{}, true, "service " + name + " is disabled"
+	}
+	return def, true, ""
+}
+
+func (s *Server) sessionRootService(session *store.Session, name string) (config.ServiceDef, bool) {
+	def, ok := s.cfg.ServiceByName(name)
+	if !ok || !def.RootCapable || !def.Enabled || !def.AllowsAnyRole(actorRoles(session)) {
+		return config.ServiceDef{}, false
+	}
+	return def, true
+}
+
+func (s *Server) resolveSessionRoot(session *store.Session) (config.ServiceDef, bool) {
 	if session != nil && session.ViewAsUser != nil && session.ViewAsService != "" {
 		// An admin opened a specific instance; keep routing the root to
 		// that service while the view-as session is active.
-		if def, ok := s.cfg.ServiceByName(session.ViewAsService); ok && def.RootCapable && def.Enabled && def.AllowsAnyRole(actorRoles(session)) {
-			return def, path, false, ""
+		if def, ok := s.sessionRootService(session, session.ViewAsService); ok {
+			return def, true
 		}
 	}
 	if session != nil && effectiveUser(session).DefaultRoot != "" {
-		if def, ok := s.cfg.ServiceByName(effectiveUser(session).DefaultRoot); ok && def.RootCapable && def.Enabled && def.AllowsAnyRole(actorRoles(session)) {
-			return def, path, false, ""
+		if def, ok := s.sessionRootService(session, effectiveUser(session).DefaultRoot); ok {
+			return def, true
 		}
 	}
 	if def, ok := s.cfg.DefaultRoot(); ok && def.AllowsAnyRole(actorRoles(session)) {
-		return def, path, false, ""
+		return def, true
 	}
-	return config.ServiceDef{}, "", false, ""
+	return config.ServiceDef{}, false
 }
 
 // allowsService is the single service gate used by the launcher, aliases and

@@ -328,9 +328,8 @@ func TestDeleteUserRefusesLastAdmin(t *testing.T) {
 	}
 }
 
-func TestAccessLogRoundTrip(t *testing.T) {
-	db := openTestDB(t)
-	ctx := context.Background()
+func seedAccessLogRoundTrip(t *testing.T, ctx context.Context, db *DB) *User {
+	t.Helper()
 	user, err := db.CreateUser(ctx, User{ID: "usr_actor", Username: "alice", Role: auth.RoleMember, Status: auth.StatusActive})
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +349,18 @@ func TestAccessLogRoundTrip(t *testing.T) {
 	if err := db.AddAudit(ctx, AuditLog{ID: "aud_state", UserID: user.ID, Action: "user_disable", Target: user.ID, TargetName: "alice", CreatedAt: 303}); err != nil {
 		t.Fatal(err)
 	}
+	return &user
+}
 
+func verifyAccessLogRow(t *testing.T, logs []AccessLog, userID string) {
+	t.Helper()
+	if logs[1].UserID != userID || logs[1].ActorName != "alice" || logs[1].Action != "proxy_access" || logs[1].Target != "opencode" || logs[1].TargetName != "OpenCode" || logs[1].CreatedAt != 101 {
+		t.Fatalf("access row = %+v", logs[1])
+	}
+}
+
+func verifyAccessLogRoundTrip(t *testing.T, ctx context.Context, db *DB, user *User) {
+	t.Helper()
 	logs, err := db.ListAccess(ctx, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -358,9 +368,7 @@ func TestAccessLogRoundTrip(t *testing.T) {
 	if len(logs) != 2 || logs[0].ID != "acc_two" || logs[1].ID != "acc_one" {
 		t.Fatalf("access logs = %+v", logs)
 	}
-	if logs[1].UserID != user.ID || logs[1].ActorName != "alice" || logs[1].Action != "proxy_access" || logs[1].Target != "opencode" || logs[1].TargetName != "OpenCode" || logs[1].CreatedAt != 101 {
-		t.Fatalf("access row = %+v", logs[1])
-	}
+	verifyAccessLogRow(t, logs, user.ID)
 	audits, err := db.ListAudit(ctx, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -373,30 +381,34 @@ func TestAccessLogRoundTrip(t *testing.T) {
 	}
 }
 
-func TestAccessLogMigration(t *testing.T) {
+func TestAccessLogRoundTrip(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
-	user, err := db.CreateUser(ctx, User{ID: "usr_alice", Username: "alice", Role: auth.RoleMember, Status: auth.StatusActive})
-	if err != nil {
+	user := seedAccessLogRoundTrip(t, ctx, db)
+	verifyAccessLogRoundTrip(t, ctx, db, user)
+}
+
+func insertLegacyAuditRow(t *testing.T, ctx context.Context, db *DB, userID, id, action, target, targetName, detail string, createdAt int64) {
+	t.Helper()
+	if _, err := db.conn.ExecContext(ctx, `INSERT INTO audit_logs(id,user_id,action,target,target_name,detail,created_at) VALUES(?,?,?,?,?,?,?)`,
+		id, userID, action, target, targetName, detail, createdAt); err != nil {
 		t.Fatal(err)
 	}
-	// Rows written before the split: access kinds and state changes share the
-	// audit table, and legacy rows have no target_name.
-	insertAudit := func(id, action, target, targetName, detail string, createdAt int64) {
-		t.Helper()
-		if _, err := db.conn.ExecContext(ctx, `INSERT INTO audit_logs(id,user_id,action,target,target_name,detail,created_at) VALUES(?,?,?,?,?,?,?)`,
-			id, user.ID, action, target, targetName, detail, createdAt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	insertAudit("aud_old_proxy", "proxy_access", "opencode", "OpenCode", "method=GET; path=/api/info", 10)
-	insertAudit("aud_old_basic", "basic_auth_access", "opencode", "", "method=GET; path=/api/info; result=allowed", 20)
-	insertAudit("aud_old_secret", "secret_request", "git.example.test", "git.example.test", "status=200", 30)
-	insertAudit("aud_old_download", "transfer_download", "ins_gone", "alice / opencode", `name="a.txt"; size=1`, 40)
-	insertAudit("aud_old_list", "transfer_list", "ins_gone", "alice / opencode", "files=1", 50)
-	insertAudit("aud_old_upload", "transfer_upload", "ins_gone", "alice / opencode", `name="a.txt"; size=1`, 60)
-	insertAudit("aud_old_state", "user_disable", user.ID, "", "", 70)
+}
 
+func seedLegacyAccessLogs(t *testing.T, ctx context.Context, db *DB, userID string) {
+	t.Helper()
+	insertLegacyAuditRow(t, ctx, db, userID, "aud_old_proxy", "proxy_access", "opencode", "OpenCode", "method=GET; path=/api/info", 10)
+	insertLegacyAuditRow(t, ctx, db, userID, "aud_old_basic", "basic_auth_access", "opencode", "", "method=GET; path=/api/info; result=allowed", 20)
+	insertLegacyAuditRow(t, ctx, db, userID, "aud_old_secret", "secret_request", "git.example.test", "git.example.test", "status=200", 30)
+	insertLegacyAuditRow(t, ctx, db, userID, "aud_old_download", "transfer_download", "ins_gone", "alice / opencode", `name="a.txt"; size=1`, 40)
+	insertLegacyAuditRow(t, ctx, db, userID, "aud_old_list", "transfer_list", "ins_gone", "alice / opencode", "files=1", 50)
+	insertLegacyAuditRow(t, ctx, db, userID, "aud_old_upload", "transfer_upload", "ins_gone", "alice / opencode", `name="a.txt"; size=1`, 60)
+	insertLegacyAuditRow(t, ctx, db, userID, "aud_old_state", "user_disable", userID, "", "", 70)
+}
+
+func migrateTwice(t *testing.T, db *DB) {
+	t.Helper()
 	if err := db.migrate(); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -404,7 +416,10 @@ func TestAccessLogMigration(t *testing.T) {
 	if err := db.migrate(); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
+}
 
+func listMigratedAccessLogs(t *testing.T, ctx context.Context, db *DB) ([]AccessLog, map[string]AccessLog) {
+	t.Helper()
 	access, err := db.ListAccess(ctx, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -416,6 +431,11 @@ func TestAccessLogMigration(t *testing.T) {
 	for _, row := range access {
 		byID[row.ID] = row
 	}
+	return access, byID
+}
+
+func verifyMigratedAccessLogDetails(t *testing.T, byID map[string]AccessLog) {
+	t.Helper()
 	if row := byID["aud_old_proxy"]; row.Action != "proxy_access" || row.TargetName != "OpenCode" || row.ActorName != "alice" || row.Detail != "method=GET; path=/api/info" {
 		t.Fatalf("migrated proxy row = %+v", row)
 	}
@@ -425,6 +445,10 @@ func TestAccessLogMigration(t *testing.T) {
 	if row := byID["aud_old_download"]; row.TargetName != "alice / opencode" {
 		t.Fatalf("migrated download kept target name = %+v", row)
 	}
+}
+
+func verifyMigratedAccessLogMembership(t *testing.T, access []AccessLog, byID map[string]AccessLog) {
+	t.Helper()
 	for _, id := range []string{"aud_old_secret", "aud_old_list"} {
 		if _, ok := byID[id]; !ok {
 			t.Fatalf("missing migrated row %s: %+v", id, access)
@@ -436,7 +460,10 @@ func TestAccessLogMigration(t *testing.T) {
 	if _, ok := byID["aud_old_state"]; ok {
 		t.Fatal("state-change audit row moved to access log")
 	}
+}
 
+func verifyMigratedAuditLogs(t *testing.T, ctx context.Context, db *DB) {
+	t.Helper()
 	audits, err := db.ListAudit(ctx, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -456,111 +483,137 @@ func TestAccessLogMigration(t *testing.T) {
 	}
 }
 
-func TestCleanupHonorsAuditAndAccessRetention(t *testing.T) {
+func TestAccessLogMigration(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
-	nowTS := now()
-	day := int64((24 * time.Hour) / time.Second)
+	user, err := db.CreateUser(ctx, User{ID: "usr_alice", Username: "alice", Role: auth.RoleMember, Status: auth.StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rows written before the split: access kinds and state changes share the
+	// audit table, and legacy rows have no target_name.
+	seedLegacyAccessLogs(t, ctx, db, user.ID)
+	migrateTwice(t, db)
+	access, byID := listMigratedAccessLogs(t, ctx, db)
+	verifyMigratedAccessLogDetails(t, byID)
+	verifyMigratedAccessLogMembership(t, access, byID)
+	verifyMigratedAuditLogs(t, ctx, db)
+}
+
+func requireRetentionDefaults(t *testing.T) {
+	t.Helper()
 	if DefaultAuditRetention != 180*24*time.Hour {
 		t.Fatalf("DefaultAuditRetention = %v", DefaultAuditRetention)
 	}
 	if DefaultAccessRetention != 72*time.Hour {
 		t.Fatalf("DefaultAccessRetention = %v", DefaultAccessRetention)
 	}
+}
 
-	addAudit := func(id string, ageDays int64) {
-		t.Helper()
-		if err := db.AddAudit(ctx, AuditLog{ID: id, Action: "user_disable", CreatedAt: nowTS - ageDays*day}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	addAccess := func(id string, ageHours int64) {
-		t.Helper()
-		if err := db.AddAccess(ctx, AccessLog{ID: id, Action: "proxy_access", CreatedAt: nowTS - ageHours*3600}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Default windows: audit 180 days, access 72 hours.
-	addAudit("aud_old", 181)
-	addAudit("aud_keep", 179)
-	addAudit("aud_mid", 3) // ~72h+ -> deleted from access but kept in audit
-	addAccess("acc_old", 73)
-	addAccess("acc_keep", 71)
-	addAccess("acc_keep_recent", 1)
-	if err := db.Cleanup(ctx); err != nil {
+func addAuditAt(t *testing.T, ctx context.Context, db *DB, id string, createdAt int64) {
+	t.Helper()
+	if err := db.AddAudit(ctx, AuditLog{ID: id, Action: "user_disable", CreatedAt: createdAt}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func addAccessAt(t *testing.T, ctx context.Context, db *DB, id string, createdAt int64) {
+	t.Helper()
+	if err := db.AddAccess(ctx, AccessLog{ID: id, Action: "proxy_access", CreatedAt: createdAt}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadAuditIDs(t *testing.T, ctx context.Context, db *DB) ([]AuditLog, map[string]bool) {
+	t.Helper()
 	audits, err := db.ListAudit(ctx, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditIDs := map[string]bool{}
+	ids := map[string]bool{}
 	for _, row := range audits {
-		auditIDs[row.ID] = true
+		ids[row.ID] = true
 	}
-	if auditIDs["aud_old"] || !auditIDs["aud_keep"] || !auditIDs["aud_mid"] {
-		t.Fatalf("default audit cleanup = %+v", audits)
-	}
+	return audits, ids
+}
+
+func loadAccessIDs(t *testing.T, ctx context.Context, db *DB) ([]AccessLog, map[string]bool) {
+	t.Helper()
 	access, err := db.ListAccess(ctx, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	accessIDs := map[string]bool{}
+	ids := map[string]bool{}
 	for _, row := range access {
-		accessIDs[row.ID] = true
+		ids[row.ID] = true
 	}
+	return access, ids
+}
+
+func verifyDefaultRetentionCleanup(t *testing.T, ctx context.Context, db *DB, nowTS, day int64) {
+	t.Helper()
+	// Default windows: audit 180 days, access 72 hours.
+	addAuditAt(t, ctx, db, "aud_old", nowTS-181*day)
+	addAuditAt(t, ctx, db, "aud_keep", nowTS-179*day)
+	addAuditAt(t, ctx, db, "aud_mid", nowTS-3*day) // ~72h+ -> deleted from access but kept in audit
+	addAccessAt(t, ctx, db, "acc_old", nowTS-73*3600)
+	addAccessAt(t, ctx, db, "acc_keep", nowTS-71*3600)
+	addAccessAt(t, ctx, db, "acc_keep_recent", nowTS-1*3600)
+	if err := db.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	audits, auditIDs := loadAuditIDs(t, ctx, db)
+	if auditIDs["aud_old"] || !auditIDs["aud_keep"] || !auditIDs["aud_mid"] {
+		t.Fatalf("default audit cleanup = %+v", audits)
+	}
+	access, accessIDs := loadAccessIDs(t, ctx, db)
 	if accessIDs["acc_old"] || !accessIDs["acc_keep"] || !accessIDs["acc_keep_recent"] {
 		t.Fatalf("default access cleanup = %+v", access)
 	}
+}
 
+func verifyZeroAuditRetentionCleanup(t *testing.T, ctx context.Context, db *DB, nowTS, day int64) {
+	t.Helper()
 	// 0 audit retention means keep indefinitely; access is bounded separately.
 	db.SetRetention(0, 24*time.Hour)
-	addAudit("aud_ancient", 400)
-	addAccess("acc_25h", 25)
-	addAccess("acc_23h", 23)
+	addAuditAt(t, ctx, db, "aud_ancient", nowTS-400*day)
+	addAccessAt(t, ctx, db, "acc_25h", nowTS-25*3600)
+	addAccessAt(t, ctx, db, "acc_23h", nowTS-23*3600)
 	if err := db.Cleanup(ctx); err != nil {
 		t.Fatal(err)
 	}
-	audits, err = db.ListAudit(ctx, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundAnc := false
-	for _, row := range audits {
-		if row.ID == "aud_ancient" {
-			foundAnc = true
-		}
-	}
-	if !foundAnc {
+	audits, auditIDs := loadAuditIDs(t, ctx, db)
+	if !auditIDs["aud_ancient"] {
 		t.Fatalf("audit with retention 0 was deleted: %+v", audits)
 	}
-	access, err = db.ListAccess(ctx, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	accessIDs = map[string]bool{}
-	for _, row := range access {
-		accessIDs[row.ID] = true
-	}
+	access, accessIDs := loadAccessIDs(t, ctx, db)
 	if accessIDs["acc_25h"] || !accessIDs["acc_23h"] {
 		t.Fatalf("24h access cleanup = %+v", access)
 	}
+}
 
+func verifyFallbackAccessRetentionCleanup(t *testing.T, ctx context.Context, db *DB, nowTS, day int64) {
+	t.Helper()
 	// Non-positive access retention falls back to the default so access rows
 	// never grow without bound.
 	db.SetRetention(0, 0)
-	addAccess("acc_fallback", 73)
+	addAccessAt(t, ctx, db, "acc_fallback", nowTS-73*3600)
 	if err := db.Cleanup(ctx); err != nil {
 		t.Fatal(err)
 	}
-	access, err = db.ListAccess(ctx, 100)
-	if err != nil {
-		t.Fatal(err)
+	access, accessIDs := loadAccessIDs(t, ctx, db)
+	if accessIDs["acc_fallback"] {
+		t.Fatalf("non-positive access retention did not fall back to default: %+v", access)
 	}
-	for _, row := range access {
-		if row.ID == "acc_fallback" {
-			t.Fatalf("non-positive access retention did not fall back to default: %+v", access)
-		}
-	}
+}
+
+func TestCleanupHonorsAuditAndAccessRetention(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	nowTS := now()
+	day := int64((24 * time.Hour) / time.Second)
+	requireRetentionDefaults(t)
+	verifyDefaultRetentionCleanup(t, ctx, db, nowTS, day)
+	verifyZeroAuditRetentionCleanup(t, ctx, db, nowTS, day)
+	verifyFallbackAccessRetentionCleanup(t, ctx, db, nowTS, day)
 }

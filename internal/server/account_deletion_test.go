@@ -44,14 +44,9 @@ func (p *recordingKeys) DeleteUser(_ context.Context, userID string) error {
 	return err
 }
 
-func TestAdminDeleteUserCleansUpInOrder(t *testing.T) {
-	keys := &recordingKeys{}
-	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	}, nil, keys)
-	keys.runtime = e.runtime
+func seedDeleteUserFixture(t *testing.T, e *testEnv) (string, store.Instance) {
+	t.Helper()
 	ctx := context.Background()
-
 	hash, _ := auth.HashPassword("member password 123")
 	memberID, _ := ids.New("usr")
 	if _, err := e.db.CreateUser(ctx, store.User{ID: memberID, Username: "alice", PasswordHash: hash, Role: auth.RoleMember, Status: auth.StatusActive}); err != nil {
@@ -104,6 +99,60 @@ func TestAdminDeleteUserCleansUpInOrder(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return memberID, instance
+}
+
+func checkDeletedUserCleanup(t *testing.T, e *testEnv, memberID string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := e.db.GetUser(ctx, memberID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("user still exists: %v", err)
+	}
+	if instances, err := e.db.ListInstancesByUser(ctx, memberID); err != nil || len(instances) != 0 {
+		t.Fatalf("instances = %+v err=%v", instances, err)
+	}
+	if _, err := e.db.GetSessionByTokenHash(ctx, auth.HashToken("alice-session")); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("session survived deletion: %v", err)
+	}
+	if credentials, err := e.db.ListWebAuthnCredentialsByUser(ctx, memberID); err != nil || len(credentials) != 0 {
+		t.Fatalf("passkeys = %+v err=%v", credentials, err)
+	}
+	if _, err := e.db.GetUserLLMKey(ctx, memberID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("stored LLM key survived deletion: %v", err)
+	}
+	if _, err := e.db.GetSetupToken(ctx, auth.HashToken("alice-setup")); err == nil {
+		t.Fatal("setup token survived deletion")
+	}
+	if _, err := e.db.GetWebAuthnCeremony(ctx, "ceremony-hash"); err == nil {
+		t.Fatal("WebAuthn ceremony survived deletion")
+	}
+}
+
+func checkUserDeleteAudit(t *testing.T, e *testEnv, memberID string) {
+	t.Helper()
+	logs, err := e.db.ListAudit(context.Background(), 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, log := range logs {
+		if log.Action == "user_delete" && log.Target == memberID && log.TargetName == "alice" && log.ActorName == "admin" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("user_delete audit entry missing: %+v", logs)
+	}
+}
+
+func TestAdminDeleteUserCleansUpInOrder(t *testing.T) {
+	keys := &recordingKeys{}
+	e := newTestEnvWith(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}, nil, keys)
+	keys.runtime = e.runtime
+	memberID, instance := seedDeleteUserFixture(t, e)
 
 	admin := login(t, e, "admin", e.password)
 	_, page := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users", nil)
@@ -129,42 +178,8 @@ func TestAdminDeleteUserCleansUpInOrder(t *testing.T) {
 		t.Fatalf("deleted LLM key users = %v, want [%s]", deleted, memberID)
 	}
 
-	if _, err := e.db.GetUser(ctx, memberID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("user still exists: %v", err)
-	}
-	if instances, err := e.db.ListInstancesByUser(ctx, memberID); err != nil || len(instances) != 0 {
-		t.Fatalf("instances = %+v err=%v", instances, err)
-	}
-	if _, err := e.db.GetSessionByTokenHash(ctx, auth.HashToken("alice-session")); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("session survived deletion: %v", err)
-	}
-	if credentials, err := e.db.ListWebAuthnCredentialsByUser(ctx, memberID); err != nil || len(credentials) != 0 {
-		t.Fatalf("passkeys = %+v err=%v", credentials, err)
-	}
-	if _, err := e.db.GetUserLLMKey(ctx, memberID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("stored LLM key survived deletion: %v", err)
-	}
-	if _, err := e.db.GetSetupToken(ctx, auth.HashToken("alice-setup")); err == nil {
-		t.Fatal("setup token survived deletion")
-	}
-	if _, err := e.db.GetWebAuthnCeremony(ctx, "ceremony-hash"); err == nil {
-		t.Fatal("WebAuthn ceremony survived deletion")
-	}
-
-	logs, err := e.db.ListAudit(ctx, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, log := range logs {
-		if log.Action == "user_delete" && log.Target == memberID && log.TargetName == "alice" && log.ActorName == "admin" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("user_delete audit entry missing: %+v", logs)
-	}
+	checkDeletedUserCleanup(t, e, memberID)
+	checkUserDeleteAudit(t, e, memberID)
 }
 
 func TestAdminCannotDeleteOwnAccount(t *testing.T) {

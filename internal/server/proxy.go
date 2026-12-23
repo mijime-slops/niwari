@@ -283,29 +283,7 @@ func (s *Server) handleContainerProxy(w http.ResponseWriter, r *http.Request, se
 	rootFallback := trimmed == r.URL.Path
 	secrets := s.responseSecrets(def, lease)
 	proxy.ModifyResponse = func(resp *http.Response) error {
-		// The backend's own auth stays invisible to the outside.
-		resp.Header.Del("WWW-Authenticate")
-		addProxyVary(resp, rootFallback)
-		filterSetCookie(resp.Header, def, s.cfg.CookieSecure || forwardedProto(r) == "https")
-		trackUpgradeDeadline(resp, session, tracker)
-		if def.Auth == config.ServiceAuthToken && resp.StatusCode == http.StatusUnauthorized && r.Method == http.MethodGet && r.URL.Path == def.Path {
-			token, tokenErr := lease.RefreshToken(r.Context())
-			if tokenErr != nil {
-				return tokenErr
-			}
-			resp.Body.Close()
-			resp.Body = io.NopCloser(strings.NewReader(""))
-			resp.ContentLength = 0
-			resp.Header.Del("Content-Type")
-			resp.Header.Del("Content-Length")
-			resp.StatusCode = http.StatusSeeOther
-			resp.Status = "303 See Other"
-			resp.Header.Set("Location", def.Path+"?token="+url.QueryEscape(token))
-			resp.Header.Set("Cache-Control", "no-store")
-			resp.Header.Set("Referrer-Policy", "no-referrer")
-		}
-		finishProxyResponse(resp, r, s, session, injectPanel, secrets)
-		return nil
+		return s.containerProxyModifyResponse(resp, r, session, def, lease, tracker, injectPanel, rootFallback, secrets)
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Warn("proxy error", "user", session.UserID, "service", def.Name, "instance", lease.Instance.ID, "error", err)
@@ -313,6 +291,43 @@ func (s *Server) handleContainerProxy(w http.ResponseWriter, r *http.Request, se
 		http.Error(w, def.Title+" backend is unavailable", http.StatusBadGateway)
 	}
 	serveReverseProxy(proxy, w, r, def, matchedMount)
+}
+
+// containerProxyModifyResponse rewrites a container backend response before
+// it reaches the client.
+func (s *Server) containerProxyModifyResponse(resp *http.Response, r *http.Request, session *store.Session, def config.ServiceDef, lease *manager.Lease, tracker *connectionTracker, injectPanel, rootFallback bool, secrets []string) error {
+	// The backend's own auth stays invisible to the outside.
+	resp.Header.Del("WWW-Authenticate")
+	addProxyVary(resp, rootFallback)
+	filterSetCookie(resp.Header, def, s.cfg.CookieSecure || forwardedProto(r) == "https")
+	trackUpgradeDeadline(resp, session, tracker)
+	if def.Auth == config.ServiceAuthToken && resp.StatusCode == http.StatusUnauthorized && r.Method == http.MethodGet && r.URL.Path == def.Path {
+		if err := refreshContainerTokenResponse(resp, def, lease, r); err != nil {
+			return err
+		}
+	}
+	finishProxyResponse(resp, r, s, session, injectPanel, secrets)
+	return nil
+}
+
+// refreshContainerTokenResponse turns a token service's expired-session 401
+// into a redirect through the token launch exchange.
+func refreshContainerTokenResponse(resp *http.Response, def config.ServiceDef, lease *manager.Lease, r *http.Request) error {
+	token, tokenErr := lease.RefreshToken(r.Context())
+	if tokenErr != nil {
+		return tokenErr
+	}
+	resp.Body.Close()
+	resp.Body = io.NopCloser(strings.NewReader(""))
+	resp.ContentLength = 0
+	resp.Header.Del("Content-Type")
+	resp.Header.Del("Content-Length")
+	resp.StatusCode = http.StatusSeeOther
+	resp.Status = "303 See Other"
+	resp.Header.Set("Location", def.Path+"?token="+url.QueryEscape(token))
+	resp.Header.Set("Cache-Control", "no-store")
+	resp.Header.Set("Referrer-Policy", "no-referrer")
+	return nil
 }
 
 // writeProxyStartError renders the shared service-start failure for Basic
@@ -541,36 +556,7 @@ func (s *Server) filterCookies(header http.Header, def config.ServiceDef) {
 			if part == "" {
 				continue
 			}
-			name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
-			if name == sessionCookieName || name == languageCookieName {
-				continue
-			}
-			if strings.HasPrefix(name, "otari_") {
-				continue
-			}
-			if def.Auth == config.ServiceAuthToken {
-				if !strings.HasPrefix(name, def.AuthCookiePrefix()) {
-					continue
-				}
-			} else {
-				drop := false
-				for _, other := range s.cfg.Services {
-					if other.Auth == config.ServiceAuthToken && strings.HasPrefix(name, other.AuthCookiePrefix()) {
-						drop = true
-						break
-					}
-				}
-				if drop {
-					continue
-				}
-			}
-			for _, legacy := range legacySessionCookieNames {
-				if name == legacy {
-					name = ""
-					break
-				}
-			}
-			if name != "" {
+			if keepServiceCookie(part, def, s.cfg.Services) {
 				kept = append(kept, part)
 			}
 		}
@@ -579,6 +565,40 @@ func (s *Server) filterCookies(header http.Header, def config.ServiceDef) {
 	if len(kept) > 0 {
 		header.Set("Cookie", strings.Join(kept, "; "))
 	}
+}
+
+// keepServiceCookie reports whether one cookie pair may reach the service.
+func keepServiceCookie(part string, def config.ServiceDef, services []config.ServiceDef) bool {
+	name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
+	if name == sessionCookieName || name == languageCookieName || strings.HasPrefix(name, "otari_") {
+		return false
+	}
+	if def.Auth == config.ServiceAuthToken {
+		if !strings.HasPrefix(name, def.AuthCookiePrefix()) {
+			return false
+		}
+	} else if matchesOtherTokenServiceCookie(name, services) {
+		return false
+	}
+	return !isLegacySessionCookieName(name)
+}
+
+func matchesOtherTokenServiceCookie(name string, services []config.ServiceDef) bool {
+	for _, other := range services {
+		if other.Auth == config.ServiceAuthToken && strings.HasPrefix(name, other.AuthCookiePrefix()) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLegacySessionCookieName(name string) bool {
+	for _, legacy := range legacySessionCookieNames {
+		if name == legacy {
+			return true
+		}
+	}
+	return false
 }
 
 func hasLaunchCookie(r *http.Request, def config.ServiceDef) bool {
@@ -602,34 +622,7 @@ func filterSetCookie(header http.Header, def config.ServiceDef, secure bool) {
 			continue
 		}
 		if def.Auth == config.ServiceAuthToken && strings.HasPrefix(name, def.AuthCookiePrefix()) {
-			parts := strings.Split(value, ";")
-			rewritten := make([]string, 0, len(parts)+1)
-			hasPath := false
-			hasSecure := false
-			for i, part := range parts {
-				trimmed := strings.TrimSpace(part)
-				lower := strings.ToLower(trimmed)
-				if i == 0 {
-					rewritten = append(rewritten, part)
-					continue
-				}
-				if strings.HasPrefix(lower, "path=") {
-					rewritten = append(rewritten, " Path="+def.Path)
-					hasPath = true
-				} else if strings.HasPrefix(lower, "secure=") || lower == "secure" {
-					hasSecure = true
-					rewritten = append(rewritten, part)
-				} else {
-					rewritten = append(rewritten, part)
-				}
-			}
-			if !hasPath {
-				rewritten = append(rewritten, " Path="+def.Path)
-			}
-			if secure && !hasSecure {
-				rewritten = append(rewritten, " Secure")
-			}
-			value = strings.Join(rewritten, ";")
+			value = rewriteTokenSetCookie(value, def, secure)
 		}
 		kept = append(kept, value)
 	}
@@ -637,4 +630,38 @@ func filterSetCookie(header http.Header, def config.ServiceDef, secure bool) {
 	for _, value := range kept {
 		header.Add("Set-Cookie", value)
 	}
+}
+
+// rewriteTokenSetCookie scopes one token service cookie to its mount and
+// upgrades it to Secure when the gateway is served over HTTPS.
+func rewriteTokenSetCookie(value string, def config.ServiceDef, secure bool) string {
+	parts := strings.Split(value, ";")
+	rewritten := make([]string, 0, len(parts)+1)
+	hasPath := false
+	hasSecure := false
+	for i, part := range parts {
+		if i == 0 {
+			rewritten = append(rewritten, part)
+			continue
+		}
+		trimmed := strings.TrimSpace(part)
+		lower := strings.ToLower(trimmed)
+		switch {
+		case strings.HasPrefix(lower, "path="):
+			rewritten = append(rewritten, " Path="+def.Path)
+			hasPath = true
+		case strings.HasPrefix(lower, "secure=") || lower == "secure":
+			hasSecure = true
+			rewritten = append(rewritten, part)
+		default:
+			rewritten = append(rewritten, part)
+		}
+	}
+	if !hasPath {
+		rewritten = append(rewritten, " Path="+def.Path)
+	}
+	if secure && !hasSecure {
+		rewritten = append(rewritten, " Secure")
+	}
+	return strings.Join(rewritten, ";")
 }

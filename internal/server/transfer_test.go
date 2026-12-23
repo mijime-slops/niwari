@@ -121,13 +121,9 @@ func TestValidTransferName(t *testing.T) {
 	}
 }
 
-func TestTransferUploadDownloadRoundTrip(t *testing.T) {
-	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
-	instance := shellTestInstance(t, e, userID, "opencode", "running")
-
-	content := []byte("niwari transfer \x00\xff payload")
-	resp, raw := doTransfer(t, client, http.MethodPut, e.server.URL, "/niwari/transfer/report.bin", "", csrf, bytes.NewReader(content))
+func uploadTransferFile(t *testing.T, client *http.Client, baseURL, name, csrf, instanceID string, content []byte) transferMutation {
+	t.Helper()
+	resp, raw := doTransfer(t, client, http.MethodPut, baseURL, "/niwari/transfer/"+name, "", csrf, bytes.NewReader(content))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("upload status = %d body = %s", resp.StatusCode, raw)
 	}
@@ -135,35 +131,45 @@ func TestTransferUploadDownloadRoundTrip(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &uploaded); err != nil {
 		t.Fatalf("decode upload response %s: %v", raw, err)
 	}
-	if uploaded.InstanceID != instance.ID || uploaded.Name != "report.bin" || uploaded.Size != int64(len(content)) {
+	if uploaded.InstanceID != instanceID || uploaded.Name != name || uploaded.Size != int64(len(content)) {
 		t.Fatalf("upload response = %+v", uploaded)
 	}
+	return uploaded
+}
 
+func assertRuntimeTransferFile(t *testing.T, e *testEnv, instance store.Instance, name string, want []byte) {
+	t.Helper()
 	// The write landed in the fixed container directory.
 	e.runtime.mu.Lock()
-	file, ok := e.runtime.files[instance.ContainerName]["/data/transfer/report.bin"]
+	file, ok := e.runtime.files[instance.ContainerName]["/data/transfer/"+name]
 	e.runtime.mu.Unlock()
 	if !ok {
 		t.Fatalf("no file recorded; calls = %v", transferCalls(t, e))
 	}
-	if string(file.data) != string(content) {
+	if string(file.data) != string(want) {
 		t.Fatalf("stored content = %q", string(file.data))
 	}
+}
 
-	resp, body := doTransfer(t, client, http.MethodGet, e.server.URL, "/niwari/transfer/report.bin", "", "", nil)
+func downloadTransferFile(t *testing.T, client *http.Client, baseURL, name string, want []byte) {
+	t.Helper()
+	resp, body := doTransfer(t, client, http.MethodGet, baseURL, "/niwari/transfer/"+name, "", "", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("download status = %d body = %s", resp.StatusCode, body)
 	}
-	if body != string(content) {
-		t.Fatalf("downloaded %d bytes, want %d", len(body), len(content))
+	if body != string(want) {
+		t.Fatalf("downloaded %d bytes, want %d", len(body), len(want))
 	}
 	if resp.Header.Get("Content-Type") != "application/octet-stream" {
 		t.Fatalf("content-type = %q", resp.Header.Get("Content-Type"))
 	}
-	if resp.Header.Get("Content-Length") != strconv.Itoa(len(content)) {
+	if resp.Header.Get("Content-Length") != strconv.Itoa(len(want)) {
 		t.Fatalf("content-length = %q", resp.Header.Get("Content-Length"))
 	}
+}
 
+func verifyTransferRoundTripLogs(t *testing.T, e *testEnv, userID, instanceID string, content []byte) {
+	t.Helper()
 	// Upload is an audit event; download is an access event. Both carry the
 	// operation, name and size, never the bytes themselves.
 	upload := transferAudit(t, e, "transfer_upload")
@@ -183,7 +189,7 @@ func TestTransferUploadDownloadRoundTrip(t *testing.T) {
 		{upload.UserID, upload.Target, upload.TargetName, upload.Detail},
 		{download.UserID, download.Target, download.TargetName, download.Detail},
 	} {
-		if row.userID != userID || row.target != instance.ID || row.targetName == "" {
+		if row.userID != userID || row.target != instanceID || row.targetName == "" {
 			t.Fatalf("log row = %+v", row)
 		}
 		if !strings.Contains(row.detail, `name="report.bin"`) || !strings.Contains(row.detail, fmt.Sprintf("size=%d", len(content))) {
@@ -193,6 +199,18 @@ func TestTransferUploadDownloadRoundTrip(t *testing.T) {
 			t.Fatalf("log detail stored file content: %q", row.detail)
 		}
 	}
+}
+
+func TestTransferUploadDownloadRoundTrip(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
+	instance := shellTestInstance(t, e, userID, "opencode", "running")
+
+	content := []byte("niwari transfer \x00\xff payload")
+	uploadTransferFile(t, client, e.server.URL, "report.bin", csrf, instance.ID, content)
+	assertRuntimeTransferFile(t, e, instance, "report.bin", content)
+	downloadTransferFile(t, client, e.server.URL, "report.bin", content)
+	verifyTransferRoundTripLogs(t, e, userID, instance.ID, content)
 }
 
 func TestTransferRequiresAuthentication(t *testing.T) {
@@ -353,32 +371,42 @@ func TestTransferOverwrite(t *testing.T) {
 	}
 }
 
-func TestTransferListAndDelete(t *testing.T) {
-	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
-	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
-	instance := shellTestInstance(t, e, userID, "opencode", "running")
+type transferListedFile struct {
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	ModifiedAt int64  `json:"modified_at"`
+}
 
-	for _, name := range []string{"a.bin", "b.bin"} {
-		if resp, raw := doTransfer(t, client, http.MethodPut, e.server.URL, "/niwari/transfer/"+name, "", csrf, strings.NewReader(name)); resp.StatusCode != http.StatusOK {
+type transferListedFiles struct {
+	InstanceID string               `json:"instance_id"`
+	Files      []transferListedFile `json:"files"`
+}
+
+func uploadTransferNamedFiles(t *testing.T, client *http.Client, baseURL, csrf string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if resp, raw := doTransfer(t, client, http.MethodPut, baseURL, "/niwari/transfer/"+name, "", csrf, strings.NewReader(name)); resp.StatusCode != http.StatusOK {
 			t.Fatalf("upload %s status = %d body = %s", name, resp.StatusCode, raw)
 		}
 	}
-	resp, raw := doTransfer(t, client, http.MethodGet, e.server.URL, "/niwari/transfer", "", "", nil)
+}
+
+func fetchTransferList(t *testing.T, client *http.Client, baseURL string) transferListedFiles {
+	t.Helper()
+	resp, raw := doTransfer(t, client, http.MethodGet, baseURL, "/niwari/transfer", "", "", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("list status = %d body = %s", resp.StatusCode, raw)
 	}
-	var listed struct {
-		InstanceID string `json:"instance_id"`
-		Files      []struct {
-			Name       string `json:"name"`
-			Size       int64  `json:"size"`
-			ModifiedAt int64  `json:"modified_at"`
-		} `json:"files"`
-	}
+	var listed transferListedFiles
 	if err := json.Unmarshal([]byte(raw), &listed); err != nil {
 		t.Fatalf("decode list %s: %v", raw, err)
 	}
-	if listed.InstanceID != instance.ID {
+	return listed
+}
+
+func verifyTransferListEntries(t *testing.T, listed transferListedFiles, instanceID string) {
+	t.Helper()
+	if listed.InstanceID != instanceID {
 		t.Fatalf("list instance_id = %q", listed.InstanceID)
 	}
 	if len(listed.Files) != 2 {
@@ -390,14 +418,21 @@ func TestTransferListAndDelete(t *testing.T) {
 	if listed.Files[0].Size != int64(len("a.bin")) || listed.Files[0].ModifiedAt <= 0 {
 		t.Fatalf("file entry = %+v", listed.Files[0])
 	}
+}
 
-	if resp, raw := doTransfer(t, client, http.MethodDelete, e.server.URL, "/niwari/transfer/a.bin", "", csrf, nil); resp.StatusCode != http.StatusOK {
+func deleteTransferFileAndVerifyList(t *testing.T, client *http.Client, baseURL, csrf string) {
+	t.Helper()
+	if resp, raw := doTransfer(t, client, http.MethodDelete, baseURL, "/niwari/transfer/a.bin", "", csrf, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete status = %d body = %s", resp.StatusCode, raw)
 	}
-	_, raw = doTransfer(t, client, http.MethodGet, e.server.URL, "/niwari/transfer", "", "", nil)
+	_, raw := doTransfer(t, client, http.MethodGet, baseURL, "/niwari/transfer", "", "", nil)
 	if !strings.Contains(raw, `"b.bin"`) || strings.Contains(raw, `"a.bin"`) {
 		t.Fatalf("listing after delete = %s", raw)
 	}
+}
+
+func verifyTransferListDeleteLogs(t *testing.T, e *testEnv) {
+	t.Helper()
 	if row := transferAccess(t, e, "transfer_list"); row == nil || !strings.Contains(row.Detail, "files=2") {
 		t.Fatalf("transfer_list access row = %+v", row)
 	}
@@ -407,6 +442,18 @@ func TestTransferListAndDelete(t *testing.T) {
 	if row := transferAudit(t, e, "transfer_delete"); row == nil || !strings.Contains(row.Detail, `name="a.bin"`) || !strings.Contains(row.Detail, fmt.Sprintf("size=%d", len("a.bin"))) {
 		t.Fatalf("transfer_delete audit row = %+v", row)
 	}
+}
+
+func TestTransferListAndDelete(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	client, csrf, userID := shellTestUser(t, e, "example", "member password 123")
+	instance := shellTestInstance(t, e, userID, "opencode", "running")
+
+	uploadTransferNamedFiles(t, client, e.server.URL, csrf, "a.bin", "b.bin")
+	listed := fetchTransferList(t, client, e.server.URL)
+	verifyTransferListEntries(t, listed, instance.ID)
+	deleteTransferFileAndVerifyList(t, client, e.server.URL, csrf)
+	verifyTransferListDeleteLogs(t, e)
 }
 
 func TestTransferUploadMultipartBodyStaysIntact(t *testing.T) {

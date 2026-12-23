@@ -195,6 +195,10 @@ func TestLanguageNextPath(t *testing.T) {
 	}
 }
 
+func hasBothTranslations(entry translation, ok bool) bool {
+	return ok && entry.ja != "" && entry.en != ""
+}
+
 func TestTranslationCatalogsAndTemplateKeys(t *testing.T) {
 	for key, entry := range translations {
 		if entry.ja == "" {
@@ -212,7 +216,7 @@ func TestTranslationCatalogsAndTemplateKeys(t *testing.T) {
 		"status.running", "status.stopped", "status.failed",
 		"status.provisioning", "status.missing", "status.ready",
 	} {
-		if entry, ok := translations[key]; !ok || entry.ja == "" || entry.en == "" {
+		if entry, ok := translations[key]; !hasBothTranslations(entry, ok) {
 			t.Errorf("dynamic key %q is missing from a catalog: %+v", key, entry)
 		}
 	}
@@ -224,13 +228,13 @@ func TestTranslationCatalogsAndTemplateKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, match := range templateKey.FindAllStringSubmatch(string(raw), -1) {
-			if entry, ok := translations[match[1]]; !ok || entry.ja == "" || entry.en == "" {
+			if entry, ok := translations[match[1]]; !hasBothTranslations(entry, ok) {
 				t.Errorf("%s uses missing key %q", name, match[1])
 			}
 		}
 	}
 	for _, match := range templateKey.FindAllStringSubmatch(controlPanelTemplate.Tree.Root.String(), -1) {
-		if entry, ok := translations[match[1]]; !ok || entry.ja == "" || entry.en == "" {
+		if entry, ok := translations[match[1]]; !hasBothTranslations(entry, ok) {
 			t.Errorf("control panel uses missing key %q", match[1])
 		}
 	}

@@ -88,114 +88,190 @@ func (f *otariFake) server(t *testing.T, masterKey string) *httptest.Server {
 			return
 		}
 		body := f.record(r)
-		switch {
-		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/budgets/"):
-			f.mu.Lock()
-			wantUSD, wantReset := f.budgetUSD, f.budgetReset
-			f.mu.Unlock()
-			if wantUSD == 0 {
-				wantUSD = 5
-			}
-			if wantReset == "" {
-				wantReset = "calendar_month"
-			}
-			if body["max_budget"] != wantUSD || body["reset_alignment"] != wantReset {
-				t.Errorf("budget body = %v, want %v/%s", body, wantUSD, wantReset)
-			}
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/"):
-			f.mu.Lock()
-			exists := f.userExists
-			budgetID := f.userBudgetID
-			f.mu.Unlock()
-			if !exists {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": strings.TrimPrefix(r.URL.Path, "/users/"), "budget_id": budgetID})
-		case r.Method == http.MethodPost && r.URL.Path == "/users":
-			if body["user_id"] == "" {
-				t.Errorf("user body = %v", body)
-			}
-			f.mu.Lock()
-			f.userExists = true
-			if id, ok := body["budget_id"].(string); ok {
-				f.userBudgetID = id
-			}
-			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": body["user_id"]})
-		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/users/"):
-			f.mu.Lock()
-			if value, ok := body["budget_id"]; ok {
-				if value == nil {
-					f.userBudgetID = ""
-				} else if id, ok := value.(string); ok {
-					f.userBudgetID = id
-				}
-			}
-			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{})
-		case r.Method == http.MethodGet && r.URL.Path == "/keys":
-			f.mu.Lock()
-			keys := append([]keyInfo(nil), f.keys...)
-			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(keys)
-		case r.Method == http.MethodPost && r.URL.Path == "/keys":
-			if body["user_id"] == "" || body["key_name"] == "" {
-				t.Errorf("key body = %v", body)
-			}
-			scopes, _ := body["scopes"].([]any)
-			if fmt.Sprint(scopes) != fmt.Sprint([]any{"inference:run", "usage:read"}) {
-				t.Errorf("scopes = %v", body["scopes"])
-			}
-			f.mu.Lock()
-			f.nextKey++
-			id := "key_new"
-			if f.nextKey > 1 {
-				id = "key_more"
-			}
-			f.keys = append(f.keys, keyInfo{ID: id, IsActive: true, Metadata: body["metadata"].(map[string]any)})
-			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "key": "tk-new-secret-123456", "key_prefix": "tk-new"})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rotate"):
-			f.mu.Lock()
-			id := f.rotateKey
-			if id == "" {
-				id = strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/keys/"), "/rotate")
-			}
-			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "key": "tk-rotated-secret-123456", "key_prefix": "tk-rot"})
-		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/keys/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{})
-		case r.Method == http.MethodGet && r.URL.Path == "/key/budget":
-			f.mu.Lock()
-			response := f.budgetResponse
-			f.mu.Unlock()
-			if response == nil {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(response)
-		case r.Method == http.MethodDelete:
-			if strings.HasPrefix(r.URL.Path, "/users/") {
-				f.mu.Lock()
-				fail := f.failUserDeletes > 0
-				if fail {
-					f.failUserDeletes--
-				}
-				f.mu.Unlock()
-				if fail {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
+		f.dispatch(t, w, r, body)
 	})
 	return httptest.NewServer(mux)
+}
+
+func (f *otariFake) dispatch(t *testing.T, w http.ResponseWriter, r *http.Request, body map[string]any) {
+	switch r.Method {
+	case http.MethodPut:
+		if strings.HasPrefix(r.URL.Path, "/budgets/") {
+			f.handlePutBudget(t, w, body)
+			return
+		}
+	case http.MethodGet:
+		f.dispatchGet(t, w, r)
+		return
+	case http.MethodPost:
+		f.dispatchPost(t, w, r, body)
+		return
+	case http.MethodPatch:
+		f.dispatchPatch(t, w, r, body)
+		return
+	case http.MethodDelete:
+		f.handleDelete(w, r)
+		return
+	}
+	t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
+	w.WriteHeader(http.StatusNotFound)
+}
+
+func (f *otariFake) dispatchGet(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/users/"):
+		f.handleGetUser(t, w, r)
+	case r.URL.Path == "/keys":
+		f.handleGetKeys(t, w)
+	case r.URL.Path == "/key/budget":
+		f.handleGetKeyBudget(t, w)
+	default:
+		t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *otariFake) dispatchPost(t *testing.T, w http.ResponseWriter, r *http.Request, body map[string]any) {
+	switch {
+	case r.URL.Path == "/users":
+		f.handlePostUser(t, w, body)
+	case r.URL.Path == "/keys":
+		f.handlePostKey(t, w, body)
+	case strings.HasSuffix(r.URL.Path, "/rotate"):
+		f.handleRotateKey(t, w, r)
+	default:
+		t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *otariFake) dispatchPatch(t *testing.T, w http.ResponseWriter, r *http.Request, body map[string]any) {
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/users/"):
+		f.handlePatchUser(t, w, body)
+	case strings.HasPrefix(r.URL.Path, "/keys/"):
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	default:
+		t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *otariFake) handlePutBudget(t *testing.T, w http.ResponseWriter, body map[string]any) {
+	f.mu.Lock()
+	wantUSD, wantReset := f.budgetUSD, f.budgetReset
+	f.mu.Unlock()
+	if wantUSD == 0 {
+		wantUSD = 5
+	}
+	if wantReset == "" {
+		wantReset = "calendar_month"
+	}
+	if body["max_budget"] != wantUSD || body["reset_alignment"] != wantReset {
+		t.Errorf("budget body = %v, want %v/%s", body, wantUSD, wantReset)
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (f *otariFake) handleGetUser(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	exists := f.userExists
+	budgetID := f.userBudgetID
+	f.mu.Unlock()
+	if !exists {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"user_id": strings.TrimPrefix(r.URL.Path, "/users/"), "budget_id": budgetID})
+}
+
+func (f *otariFake) handlePostUser(t *testing.T, w http.ResponseWriter, body map[string]any) {
+	if body["user_id"] == "" {
+		t.Errorf("user body = %v", body)
+	}
+	f.mu.Lock()
+	f.userExists = true
+	if id, ok := body["budget_id"].(string); ok {
+		f.userBudgetID = id
+	}
+	f.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{"user_id": body["user_id"]})
+}
+
+func (f *otariFake) handlePatchUser(t *testing.T, w http.ResponseWriter, body map[string]any) {
+	f.mu.Lock()
+	if value, ok := body["budget_id"]; ok {
+		if value == nil {
+			f.userBudgetID = ""
+		} else if id, ok := value.(string); ok {
+			f.userBudgetID = id
+		}
+	}
+	f.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{})
+}
+
+func (f *otariFake) handleGetKeys(t *testing.T, w http.ResponseWriter) {
+	f.mu.Lock()
+	keys := append([]keyInfo(nil), f.keys...)
+	f.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(keys)
+}
+
+func (f *otariFake) handlePostKey(t *testing.T, w http.ResponseWriter, body map[string]any) {
+	if body["user_id"] == "" || body["key_name"] == "" {
+		t.Errorf("key body = %v", body)
+	}
+	scopes, _ := body["scopes"].([]any)
+	if fmt.Sprint(scopes) != fmt.Sprint([]any{"inference:run", "usage:read"}) {
+		t.Errorf("scopes = %v", body["scopes"])
+	}
+	f.mu.Lock()
+	f.nextKey++
+	id := "key_new"
+	if f.nextKey > 1 {
+		id = "key_more"
+	}
+	f.keys = append(f.keys, keyInfo{ID: id, IsActive: true, Metadata: body["metadata"].(map[string]any)})
+	f.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "key": "tk-new-secret-123456", "key_prefix": "tk-new"})
+}
+
+func (f *otariFake) handleRotateKey(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	id := f.rotateKey
+	if id == "" {
+		id = strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/keys/"), "/rotate")
+	}
+	f.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "key": "tk-rotated-secret-123456", "key_prefix": "tk-rot"})
+}
+
+func (f *otariFake) handleGetKeyBudget(t *testing.T, w http.ResponseWriter) {
+	f.mu.Lock()
+	response := f.budgetResponse
+	f.mu.Unlock()
+	if response == nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (f *otariFake) handleDelete(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/users/") {
+		f.mu.Lock()
+		fail := f.failUserDeletes > 0
+		if fail {
+			f.failUserDeletes--
+		}
+		f.mu.Unlock()
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func TestDashboardCredential(t *testing.T) {
@@ -456,7 +532,11 @@ func TestSyncBudgetAppliesOverrideChangesAndDetachesAtZero(t *testing.T) {
 	if got := fake.count(http.MethodPut, "/budgets/"+budgetID); got != 1 {
 		t.Fatalf("initial budget PUT count = %d", got)
 	}
+	assertSyncBudgetOverrideApplied(t, ctx, provider, db, fake, userID, budgetID)
+	assertSyncBudgetZeroAndCleared(t, ctx, provider, db, fake, userID, budgetID)
+}
 
+func assertSyncBudgetOverrideApplied(t *testing.T, ctx context.Context, provider *Otari, db *store.DB, fake *otariFake, userID, budgetID string) {
 	// A changed override is pushed immediately without rotating the key.
 	override := 8.0
 	if err := db.SetUserLLMBudget(ctx, userID, &override); err != nil {
@@ -476,7 +556,9 @@ func TestSyncBudgetAppliesOverrideChangesAndDetachesAtZero(t *testing.T) {
 	if record.BudgetUSD != override {
 		t.Fatalf("record budget = %v, want %v", record.BudgetUSD, override)
 	}
+}
 
+func assertSyncBudgetZeroAndCleared(t *testing.T, ctx context.Context, provider *Otari, db *store.DB, fake *otariFake, userID, budgetID string) {
 	// Zero detaches the user from the remote budget (uncapped).
 	zero := 0.0
 	if err := db.SetUserLLMBudget(ctx, userID, &zero); err != nil {
@@ -485,7 +567,7 @@ func TestSyncBudgetAppliesOverrideChangesAndDetachesAtZero(t *testing.T) {
 	if err := provider.SyncBudget(ctx, userID); err != nil {
 		t.Fatalf("SyncBudget zero: %v", err)
 	}
-	record, err = db.GetUserLLMKey(ctx, userID)
+	record, err := db.GetUserLLMKey(ctx, userID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,10 +645,14 @@ func TestKeyForUserSyncsChangedModelAllowList(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider.allowedModels = []string{"model-c"}
-
 	if _, err := provider.KeyForUser(ctx, userID); err != nil {
 		t.Fatalf("KeyForUser after model change: %v", err)
 	}
+	assertChangedModelAllowListSynced(t, ctx, db, fake, userID)
+	assertClearedModelAllowListSynced(t, ctx, provider, db, fake, userID)
+}
+
+func assertChangedModelAllowListSynced(t *testing.T, ctx context.Context, db *store.DB, fake *otariFake, userID string) {
 	userPatch := fake.lastBody(http.MethodPatch, "/users/niwari-"+userID)
 	if userPatch == nil || fmt.Sprint(userPatch["allowed_models"]) != "[model-c]" {
 		t.Fatalf("remote user allowed_models = %v", userPatch["allowed_models"])
@@ -584,7 +670,9 @@ func TestKeyForUserSyncsChangedModelAllowList(t *testing.T) {
 	if fake.count(http.MethodPost, "/keys") != 1 {
 		t.Fatal("model sync rotated the key")
 	}
+}
 
+func assertClearedModelAllowListSynced(t *testing.T, ctx context.Context, provider *Otari, db *store.DB, fake *otariFake, userID string) {
 	// Clearing the configuration lifts the remote restriction again: the
 	// next access pushes null (not "deny all") and clears the record.
 	provider.allowedModels = nil
@@ -598,7 +686,7 @@ func TestKeyForUserSyncsChangedModelAllowList(t *testing.T) {
 	if models, present := clearPatch["allowed_models"]; present && models != nil {
 		t.Fatalf("clear sent allowed_models = %v, want null", models)
 	}
-	record, err = db.GetUserLLMKey(ctx, userID)
+	record, err := db.GetUserLLMKey(ctx, userID)
 	if err != nil {
 		t.Fatal(err)
 	}

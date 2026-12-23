@@ -319,6 +319,16 @@ func validateCorePaths(c Config) error {
 }
 
 func validateLLM(c Config) error {
+	if err := validateLLMInputs(c); err != nil {
+		return err
+	}
+	if err := validateLLMKeySettings(c); err != nil {
+		return err
+	}
+	return validateLLMBudget(c)
+}
+
+func validateLLMInputs(c Config) error {
 	if c.LLMBackend == "opencode-go" && (strings.TrimSpace(c.LLMModel) == "" || len(c.LLMModels) == 0) {
 		return fmt.Errorf("LLM backend \"opencode-go\" requires explicit models; set NIWARI_LLM_MODEL and NIWARI_LLM_MODELS")
 	}
@@ -330,6 +340,10 @@ func validateLLM(c Config) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func validateLLMKeySettings(c Config) error {
 	switch c.LLMKeyMode {
 	case "shared", "per-user":
 	default:
@@ -347,6 +361,10 @@ func validateLLM(c Config) error {
 	default:
 		return fmt.Errorf("LLM backend must be \"otari\", \"shared\" or \"opencode-go\"")
 	}
+	return nil
+}
+
+func validateLLMBudget(c Config) error {
 	switch c.LLMKeyFallback {
 	case "fail", "shared":
 	default:
@@ -371,6 +389,13 @@ func validateLLMBaseURL(c Config) error {
 	if llmURL.RawQuery != "" || llmURL.Fragment != "" {
 		return fmt.Errorf("LLM base URL must not contain a query or fragment")
 	}
+	if err := validateLLMKeyAndModel(c); err != nil {
+		return err
+	}
+	return validateLLMModelList(c)
+}
+
+func validateLLMKeyAndModel(c Config) error {
 	if c.LLMKeyMode == "shared" && strings.TrimSpace(c.LLMAPIKey) == "" {
 		return fmt.Errorf("LLM API key is required when LLM base URL is set in shared mode")
 	}
@@ -383,6 +408,10 @@ func validateLLMBaseURL(c Config) error {
 	if len(c.LLMModels) == 0 {
 		return fmt.Errorf("at least one LLM model is required when LLM base URL is set")
 	}
+	return nil
+}
+
+func validateLLMModelList(c Config) error {
 	defaultIncluded := false
 	for _, model := range c.LLMModels {
 		if strings.TrimSpace(model) == "" || strings.ContainsAny(model, "\r\n") {
@@ -406,27 +435,45 @@ func validateOtari(c Config) error {
 		return fmt.Errorf("Otari tenant must match %s", tenantPattern.String())
 	}
 	if c.LLMKeyMode == "per-user" {
-		if c.LLMBaseURL == "" {
-			return fmt.Errorf("LLM base URL is required for per-user keys")
-		}
-		if strings.TrimSpace(c.OtariMasterKey) == "" || strings.ContainsAny(c.OtariMasterKey, "\r\n") {
-			return fmt.Errorf("Otari master key is required for per-user keys")
-		}
-		adminURL, err := url.Parse(c.EffectiveOtariAdminURL())
-		if err != nil || adminURL.Host == "" || (adminURL.Scheme != "http" && adminURL.Scheme != "https") {
-			return fmt.Errorf("Otari admin URL must be an absolute http or https URL")
-		}
-		if adminURL.RawQuery != "" || adminURL.Fragment != "" {
-			return fmt.Errorf("Otari admin URL must not contain a query or fragment")
+		if err := validateOtariPerUser(c); err != nil {
+			return err
 		}
 	}
+	if err := validateOtariSignin(c); err != nil {
+		return err
+	}
+	return validateOtariAllowedModels(c.OtariAllowedModels)
+}
+
+func validateOtariPerUser(c Config) error {
+	if c.LLMBaseURL == "" {
+		return fmt.Errorf("LLM base URL is required for per-user keys")
+	}
+	if strings.TrimSpace(c.OtariMasterKey) == "" || strings.ContainsAny(c.OtariMasterKey, "\r\n") {
+		return fmt.Errorf("Otari master key is required for per-user keys")
+	}
+	adminURL, err := url.Parse(c.EffectiveOtariAdminURL())
+	if err != nil || adminURL.Host == "" || (adminURL.Scheme != "http" && adminURL.Scheme != "https") {
+		return fmt.Errorf("Otari admin URL must be an absolute http or https URL")
+	}
+	if adminURL.RawQuery != "" || adminURL.Fragment != "" {
+		return fmt.Errorf("Otari admin URL must not contain a query or fragment")
+	}
+	return nil
+}
+
+func validateOtariSignin(c Config) error {
 	if (strings.TrimSpace(c.OtariSigninEmail) == "") != (strings.TrimSpace(c.OtariSigninPass) == "") {
 		return fmt.Errorf("Otari sign-in email and password must be set together")
 	}
 	if strings.ContainsAny(c.OtariSigninEmail, "\r\n") || strings.ContainsAny(c.OtariSigninPass, "\r\n") {
 		return fmt.Errorf("Otari sign-in credentials must not contain line breaks")
 	}
-	for _, model := range c.OtariAllowedModels {
+	return nil
+}
+
+func validateOtariAllowedModels(models []string) error {
+	for _, model := range models {
 		if strings.ContainsAny(model, "\r\n") {
 			return fmt.Errorf("Otari allowed model list contains an invalid entry")
 		}
@@ -510,20 +557,27 @@ func validateWebAuthn(c Config) error {
 		return fmt.Errorf("WebAuthn origins are required when the RP ID is set")
 	}
 	for _, origin := range c.WebAuthnOrigins {
-		parsed, err := url.Parse(origin)
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return fmt.Errorf("WebAuthn origin %q must be an absolute http or https URL", origin)
+		if err := validateWebAuthnOrigin(origin, rpid); err != nil {
+			return err
 		}
-		if parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
-			return fmt.Errorf("WebAuthn origin %q must not contain a path, query or fragment", origin)
-		}
-		if strings.ContainsAny(origin, "\r\n") {
-			return fmt.Errorf("WebAuthn origin must not contain line breaks")
-		}
-		host := strings.ToLower(parsed.Hostname())
-		if host != strings.ToLower(rpid) && !strings.HasSuffix(host, "."+strings.ToLower(rpid)) {
-			return fmt.Errorf("WebAuthn origin %q is not under RP ID %q", origin, rpid)
-		}
+	}
+	return nil
+}
+
+func validateWebAuthnOrigin(origin, rpid string) error {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return fmt.Errorf("WebAuthn origin %q must be an absolute http or https URL", origin)
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return fmt.Errorf("WebAuthn origin %q must not contain a path, query or fragment", origin)
+	}
+	if strings.ContainsAny(origin, "\r\n") {
+		return fmt.Errorf("WebAuthn origin must not contain line breaks")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host != strings.ToLower(rpid) && !strings.HasSuffix(host, "."+strings.ToLower(rpid)) {
+		return fmt.Errorf("WebAuthn origin %q is not under RP ID %q", origin, rpid)
 	}
 	return nil
 }

@@ -241,6 +241,13 @@ func TestProxyInjectsHeaderOnlyForMatchingRouteAndAuditsWithoutValue(t *testing.
 	f.putSecret(alice, "api_token", secretValue)
 
 	client := f.client(alice, 5*time.Second)
+	checkInjectedRouteRequest(t, client, upstreamHost, rec, secretValue)
+	checkUnmatchedRouteRequestsDenied(t, client, upstreamHost, rec)
+	checkSecretRequestAudit(t, f, alice, upstreamHost, secretValue)
+}
+
+func checkInjectedRouteRequest(t *testing.T, client *http.Client, upstreamHost string, rec *upstreamRecorder, secretValue string) {
+	t.Helper()
 	status, body := getStatus(t, client, "https://"+upstreamHost+"/v1/items?q=1")
 	if status != http.StatusOK || body != "upstream-ok" {
 		t.Fatalf("proxied response = %d %q", status, body)
@@ -255,7 +262,10 @@ func TestProxyInjectsHeaderOnlyForMatchingRouteAndAuditsWithoutValue(t *testing.
 	if header.Get("Proxy-Authorization") != "" {
 		t.Fatal("proxy credentials leaked upstream")
 	}
+}
 
+func checkUnmatchedRouteRequestsDenied(t *testing.T, client *http.Client, upstreamHost string, rec *upstreamRecorder) {
+	t.Helper()
 	// Unmatched path is denied by default and never reaches upstream.
 	deniedStatus, deniedBody := getStatus(t, client, "https://"+upstreamHost+"/other")
 	if deniedStatus != http.StatusForbidden || !strings.Contains(deniedBody, "denied") {
@@ -279,37 +289,55 @@ func TestProxyInjectsHeaderOnlyForMatchingRouteAndAuditsWithoutValue(t *testing.
 	if rec.count() != 1 {
 		t.Fatal("method-denied request reached upstream")
 	}
+}
 
+func checkSecretRequestAudit(t *testing.T, f *proxyFixture, alice, upstreamHost, secretValue string) {
+	t.Helper()
 	logs, err := f.db.ListAccess(context.Background(), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var requests, denied int
 	for _, entry := range logs {
-		for _, forbidden := range []string{secretValue, "Bearer " + secretValue, "Authorization"} {
-			if strings.Contains(entry.Detail, forbidden) {
-				t.Fatalf("audit detail leaked secret data: %q", entry.Detail)
-			}
-		}
+		checkAuditDetailNoSecretLeak(t, entry.Detail, secretValue, "Bearer "+secretValue, "Authorization")
 		switch entry.Action {
 		case "secret_request":
 			requests++
-			if entry.UserID != alice || entry.Target != upstreamHost || entry.TargetName != upstreamHost {
-				t.Fatalf("secret_request audit identity = %+v", entry)
-			}
-			if !strings.Contains(entry.Detail, "secret=api_token") || !strings.Contains(entry.Detail, "method=GET") ||
-				!strings.Contains(entry.Detail, "path=/v1/items") || !strings.Contains(entry.Detail, "status=200") {
-				t.Fatalf("secret_request audit detail = %q", entry.Detail)
-			}
+			checkSecretRequestAuditEntry(t, entry, alice, upstreamHost)
 		case "secret_proxy_denied":
 			denied++
-			if !strings.Contains(entry.Detail, "status=403") {
-				t.Fatalf("denied audit detail = %q", entry.Detail)
-			}
+			checkDeniedAuditEntry(t, entry)
 		}
 	}
 	if requests != 1 || denied != 2 {
 		t.Fatalf("audit counts requests=%d denied=%d logs=%+v", requests, denied, logs)
+	}
+}
+
+func checkAuditDetailNoSecretLeak(t *testing.T, detail string, forbidden ...string) {
+	t.Helper()
+	for _, value := range forbidden {
+		if strings.Contains(detail, value) {
+			t.Fatalf("audit detail leaked secret data: %q", detail)
+		}
+	}
+}
+
+func checkSecretRequestAuditEntry(t *testing.T, entry store.AccessLog, alice, upstreamHost string) {
+	t.Helper()
+	if entry.UserID != alice || entry.Target != upstreamHost || entry.TargetName != upstreamHost {
+		t.Fatalf("secret_request audit identity = %+v", entry)
+	}
+	if !strings.Contains(entry.Detail, "secret=api_token") || !strings.Contains(entry.Detail, "method=GET") ||
+		!strings.Contains(entry.Detail, "path=/v1/items") || !strings.Contains(entry.Detail, "status=200") {
+		t.Fatalf("secret_request audit detail = %q", entry.Detail)
+	}
+}
+
+func checkDeniedAuditEntry(t *testing.T, entry store.AccessLog) {
+	t.Helper()
+	if !strings.Contains(entry.Detail, "status=403") {
+		t.Fatalf("denied audit detail = %q", entry.Detail)
 	}
 }
 
@@ -382,6 +410,14 @@ func TestProxyOverwriteTakesEffectAndCorruptCiphertextFailsClosed(t *testing.T) 
 	client := f.client(alice, 5*time.Second)
 	target := "https://" + upstreamHost + "/v1/overwrite"
 
+	checkOverwriteTakesEffect(t, f, alice, client, target, rec, oldValue, newValue)
+	checkCorruptCiphertextFailsClosed(t, f, alice, client, target, rec)
+	checkPlainHTTPNotTunneled(t, client, upstreamHost, rec)
+	checkCorruptCiphertextAudit(t, f, oldValue, newValue)
+}
+
+func checkOverwriteTakesEffect(t *testing.T, f *proxyFixture, alice string, client *http.Client, target string, rec *upstreamRecorder, oldValue, newValue string) {
+	t.Helper()
 	if status, body := getStatus(t, client, target); status != http.StatusOK || body != "upstream-ok" {
 		t.Fatalf("old value request = %d %q", status, body)
 	}
@@ -393,7 +429,10 @@ func TestProxyOverwriteTakesEffectAndCorruptCiphertextFailsClosed(t *testing.T) 
 	if header.Get("Authorization") != "Bearer "+newValue {
 		t.Fatalf("overwritten header = %q", header.Get("Authorization"))
 	}
+}
 
+func checkCorruptCiphertextFailsClosed(t *testing.T, f *proxyFixture, alice string, client *http.Client, target string, rec *upstreamRecorder) {
+	t.Helper()
 	// A ciphertext that cannot be decrypted must not reach upstream, and its
 	// raw stored bytes must not leak into the audit trail.
 	encID, err := ids.New("sec")
@@ -413,7 +452,10 @@ func TestProxyOverwriteTakesEffectAndCorruptCiphertextFailsClosed(t *testing.T) 
 	if rec.count() != 2 {
 		t.Fatalf("corrupt ciphertext reached upstream: calls=%d", rec.count())
 	}
+}
 
+func checkPlainHTTPNotTunneled(t *testing.T, client *http.Client, upstreamHost string, rec *upstreamRecorder) {
+	t.Helper()
 	// Plain HTTP requests are not tunneled: this is an HTTPS-only proxy.
 	plainStatus, _ := getStatus(t, client, "http://"+upstreamHost+"/v1/plain")
 	if plainStatus != http.StatusForbidden {
@@ -422,7 +464,10 @@ func TestProxyOverwriteTakesEffectAndCorruptCiphertextFailsClosed(t *testing.T) 
 	if rec.count() != 2 {
 		t.Fatal("plain HTTP request reached upstream")
 	}
+}
 
+func checkCorruptCiphertextAudit(t *testing.T, f *proxyFixture, oldValue, newValue string) {
+	t.Helper()
 	logs, err := f.db.ListAccess(context.Background(), 200)
 	if err != nil {
 		t.Fatal(err)
@@ -555,6 +600,11 @@ func TestProxyPassthroughForNonRouteHostPreservesUpstreamCertificateAndAuditsHos
 	}
 	client.CloseIdleConnections()
 
+	checkPassthroughAudit(t, f, alice, host, secretValue)
+}
+
+func checkPassthroughAudit(t *testing.T, f *proxyFixture, alice, host, secretValue string) {
+	t.Helper()
 	logs, err := f.db.ListAccess(context.Background(), 100)
 	if err != nil {
 		t.Fatal(err)
@@ -720,6 +770,13 @@ func TestProxyControlStatusAndEnvAreUserScopedAndExcludeSecretValues(t *testing.
 	}
 
 	aliceClient := f.client(alice, 5*time.Second)
+	checkAliceControlStatus(t, aliceClient, secretValue)
+	checkAliceControlEnv(t, aliceClient, secretValue)
+	checkBobControlStatus(t, f.client(bob, 5*time.Second))
+}
+
+func checkAliceControlStatus(t *testing.T, aliceClient *http.Client, secretValue string) {
+	t.Helper()
 	status, body := getStatus(t, aliceClient, "http://niwac.internal/status")
 	if status != http.StatusOK {
 		t.Fatalf("status endpoint = %d %q", status, body)
@@ -744,8 +801,11 @@ func TestProxyControlStatusAndEnvAreUserScopedAndExcludeSecretValues(t *testing.
 	if len(decoded.EnvKeys) != 2 || decoded.EnvKeys[0] != "ALICE_ONLY" || decoded.EnvKeys[1] != "GIT_AUTHOR_NAME" {
 		t.Fatalf("alice env keys = %+v", decoded.EnvKeys)
 	}
+}
 
-	status, body = getStatus(t, aliceClient, "http://niwac.internal/env")
+func checkAliceControlEnv(t *testing.T, aliceClient *http.Client, secretValue string) {
+	t.Helper()
+	status, body := getStatus(t, aliceClient, "http://niwac.internal/env")
 	if status != http.StatusOK {
 		t.Fatalf("env endpoint = %d %q", status, body)
 	}
@@ -755,10 +815,12 @@ func TestProxyControlStatusAndEnvAreUserScopedAndExcludeSecretValues(t *testing.
 	if !strings.Contains(body, "ALICE_ONLY") || !strings.Contains(body, "GIT_AUTHOR_NAME") || !strings.Contains(body, "alice alice") {
 		t.Fatalf("env endpoint missing alice's variable: %s", body)
 	}
+}
 
+func checkBobControlStatus(t *testing.T, bobClient *http.Client) {
+	t.Helper()
 	// Bob sees only his environment keys, not Alice's.
-	bobClient := f.client(bob, 5*time.Second)
-	_, body = getStatus(t, bobClient, "http://niwac.internal/status")
+	_, body := getStatus(t, bobClient, "http://niwac.internal/status")
 	if !strings.Contains(body, "BOB_ONLY") || strings.Contains(body, "ALICE_ONLY") {
 		t.Fatalf("bob status env keys wrong: %s", body)
 	}

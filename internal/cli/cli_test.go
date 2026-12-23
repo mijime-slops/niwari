@@ -116,9 +116,20 @@ type cliRequestRecord struct {
 	Body        []byte
 }
 
-func TestCLISecretSetReadsStdinOnlyAndJSONErrors(t *testing.T) {
+type cliTestRoute struct {
+	contentType string
+	body        string
+	onBody      func(body []byte)
+}
+
+func newSecretSetTestServer(t *testing.T) (*httptest.Server, *sync.Mutex, *[]cliRequestRecord) {
+	t.Helper()
 	var mu sync.Mutex
 	var records []cliRequestRecord
+	routes := map[string]string{
+		"PUT /niwari/api/secrets/foo": `{"name":"foo","kind":"bearer","overwritten":false}`,
+		"PUT /niwari/api/secrets/bar": `{"name":"bar","kind":"bearer","overwritten":true}`,
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
@@ -127,31 +138,39 @@ func TestCLISecretSetReadsStdinOnlyAndJSONErrors(t *testing.T) {
 		})
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPut && r.URL.Path == "/niwari/api/secrets/foo":
-			_, _ = io.WriteString(w, `{"name":"foo","kind":"bearer","overwritten":false}`)
-		case r.Method == http.MethodPut && r.URL.Path == "/niwari/api/secrets/bar":
-			_, _ = io.WriteString(w, `{"name":"bar","kind":"bearer","overwritten":true}`)
-		default:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = io.WriteString(w, `{"error":"permission denied"}`)
+		if responseBody, ok := routes[r.Method+" "+r.URL.Path]; ok {
+			_, _ = io.WriteString(w, responseBody)
+			return
 		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":"permission denied"}`)
 	}))
 	t.Cleanup(server.Close)
+	return server, &mu, &records
+}
 
+func TestCLISecretSetReadsStdinOnlyAndJSONErrors(t *testing.T) {
+	server, mu, records := newSecretSetTestServer(t)
 	home := t.TempDir()
 	env := map[string]string{"NIWARI_URL": server.URL, "NIWARI_TOKEN": "tok"}
 
-	res := runCLI(t, env, home, "secret-value\n", "secret", "set", "foo")
+	assertSecretSetSuccess(t, runCLI(t, env, home, "secret-value\n", "secret", "set", "foo"), mu, records)
+	assertSecretSetRejections(t, env, home, mu, records)
+	assertSecretSetJSON(t, env, home, mu, records)
+	assertSecretListJSONError(t, env, home)
+}
+
+func assertSecretSetSuccess(t *testing.T, res cliResult, mu *sync.Mutex, records *[]cliRequestRecord) {
+	t.Helper()
 	if res.code != 0 || res.stdout != "Saved secret foo.\n" {
 		t.Fatalf("secret set code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
 	mu.Lock()
-	if len(records) != 1 {
-		t.Fatalf("records = %+v", records)
+	defer mu.Unlock()
+	if len(*records) != 1 {
+		t.Fatalf("records = %+v", *records)
 	}
-	rec := records[0]
+	rec := (*records)[0]
 	if rec.Method != http.MethodPut || rec.Path != "/niwari/api/secrets/foo" || !strings.HasPrefix(rec.ContentType, "application/json") {
 		t.Fatalf("secret set request = %+v", rec)
 	}
@@ -159,10 +178,12 @@ func TestCLISecretSetReadsStdinOnlyAndJSONErrors(t *testing.T) {
 	if err := json.Unmarshal(rec.Body, &payload); err != nil || payload["value"] != "secret-value" {
 		t.Fatalf("secret set payload = %s err=%v", rec.Body, err)
 	}
-	mu.Unlock()
+}
 
+func assertSecretSetRejections(t *testing.T, env map[string]string, home string, mu *sync.Mutex, records *[]cliRequestRecord) {
+	t.Helper()
 	// Passing the value as an argument is rejected before any request.
-	res = runCLI(t, env, home, "ignored", "secret", "set", "foo", "leaked-value")
+	res := runCLI(t, env, home, "ignored", "secret", "set", "foo", "leaked-value")
 	if res.code != 2 || !strings.Contains(res.stderr, "stdin only") {
 		t.Fatalf("secret set with arg code=%d stderr=%q", res.code, res.stderr)
 	}
@@ -172,13 +193,16 @@ func TestCLISecretSetReadsStdinOnlyAndJSONErrors(t *testing.T) {
 		t.Fatalf("secret set missing name code=%d stderr=%q", res.code, res.stderr)
 	}
 	mu.Lock()
-	if len(records) != 1 {
-		t.Fatalf("rejected secret set sent request: %+v", records)
+	defer mu.Unlock()
+	if len(*records) != 1 {
+		t.Fatalf("rejected secret set sent request: %+v", *records)
 	}
-	mu.Unlock()
+}
 
+func assertSecretSetJSON(t *testing.T, env map[string]string, home string, mu *sync.Mutex, records *[]cliRequestRecord) {
+	t.Helper()
 	// --json sends the gateway response verbatim, and CRLF stdin is trimmed.
-	res = runCLI(t, env, home, "other\r\n", "--json", "secret", "set", "bar")
+	res := runCLI(t, env, home, "other\r\n", "--json", "secret", "set", "bar")
 	if res.code != 0 {
 		t.Fatalf("json secret set code=%d stderr=%s", res.code, res.stderr)
 	}
@@ -187,17 +211,20 @@ func TestCLISecretSetReadsStdinOnlyAndJSONErrors(t *testing.T) {
 		t.Fatalf("json secret set stdout=%q err=%v", res.stdout, err)
 	}
 	mu.Lock()
-	if len(records) != 2 {
-		t.Fatalf("records after json set = %+v", records)
+	defer mu.Unlock()
+	if len(*records) != 2 {
+		t.Fatalf("records after json set = %+v", *records)
 	}
 	var second map[string]string
-	if err := json.Unmarshal(records[1].Body, &second); err != nil || second["value"] != "other" {
-		t.Fatalf("second payload = %s err=%v", records[1].Body, err)
+	if err := json.Unmarshal((*records)[1].Body, &second); err != nil || second["value"] != "other" {
+		t.Fatalf("second payload = %s err=%v", (*records)[1].Body, err)
 	}
-	mu.Unlock()
+}
 
+func assertSecretListJSONError(t *testing.T, env map[string]string, home string) {
+	t.Helper()
 	// Server errors under --json are JSON on stderr, with stdout empty.
-	res = runCLI(t, env, home, "", "--json", "secret", "list")
+	res := runCLI(t, env, home, "", "--json", "secret", "list")
 	if res.code != 1 || res.stdout != "" {
 		t.Fatalf("json secret list error code=%d stdout=%q", res.code, res.stdout)
 	}
@@ -210,61 +237,102 @@ func TestCLISecretSetReadsStdinOnlyAndJSONErrors(t *testing.T) {
 	}
 }
 
-func TestCLITransferEnvApprovalsCommands(t *testing.T) {
-	downloadBytes := []byte("\x00binary\npayload")
+func newTransferTestServer(t *testing.T, downloadBytes []byte) (*httptest.Server, *sync.Mutex, *string) {
+	t.Helper()
 	var mu sync.Mutex
 	var records []cliRequestRecord
 	uploadContent := ""
+	routes := map[string]cliTestRoute{
+		"GET /niwari/transfer/blob.bin": {
+			contentType: "application/octet-stream",
+			body:        string(downloadBytes),
+		},
+		"PUT /niwari/transfer/upload.txt": {
+			body: `{"instance_id":"ins_1","name":"upload.txt","size":5}`,
+			onBody: func(body []byte) {
+				mu.Lock()
+				uploadContent = string(body)
+				mu.Unlock()
+			},
+		},
+		"GET /niwari/transfer": {
+			body: `{"instance_id":"ins_1","files":[{"name":"blob.bin","size":15,"modified_at":1700000000}]}`,
+		},
+		"DELETE /niwari/transfer/blob.bin": {
+			body: `{"instance_id":"ins_1","name":"blob.bin","size":15}`,
+		},
+		"GET /niwari/api/env": {
+			body: `{"env":[{"key":"KEY","value":"-value","updated_at":1700000000}]}`,
+		},
+		"PUT /niwari/api/env/KEY": {
+			body: `{"key":"KEY","value":"-value"}`,
+		},
+		"DELETE /niwari/api/env/KEY": {
+			body: `{"key":"KEY","deleted":true}`,
+		},
+		"GET /niwari/api/approvals": {
+			body: `{"approvals":[{"id":"ap_1","user_id":"usr_1","username":"alice","secret":"api_key","host":"example.test","method":"POST","path":"/v1","kind":"bearer","requested_at":1700000000,"expires_at":1700000600}]}`,
+		},
+		"POST /niwari/api/approvals/ap_1/approve": {
+			body: `{"id":"ap_1","approved":true}`,
+		},
+		"POST /niwari/api/approvals/ap_2/reject": {
+			body: `{"id":"ap_2","approved":false}`,
+		},
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		records = append(records, cliRequestRecord{Method: r.Method, Path: r.URL.Path, ContentType: r.Header.Get("Content-Type"), Body: body})
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/niwari/transfer/blob.bin":
-			w.Header().Set("Content-Type", "application/octet-stream")
-			_, _ = w.Write(downloadBytes)
-		case r.Method == http.MethodPut && r.URL.Path == "/niwari/transfer/upload.txt":
-			mu.Lock()
-			uploadContent = string(body)
-			mu.Unlock()
-			_, _ = io.WriteString(w, `{"instance_id":"ins_1","name":"upload.txt","size":5}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/niwari/transfer":
-			_, _ = io.WriteString(w, `{"instance_id":"ins_1","files":[{"name":"blob.bin","size":15,"modified_at":1700000000}]}`)
-		case r.Method == http.MethodDelete && r.URL.Path == "/niwari/transfer/blob.bin":
-			_, _ = io.WriteString(w, `{"instance_id":"ins_1","name":"blob.bin","size":15}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/niwari/api/env":
-			_, _ = io.WriteString(w, `{"env":[{"key":"KEY","value":"-value","updated_at":1700000000}]}`)
-		case r.Method == http.MethodPut && r.URL.Path == "/niwari/api/env/KEY":
-			_, _ = io.WriteString(w, `{"key":"KEY","value":"-value"}`)
-		case r.Method == http.MethodDelete && r.URL.Path == "/niwari/api/env/KEY":
-			_, _ = io.WriteString(w, `{"key":"KEY","deleted":true}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/niwari/api/approvals":
-			_, _ = io.WriteString(w, `{"approvals":[{"id":"ap_1","user_id":"usr_1","username":"alice","secret":"api_key","host":"example.test","method":"POST","path":"/v1","kind":"bearer","requested_at":1700000000,"expires_at":1700000600}]}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/niwari/api/approvals/ap_1/approve":
-			_, _ = io.WriteString(w, `{"id":"ap_1","approved":true}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/niwari/api/approvals/ap_2/reject":
-			_, _ = io.WriteString(w, `{"id":"ap_2","approved":false}`)
-		default:
+		route, ok := routes[r.Method+" "+r.URL.Path]
+		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"error":"not found"}`)
+			return
 		}
+		if route.contentType != "" {
+			w.Header().Set("Content-Type", route.contentType)
+		}
+		if route.onBody != nil {
+			route.onBody(body)
+		}
+		_, _ = io.WriteString(w, route.body)
 	}))
 	t.Cleanup(server.Close)
+	return server, &mu, &uploadContent
+}
 
+func TestCLITransferEnvApprovalsCommands(t *testing.T) {
+	downloadBytes := []byte("\x00binary\npayload")
+	server, mu, uploadContent := newTransferTestServer(t, downloadBytes)
 	home := t.TempDir()
 	env := map[string]string{"NIWARI_URL": server.URL, "NIWARI_TOKEN": "tok"}
 
+	assertTransferRawDownload(t, env, home, downloadBytes)
+	assertTransferDownloadToFileAndJSON(t, env, home, downloadBytes)
+	assertTransferUpload(t, env, home, mu, uploadContent)
+	assertTransferListAndRemove(t, env, home)
+	assertEnvSetListRemove(t, env, home)
+	assertApprovalsCommands(t, env, home)
+	assertUsageHelpAndVersion(t, env, home)
+}
+
+func assertTransferRawDownload(t *testing.T, env map[string]string, home string, downloadBytes []byte) {
+	t.Helper()
 	// Raw download to stdout.
 	res := runCLI(t, env, home, "", "transfer", "get", "blob.bin")
 	if res.code != 0 || res.stdout != string(downloadBytes) {
 		t.Fatalf("transfer get raw code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
+}
 
+func assertTransferDownloadToFileAndJSON(t *testing.T, env map[string]string, home string, downloadBytes []byte) {
+	t.Helper()
 	// Download to a file and under --json emit metadata.
 	outputPath := filepath.Join(t.TempDir(), "saved.bin")
-	res = runCLI(t, env, home, "", "transfer", "get", "blob.bin", "-o", outputPath, "--json")
+	res := runCLI(t, env, home, "", "transfer", "get", "blob.bin", "-o", outputPath, "--json")
 	if res.code != 0 {
 		t.Fatalf("transfer get -o code=%d stderr=%s", res.code, res.stderr)
 	}
@@ -290,23 +358,29 @@ func TestCLITransferEnvApprovalsCommands(t *testing.T) {
 	if err != nil || !bytes.Equal(decoded, downloadBytes) {
 		t.Fatalf("transfer base64 = %q err=%v", decoded, err)
 	}
+}
 
+func assertTransferUpload(t *testing.T, env map[string]string, home string, mu *sync.Mutex, uploadContent *string) {
+	t.Helper()
 	// Upload a local file with an explicit remote name.
 	localPath := filepath.Join(t.TempDir(), "local.txt")
 	if err := os.WriteFile(localPath, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res = runCLI(t, env, home, "", "transfer", "put", localPath, "--name", "upload.txt")
+	res := runCLI(t, env, home, "", "transfer", "put", localPath, "--name", "upload.txt")
 	if res.code != 0 || !strings.Contains(res.stdout, "Uploaded upload.txt (5 bytes)") {
 		t.Fatalf("transfer put code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
 	mu.Lock()
-	if uploadContent != "hello" {
-		t.Fatalf("uploaded content = %q", uploadContent)
+	defer mu.Unlock()
+	if *uploadContent != "hello" {
+		t.Fatalf("uploaded content = %q", *uploadContent)
 	}
-	mu.Unlock()
+}
 
-	res = runCLI(t, env, home, "", "transfer", "list")
+func assertTransferListAndRemove(t *testing.T, env map[string]string, home string) {
+	t.Helper()
+	res := runCLI(t, env, home, "", "transfer", "list")
 	if res.code != 0 || !strings.Contains(res.stdout, "blob.bin") || !strings.Contains(res.stdout, "Instance: ins_1") {
 		t.Fatalf("transfer list code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
@@ -314,9 +388,12 @@ func TestCLITransferEnvApprovalsCommands(t *testing.T) {
 	if res.code != 0 || res.stdout != "Deleted blob.bin (15 bytes).\n" {
 		t.Fatalf("transfer rm code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
+}
 
+func assertEnvSetListRemove(t *testing.T, env map[string]string, home string) {
+	t.Helper()
 	// env set accepts a value beginning with a dash.
-	res = runCLI(t, env, home, "", "env", "set", "KEY", "-value")
+	res := runCLI(t, env, home, "", "env", "set", "KEY", "-value")
 	if res.code != 0 || res.stdout != "Set KEY=-value.\n" {
 		t.Fatalf("env set code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
@@ -328,9 +405,12 @@ func TestCLITransferEnvApprovalsCommands(t *testing.T) {
 	if res.code != 0 || !strings.Contains(res.stdout, "KEY") {
 		t.Fatalf("env rm code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
+}
 
+func assertApprovalsCommands(t *testing.T, env map[string]string, home string) {
+	t.Helper()
 	// approvals defaults to list and supports approve/reject.
-	res = runCLI(t, env, home, "", "approvals")
+	res := runCLI(t, env, home, "", "approvals")
 	if res.code != 0 || !strings.Contains(res.stdout, "api_key") || !strings.Contains(res.stdout, "example.test") {
 		t.Fatalf("approvals code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
@@ -342,9 +422,12 @@ func TestCLITransferEnvApprovalsCommands(t *testing.T) {
 	if res.code != 0 || res.stdout != "Rejected approval ap_2.\n" {
 		t.Fatalf("approvals reject code=%d stdout=%q stderr=%s", res.code, res.stdout, res.stderr)
 	}
+}
 
+func assertUsageHelpAndVersion(t *testing.T, env map[string]string, home string) {
+	t.Helper()
 	// Usage errors and help/version do not touch the network.
-	res = runCLI(t, env, home, "", "no-such-command")
+	res := runCLI(t, env, home, "", "no-such-command")
 	if res.code != 2 {
 		t.Fatalf("unknown command code=%d", res.code)
 	}

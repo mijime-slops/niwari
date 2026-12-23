@@ -73,8 +73,8 @@ func metaCSRF(t *testing.T, client *http.Client, baseURL string) string {
 	return match[1]
 }
 
-func TestDefaultRolesPreserveAdminAndMemberBoundaries(t *testing.T) {
-	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
+func checkBuiltinRoleBoundaries(t *testing.T, e *testEnv) {
+	t.Helper()
 	roles, err := e.db.ListRoles(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +91,10 @@ func TestDefaultRolesPreserveAdminAndMemberBoundaries(t *testing.T) {
 	if !sawAdmin || !sawMember {
 		t.Fatalf("built-in roles missing: %+v", roles)
 	}
+}
 
+func checkMemberRoleBoundaries(t *testing.T, e *testEnv) string {
+	t.Helper()
 	memberID, password := makeMember(t, e, "alice")
 	member := login(t, e, "alice", password)
 	resp, body := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/home", nil)
@@ -113,7 +116,11 @@ func TestDefaultRolesPreserveAdminAndMemberBoundaries(t *testing.T) {
 	if resp, _ := doRequest(t, member, http.MethodGet, e.server.URL+"/niwari/home/files", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("member transfers = %d", resp.StatusCode)
 	}
+	return memberID
+}
 
+func checkAdminRoleBoundaries(t *testing.T, e *testEnv, memberID string) {
+	t.Helper()
 	admin := login(t, e, "admin", e.password)
 	if resp, _ := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin console = %d", resp.StatusCode)
@@ -127,6 +134,13 @@ func TestDefaultRolesPreserveAdminAndMemberBoundaries(t *testing.T) {
 	if len(assignments) != 0 {
 		t.Fatalf("assignments were created for existing users: %+v", assignments)
 	}
+}
+
+func TestDefaultRolesPreserveAdminAndMemberBoundaries(t *testing.T) {
+	e := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
+	checkBuiltinRoleBoundaries(t, e)
+	memberID := checkMemberRoleBoundaries(t, e)
+	checkAdminRoleBoundaries(t, e, memberID)
 }
 
 func TestRoleGrantAndDenyOverridePrecedence(t *testing.T) {

@@ -202,29 +202,7 @@ func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error)
 	}
 
 	if newID == oldID {
-		if oldCurrent == nil || oldCurrent.ImageID != newID {
-			if entry == nil {
-				entry = &serviceState{}
-			}
-			entry.Current = &imageState{
-				ImageID:   newID,
-				Version:   version,
-				Source:    desired,
-				Tag:       newTag,
-				UpdatedAt: a.nowISO(),
-			}
-		}
-		if err := a.pruneTags(run, cfg, service, st, stateKeepTags(entry)); err != nil {
-			return nil, err
-		}
-		if err := saveState(run, st); err != nil {
-			return nil, err
-		}
-		run.info(fmt.Sprintf("unchanged: %s is already %s", otariStable, shortID(newID)), service)
-		return &outcome{status: "unchanged", fields: []field{
-			{Key: "from", Value: nullableID(oldID)},
-			{Key: "to", Value: newID},
-		}}, nil
+		return a.recordUnchangedOtari(run, cfg, service, st, entry, oldCurrent, oldID, newID, version, desired, newTag)
 	}
 
 	if err := a.preflightOtari(run, cfg, newTag); err != nil {
@@ -258,5 +236,31 @@ func (a *app) updateOtari(run *runner, cfg *config, st *state) (*outcome, error)
 		{Key: "from", Value: nullableID(oldID)},
 		{Key: "to", Value: newID},
 		{Key: "version", Value: newCurrent.Version},
+	}}, nil
+}
+
+func (a *app) recordUnchangedOtari(run *runner, cfg *config, service string, st *state, entry *serviceState, oldCurrent *imageState, oldID, newID, version, desired, newTag string) (*outcome, error) {
+	if oldCurrent == nil || oldCurrent.ImageID != newID {
+		if entry == nil {
+			entry = &serviceState{}
+		}
+		entry.Current = &imageState{
+			ImageID:   newID,
+			Version:   version,
+			Source:    desired,
+			Tag:       newTag,
+			UpdatedAt: a.nowISO(),
+		}
+	}
+	if err := a.pruneTags(run, cfg, service, st, stateKeepTags(entry)); err != nil {
+		return nil, err
+	}
+	if err := saveState(run, st); err != nil {
+		return nil, err
+	}
+	run.info(fmt.Sprintf("unchanged: %s is already %s", otariStable, shortID(newID)), service)
+	return &outcome{status: "unchanged", fields: []field{
+		{Key: "from", Value: nullableID(oldID)},
+		{Key: "to", Value: newID},
 	}}, nil
 }

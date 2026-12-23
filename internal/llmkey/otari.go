@@ -108,24 +108,45 @@ func (o *Otari) KeyForUser(ctx context.Context, userID string) (string, error) {
 // active again is re-enabled lazily, so a missed admin hook does not strand
 // the account.
 func (o *Otari) cachedKey(ctx context.Context, userID string) (string, bool) {
+	record, ok := o.loadCachedKeyRecord(ctx, userID)
+	if !ok {
+		return "", false
+	}
+	record = o.reconcileCachedKeyRecord(ctx, userID, record)
+	if record.SecretEnc == "" {
+		return "", false
+	}
+	secret, err := o.cipher.Decrypt(record.SecretEnc)
+	if err != nil {
+		o.log.Warn("decrypt user LLM key failed; re-issuing", "user", userID, "error", err)
+		return "", false
+	}
+	return secret, true
+}
+
+func (o *Otari) loadCachedKeyRecord(ctx context.Context, userID string) (store.UserLLMKey, bool) {
 	record, err := o.db.GetUserLLMKey(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {
-		return "", false
+		return record, false
 	}
 	if err != nil {
 		o.log.Warn("read user LLM key failed", "user", userID, "error", err)
-		return "", false
+		return record, false
 	}
 	if record.State == "disabled" {
 		user, userErr := o.db.GetUser(ctx, userID)
 		if userErr != nil || user.Status == auth.StatusDisabled {
-			return "", false
+			return record, false
 		}
 		if err := o.EnableUser(ctx, userID); err != nil {
 			o.log.Warn("re-enable user LLM key failed", "user", userID, "error", err)
-			return "", false
+			return record, false
 		}
 	}
+	return record, true
+}
+
+func (o *Otari) reconcileCachedKeyRecord(ctx context.Context, userID string, record store.UserLLMKey) store.UserLLMKey {
 	if budgetUSD, err := o.effectiveBudgetUSD(ctx, userID); err != nil {
 		o.log.Warn("read user LLM budget failed", "user", userID, "error", err)
 	} else if !o.budgetMatches(record, budgetUSD) {
@@ -152,15 +173,7 @@ func (o *Otari) cachedKey(ctx context.Context, userID string) (string, bool) {
 			record = updated
 		}
 	}
-	if record.SecretEnc == "" {
-		return "", false
-	}
-	secret, err := o.cipher.Decrypt(record.SecretEnc)
-	if err != nil {
-		o.log.Warn("decrypt user LLM key failed; re-issuing", "user", userID, "error", err)
-		return "", false
-	}
-	return secret, true
+	return record
 }
 
 func (o *Otari) provision(ctx context.Context, user store.User) (store.UserLLMKey, error) {
@@ -180,27 +193,7 @@ func (o *Otari) provision(ctx context.Context, user store.User) (store.UserLLMKe
 		return store.UserLLMKey{}, err
 	}
 
-	keyID, active, found, err := o.findKey(ctx, user.ID)
-	if err != nil {
-		return store.UserLLMKey{}, err
-	}
-	var minted keyResponse
-	switch {
-	case found && active:
-		minted, err = o.rotateKey(ctx, keyID)
-	case found:
-		if err = o.setKeyActive(ctx, keyID, true); err == nil {
-			minted, err = o.rotateKey(ctx, keyID)
-		}
-		if err != nil {
-			// The stored key cannot be recovered; replace it rather than
-			// leaving the user without a credential.
-			_ = o.deleteKey(ctx, keyID)
-			minted, err = o.createKey(ctx, remoteUser, user)
-		}
-	default:
-		minted, err = o.createKey(ctx, remoteUser, user)
-	}
+	minted, err := o.ensureProvisionedKey(ctx, remoteUser, user)
 	if err != nil {
 		return store.UserLLMKey{}, err
 	}
@@ -235,6 +228,36 @@ func (o *Otari) provision(ctx context.Context, user store.User) (store.UserLLMKe
 	}
 	o.log.Info("minted per-user LLM key", "user", user.ID, "key_id", minted.ID, "prefix", minted.KeyPrefix)
 	return record, nil
+}
+
+func (o *Otari) ensureProvisionedKey(ctx context.Context, remoteUser string, user store.User) (keyResponse, error) {
+	keyID, active, found, err := o.findKey(ctx, user.ID)
+	if err != nil {
+		return keyResponse{}, err
+	}
+	switch {
+	case found && active:
+		return o.rotateKey(ctx, keyID)
+	case found:
+		return o.rotateOrReplaceKey(ctx, keyID, remoteUser, user)
+	default:
+		return o.createKey(ctx, remoteUser, user)
+	}
+}
+
+func (o *Otari) rotateOrReplaceKey(ctx context.Context, keyID, remoteUser string, user store.User) (keyResponse, error) {
+	var minted keyResponse
+	var err error
+	if err = o.setKeyActive(ctx, keyID, true); err == nil {
+		minted, err = o.rotateKey(ctx, keyID)
+	}
+	if err != nil {
+		// The stored key cannot be recovered; replace it rather than
+		// leaving the user without a credential.
+		_ = o.deleteKey(ctx, keyID)
+		return o.createKey(ctx, remoteUser, user)
+	}
+	return minted, nil
 }
 
 // effectiveBudgetUSD resolves the user's LLM spend ceiling: a per-user
@@ -405,13 +428,9 @@ func (o *Otari) do(ctx context.Context, method, path string, body, out any) (int
 // JSON content type and surfaces response body details on errors, while
 // user-key calls keep the legacy lighter behavior.
 func (o *Otari) request(ctx context.Context, method, path, key string, body, out any, setContentType, withDetail bool) (int, error) {
-	var reader io.Reader
-	if body != nil {
-		payload, err := json.Marshal(body)
-		if err != nil {
-			return 0, fmt.Errorf("encode otari request: %w", err)
-		}
-		reader = bytes.NewReader(payload)
+	reader, err := encodeOtariRequestBody(body)
+	if err != nil {
+		return 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, o.baseURL+path, reader)
 	if err != nil {
@@ -442,14 +461,29 @@ func (o *Otari) request(ctx context.Context, method, path, key string, body, out
 	if !withDetail {
 		return resp.StatusCode, fmt.Errorf("otari %s %s: %s", method, path, resp.Status)
 	}
+	return resp.StatusCode, otariResponseError(method, path, resp.Status, payload)
+}
+
+func encodeOtariRequestBody(body any) (io.Reader, error) {
+	if body == nil {
+		return nil, nil
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode otari request: %w", err)
+	}
+	return bytes.NewReader(payload), nil
+}
+
+func otariResponseError(method, path, status string, payload []byte) error {
 	detail := strings.TrimSpace(string(payload))
 	if len(detail) > 512 {
 		detail = detail[:512]
 	}
 	if detail == "" {
-		return resp.StatusCode, fmt.Errorf("otari %s %s: %s", method, path, resp.Status)
+		return fmt.Errorf("otari %s %s: %s", method, path, status)
 	}
-	return resp.StatusCode, fmt.Errorf("otari %s %s: %s: %s", method, path, resp.Status, detail)
+	return fmt.Errorf("otari %s %s: %s: %s", method, path, status, detail)
 }
 
 // doWithKey performs an Otari request authenticated with a user's API key

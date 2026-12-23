@@ -71,21 +71,48 @@ func (s *Service) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "niwac: certificate error", http.StatusInternalServerError)
 		return
 	}
+	tlsConn, br, ok := establishConnectTLS(r.Context(), w, cert)
+	if !ok {
+		return
+	}
+	defer func() { _ = tlsConn.Close() }()
+	connectTarget := net.JoinHostPort(host, port)
+	for {
+		_ = tlsConn.SetReadDeadline(time.Now().Add(5 * time.Minute))
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		setTunnelRequestHost(req, host, port, connectTarget)
+		closeConn := s.handleTunnelRequest(r.Context(), tlsConn, req, userID, host, port, connectTarget, routes)
+		_ = req.Body.Close()
+		if closeConn || req.Close {
+			return
+		}
+	}
+}
+
+func establishConnectTLS(ctx context.Context, w http.ResponseWriter, cert *tls.Certificate) (*tls.Conn, *bufio.Reader, bool) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "niwac: hijacking unsupported", http.StatusInternalServerError)
-		return
+		return nil, nil, false
 	}
 	conn, rw, err := hj.Hijack()
 	if err != nil {
-		return
+		return nil, nil, false
 	}
-	defer conn.Close()
+	success := false
+	defer func() {
+		if !success {
+			_ = conn.Close()
+		}
+	}()
 	if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		return
+		return nil, nil, false
 	}
 	if err := rw.Flush(); err != nil {
-		return
+		return nil, nil, false
 	}
 	base := conn
 	if buffered := rw.Reader.Buffered(); buffered > 0 {
@@ -99,35 +126,25 @@ func (s *Service) handleConnect(w http.ResponseWriter, r *http.Request) {
 		NextProtos:   []string{"http/1.1"},
 		MinVersion:   tls.VersionTLS12,
 	})
-	handshakeCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	handshakeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	err = tlsConn.HandshakeContext(handshakeCtx)
 	cancel()
 	if err != nil {
-		return
+		return nil, nil, false
 	}
-	defer func() { _ = tlsConn.Close() }()
 	_ = tlsConn.SetDeadline(time.Time{})
-	br := bufio.NewReader(tlsConn)
-	connectTarget := net.JoinHostPort(host, port)
-	for {
-		_ = tlsConn.SetReadDeadline(time.Now().Add(5 * time.Minute))
-		req, err := http.ReadRequest(br)
-		if err != nil {
-			return
-		}
-		req.URL.Scheme = "https"
-		req.URL.Host = connectTarget
-		if req.Host == "" {
-			if port == "443" {
-				req.Host = host
-			} else {
-				req.Host = connectTarget
-			}
-		}
-		closeConn := s.handleTunnelRequest(r.Context(), tlsConn, req, userID, host, port, connectTarget, routes)
-		_ = req.Body.Close()
-		if closeConn || req.Close {
-			return
+	success = true
+	return tlsConn, bufio.NewReader(tlsConn), true
+}
+
+func setTunnelRequestHost(req *http.Request, host, port, connectTarget string) {
+	req.URL.Scheme = "https"
+	req.URL.Host = connectTarget
+	if req.Host == "" {
+		if port == "443" {
+			req.Host = host
+		} else {
+			req.Host = connectTarget
 		}
 	}
 }

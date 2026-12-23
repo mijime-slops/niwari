@@ -23,18 +23,23 @@ func createPasskeyUser(t *testing.T, db *DB, username string) string {
 	return userID
 }
 
-func TestWebAuthnCredentialCRUD(t *testing.T) {
-	db := openTestDB(t)
-	ctx := context.Background()
-	userID := createPasskeyUser(t, db, "alice")
-	otherID := createPasskeyUser(t, db, "bob")
+type webAuthnCredentialFixture struct {
+	userID, otherID, rowID string
+	credentialID           []byte
+}
 
-	credentialID := []byte{1, 2, 3, 4, 5}
-	rowID, _ := ids.New("wak")
+func seedWebAuthnCredential(t *testing.T, ctx context.Context, db *DB) webAuthnCredentialFixture {
+	t.Helper()
+	f := webAuthnCredentialFixture{
+		userID:       createPasskeyUser(t, db, "alice"),
+		otherID:      createPasskeyUser(t, db, "bob"),
+		credentialID: []byte{1, 2, 3, 4, 5},
+	}
+	f.rowID, _ = ids.New("wak")
 	created, err := db.CreateWebAuthnCredential(ctx, WebAuthnCredential{
-		ID:              rowID,
-		UserID:          userID,
-		CredentialID:    credentialID,
+		ID:              f.rowID,
+		UserID:          f.userID,
+		CredentialID:    f.credentialID,
 		PublicKey:       []byte("public-key"),
 		AttestationType: "none",
 		Transports:      []string{"internal", "hybrid"},
@@ -48,8 +53,12 @@ func TestWebAuthnCredentialCRUD(t *testing.T) {
 	if created.CreatedAt == 0 {
 		t.Fatal("created_at was not set")
 	}
+	return f
+}
 
-	list, err := db.ListWebAuthnCredentialsByUser(ctx, userID)
+func verifyWebAuthnCredentialList(t *testing.T, ctx context.Context, db *DB, f webAuthnCredentialFixture) {
+	t.Helper()
+	list, err := db.ListWebAuthnCredentialsByUser(ctx, f.userID)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list = %v, %v", list, err)
 	}
@@ -59,36 +68,51 @@ func TestWebAuthnCredentialCRUD(t *testing.T) {
 	if len(list[0].Transports) != 2 || list[0].Transports[0] != "internal" || list[0].Transports[1] != "hybrid" {
 		t.Fatalf("transports = %v", list[0].Transports)
 	}
+}
 
-	byID, err := db.GetWebAuthnCredential(ctx, rowID)
+func verifyWebAuthnCredentialLookupAndUsage(t *testing.T, ctx context.Context, db *DB, f webAuthnCredentialFixture) {
+	t.Helper()
+	byID, err := db.GetWebAuthnCredential(ctx, f.rowID)
 	if err != nil || byID.SignCount != 7 || byID.Flags != 0x45 {
 		t.Fatalf("get by id = %+v, %v", byID, err)
 	}
-	byCredential, err := db.GetWebAuthnCredentialByCredentialID(ctx, credentialID)
-	if err != nil || byCredential.ID != rowID {
+	byCredential, err := db.GetWebAuthnCredentialByCredentialID(ctx, f.credentialID)
+	if err != nil || byCredential.ID != f.rowID {
 		t.Fatalf("get by credential id = %+v, %v", byCredential, err)
 	}
 
-	if err := db.UpdateWebAuthnCredentialUsage(ctx, credentialID, 9, 0x55, 1234); err != nil {
+	if err := db.UpdateWebAuthnCredentialUsage(ctx, f.credentialID, 9, 0x55, 1234); err != nil {
 		t.Fatalf("update usage: %v", err)
 	}
-	updated, err := db.GetWebAuthnCredential(ctx, rowID)
+	updated, err := db.GetWebAuthnCredential(ctx, f.rowID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if updated.SignCount != 9 || updated.Flags != 0x55 || updated.LastUsedAt != 1234 {
 		t.Fatalf("updated = %+v", updated)
 	}
+}
 
-	if err := db.DeleteWebAuthnCredential(ctx, rowID, otherID); !errors.Is(err, ErrNotFound) {
+func verifyWebAuthnCredentialDelete(t *testing.T, ctx context.Context, db *DB, f webAuthnCredentialFixture) {
+	t.Helper()
+	if err := db.DeleteWebAuthnCredential(ctx, f.rowID, f.otherID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete another user's credential error = %v", err)
 	}
-	if err := db.DeleteWebAuthnCredential(ctx, rowID, userID); err != nil {
+	if err := db.DeleteWebAuthnCredential(ctx, f.rowID, f.userID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, err := db.GetWebAuthnCredential(ctx, rowID); !errors.Is(err, ErrNotFound) {
+	if _, err := db.GetWebAuthnCredential(ctx, f.rowID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("get after delete error = %v", err)
 	}
+}
+
+func TestWebAuthnCredentialCRUD(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	f := seedWebAuthnCredential(t, ctx, db)
+	verifyWebAuthnCredentialList(t, ctx, db, f)
+	verifyWebAuthnCredentialLookupAndUsage(t, ctx, db, f)
+	verifyWebAuthnCredentialDelete(t, ctx, db, f)
 }
 
 func TestWebAuthnCredentialIDIsUnique(t *testing.T) {

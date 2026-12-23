@@ -43,33 +43,39 @@ func (a *app) updateLocalImage(run *runner, cfg *config, st *state, service, sta
 	if err != nil {
 		return nil, err
 	}
-
 	if oldID == newID {
-		if _, err := a.removeTag(cfg, candidate); err != nil {
-			return nil, err
-		}
-		if oldCurrent == nil || oldCurrent.ImageID != newID {
-			if entry == nil {
-				entry = &serviceState{}
-			}
-			entry.Current = &imageState{
-				ImageID:   newID,
-				Version:   version,
-				Source:    source,
-				Tag:       stableBase(stable) + ":release-" + shortID(newID),
-				UpdatedAt: a.nowISO(),
-			}
-		}
-		if err := a.pruneTags(run, cfg, service, st, stateKeepTags(entry)); err != nil {
-			return nil, err
-		}
-		if err := saveState(run, st); err != nil {
-			return nil, err
-		}
-		run.info(fmt.Sprintf("unchanged: rebuilt image is identical (%s)", shortID(newID)), service)
-		return versionOutcome("unchanged", nullableID(oldID), newID, version), nil
+		return a.recordIdenticalLocalImage(run, cfg, st, service, stable, version, source, candidate, oldID, newID, entry, oldCurrent)
 	}
+	return a.promoteLocalImage(run, cfg, st, service, stable, version, source, candidate, oldID, newID, oldCurrent)
+}
 
+func (a *app) recordIdenticalLocalImage(run *runner, cfg *config, st *state, service, stable, version, source, candidate, oldID, newID string, entry *serviceState, oldCurrent *imageState) (*outcome, error) {
+	if _, err := a.removeTag(cfg, candidate); err != nil {
+		return nil, err
+	}
+	if oldCurrent == nil || oldCurrent.ImageID != newID {
+		if entry == nil {
+			entry = &serviceState{}
+		}
+		entry.Current = &imageState{
+			ImageID:   newID,
+			Version:   version,
+			Source:    source,
+			Tag:       stableBase(stable) + ":release-" + shortID(newID),
+			UpdatedAt: a.nowISO(),
+		}
+	}
+	if err := a.pruneTags(run, cfg, service, st, stateKeepTags(entry)); err != nil {
+		return nil, err
+	}
+	if err := saveState(run, st); err != nil {
+		return nil, err
+	}
+	run.info(fmt.Sprintf("unchanged: rebuilt image is identical (%s)", shortID(newID)), service)
+	return versionOutcome("unchanged", nullableID(oldID), newID, version), nil
+}
+
+func (a *app) promoteLocalImage(run *runner, cfg *config, st *state, service, stable, version, source, candidate, oldID, newID string, oldCurrent *imageState) (*outcome, error) {
 	newTag := stableBase(stable) + ":release-" + shortID(newID)
 	oldTag := ""
 	if oldID != "" {

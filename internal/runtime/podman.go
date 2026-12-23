@@ -55,57 +55,18 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 		return "", err
 	}
 	if status != StatusMissing {
-		currentHash, hashErr := p.containerSpecHash(ctx, spec.ContainerName)
-		if hashErr != nil {
-			return "", hashErr
-		}
-		if currentHash != specHash(spec) {
-			if _, err := p.run(ctx, time.Minute, "rm", "--force", spec.ContainerName); err != nil {
-				return "", fmt.Errorf("recreate outdated container: %w", err)
-			}
-			status = StatusMissing
-		} else if status != StatusRunning {
-			// A stable tag (for example localhost/opencode-dev:local) can be
-			// re-pointed by the image updater while a container is stopped.
-			// Recreate only stopped containers so the next cold start picks
-			// up the new image; running instances keep their old image and
-			// active sessions stay intact.
-			outdated, outdatedErr := p.stoppedContainerOutdatedImage(ctx, spec)
-			if outdatedErr != nil {
-				return "", outdatedErr
-			}
-			if outdated {
-				if _, err := p.run(ctx, time.Minute, "rm", "--force", spec.ContainerName); err != nil {
-					return "", fmt.Errorf("recreate outdated container: %w", err)
-				}
-				status = StatusMissing
-			}
+		status, err = p.reconcileContainer(ctx, spec, status)
+		if err != nil {
+			return "", err
 		}
 	}
 	if status != StatusMissing {
-		if status == StatusRunning {
-			return p.waitReady(ctx, spec)
-		}
-		if _, err := p.Start(ctx, spec.ContainerName); err != nil {
-			return "", err
-		}
-		return p.waitReady(ctx, spec)
+		return p.startExisting(ctx, spec, status)
 	}
 
-	p.pullMu.Lock()
-	ready := p.pullState[spec.Image]
-	p.pullMu.Unlock()
-	if !ready {
-		if _, err := p.run(ctx, 30*time.Second, "image", "exists", spec.Image); err != nil {
-			if _, pullErr := p.run(ctx, 5*time.Minute, "pull", spec.Image); pullErr != nil {
-				return "", fmt.Errorf("pull image: %w", pullErr)
-			}
-		}
-		p.pullMu.Lock()
-		p.pullState[spec.Image] = true
-		p.pullMu.Unlock()
+	if err := p.ensureImage(ctx, spec.Image); err != nil {
+		return "", err
 	}
-
 	if err := p.ensureVolume(ctx, spec); err != nil {
 		return "", err
 	}
@@ -113,23 +74,11 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 		return "", err
 	}
 
-	envFile, err := os.CreateTemp("", "niwari-env-*")
-	if err != nil {
-		return "", fmt.Errorf("create environment file: %w", err)
-	}
-	envPath := envFile.Name()
-	defer os.Remove(envPath)
-	envData, err := buildEnvData(spec)
+	envPath, err := writeEnvFile(spec)
 	if err != nil {
 		return "", err
 	}
-	if _, err := envFile.WriteString(envData); err != nil {
-		envFile.Close()
-		return "", fmt.Errorf("write environment file: %w", err)
-	}
-	if err := envFile.Close(); err != nil {
-		return "", fmt.Errorf("close environment file: %w", err)
-	}
+	defer os.Remove(envPath)
 
 	workdir := spec.Workdir
 	if workdir == "" {
@@ -143,6 +92,92 @@ func (p *Podman) Ensure(ctx context.Context, spec Spec) (string, error) {
 		return "", fmt.Errorf("create container: %w", err)
 	}
 	return p.waitReady(ctx, spec)
+}
+
+func (p *Podman) reconcileContainer(ctx context.Context, spec Spec, status Status) (Status, error) {
+	currentHash, err := p.containerSpecHash(ctx, spec.ContainerName)
+	if err != nil {
+		return "", err
+	}
+	if currentHash != specHash(spec) {
+		if _, err := p.run(ctx, time.Minute, "rm", "--force", spec.ContainerName); err != nil {
+			return "", fmt.Errorf("recreate outdated container: %w", err)
+		}
+		return StatusMissing, nil
+	}
+	if status == StatusRunning {
+		return status, nil
+	}
+	// A stable tag (for example localhost/opencode-dev:local) can be
+	// re-pointed by the image updater while a container is stopped.
+	// Recreate only stopped containers so the next cold start picks
+	// up the new image; running instances keep their old image and
+	// active sessions stay intact.
+	outdated, err := p.stoppedContainerOutdatedImage(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	if outdated {
+		if _, err := p.run(ctx, time.Minute, "rm", "--force", spec.ContainerName); err != nil {
+			return "", fmt.Errorf("recreate outdated container: %w", err)
+		}
+		return StatusMissing, nil
+	}
+	return status, nil
+}
+
+func (p *Podman) startExisting(ctx context.Context, spec Spec, status Status) (string, error) {
+	if status == StatusRunning {
+		return p.waitReady(ctx, spec)
+	}
+	if _, err := p.Start(ctx, spec.ContainerName); err != nil {
+		return "", err
+	}
+	return p.waitReady(ctx, spec)
+}
+
+func (p *Podman) ensureImage(ctx context.Context, image string) error {
+	p.pullMu.Lock()
+	ready := p.pullState[image]
+	p.pullMu.Unlock()
+	if ready {
+		return nil
+	}
+	if _, err := p.run(ctx, 30*time.Second, "image", "exists", image); err != nil {
+		if _, pullErr := p.run(ctx, 5*time.Minute, "pull", image); pullErr != nil {
+			return fmt.Errorf("pull image: %w", pullErr)
+		}
+	}
+	p.pullMu.Lock()
+	p.pullState[image] = true
+	p.pullMu.Unlock()
+	return nil
+}
+
+func writeEnvFile(spec Spec) (string, error) {
+	envFile, err := os.CreateTemp("", "niwari-env-*")
+	if err != nil {
+		return "", fmt.Errorf("create environment file: %w", err)
+	}
+	envPath := envFile.Name()
+	cleanup := func() {
+		_ = envFile.Close()
+		_ = os.Remove(envPath)
+	}
+	envData, err := buildEnvData(spec)
+	if err != nil {
+		cleanup()
+		return "", err
+	}
+	if _, err := envFile.WriteString(envData); err != nil {
+		cleanup()
+		return "", fmt.Errorf("write environment file: %w", err)
+	}
+	if err := envFile.Close(); err != nil {
+		_ = os.Remove(envPath)
+		return "", fmt.Errorf("close environment file: %w", err)
+	}
+	return envPath, nil
 }
 
 // createArgs builds the podman run argv for a new container. It is split out

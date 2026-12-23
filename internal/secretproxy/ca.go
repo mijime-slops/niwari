@@ -108,31 +108,56 @@ func loadOrCreateCA(stateDir string) ([]byte, *x509.Certificate, *ecdsa.PrivateK
 	_ = os.Chmod(stateDir, 0o700)
 	certPath := filepath.Join(stateDir, CAFileName)
 	keyPath := filepath.Join(stateDir, CAKeyFileName)
+	certPEM, cert, key, ok, err := loadCAFiles(certPath, keyPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if ok {
+		return certPEM, cert, key, nil
+	}
+	certPEM, keyPEM, cert, key, err := generateCA()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := writeFileAtomic(keyPath, keyPEM, 0o600); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := writeFileAtomic(certPath, certPEM, 0o644); err != nil {
+		return nil, nil, nil, err
+	}
+	return certPEM, cert, key, nil
+}
+
+func loadCAFiles(certPath, keyPath string) ([]byte, *x509.Certificate, *ecdsa.PrivateKey, bool, error) {
 	certPEM, certErr := os.ReadFile(certPath)
 	keyPEM, keyErr := os.ReadFile(keyPath)
 	if certErr == nil && keyErr == nil {
 		cert, key, err := parseCA(certPEM, keyPEM)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("load niwac CA: %w", err)
+			return nil, nil, nil, false, fmt.Errorf("load niwac CA: %w", err)
 		}
 		_ = os.Chmod(certPath, 0o644)
 		_ = os.Chmod(keyPath, 0o600)
-		return certPEM, cert, key, nil
+		return certPEM, cert, key, true, nil
 	}
 	if certErr != nil && !errors.Is(certErr, os.ErrNotExist) {
-		return nil, nil, nil, fmt.Errorf("read niwac CA certificate: %w", certErr)
+		return nil, nil, nil, false, fmt.Errorf("read niwac CA certificate: %w", certErr)
 	}
 	if keyErr != nil && !errors.Is(keyErr, os.ErrNotExist) {
-		return nil, nil, nil, fmt.Errorf("read niwac CA key: %w", keyErr)
+		return nil, nil, nil, false, fmt.Errorf("read niwac CA key: %w", keyErr)
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return nil, nil, nil, false, nil
+}
+
+func generateCA() (certPEM, keyPEM []byte, cert *x509.Certificate, key *ecdsa.PrivateKey, err error) {
+	key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("generate niwac CA key: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("generate niwac CA key: %w", err)
 	}
 	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serial, err := rand.Int(rand.Reader, serialLimit)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("generate niwac CA serial: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("generate niwac CA serial: %w", err)
 	}
 	now := time.Now()
 	tmpl := &x509.Certificate{
@@ -148,25 +173,19 @@ func loadOrCreateCA(stateDir string) ([]byte, *x509.Certificate, *ecdsa.PrivateK
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create niwac CA certificate: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("create niwac CA certificate: %w", err)
 	}
-	cert, err := x509.ParseCertificate(der)
+	cert, err = x509.ParseCertificate(der)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyDER, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("marshal niwac CA key: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("marshal niwac CA key: %w", err)
 	}
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	if err := writeFileAtomic(keyPath, keyPEM, 0o600); err != nil {
-		return nil, nil, nil, err
-	}
-	if err := writeFileAtomic(certPath, certPEM, 0o644); err != nil {
-		return nil, nil, nil, err
-	}
-	return certPEM, cert, key, nil
+	return certPEM, keyPEM, cert, key, nil
 }
 
 func parseCA(certPEM, keyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey, error) {

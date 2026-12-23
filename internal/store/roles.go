@@ -210,10 +210,7 @@ func (db *DB) SetUserRole(ctx context.Context, userID, role string) error {
 	return requireAffected(res)
 }
 
-// SaveUserAccess replaces a user's default role, additional role assignments
-// and per-user overrides atomically. The caller is responsible for the
-// "last manager" guards; this method only validates the shape of the data.
-func (db *DB) SaveUserAccess(ctx context.Context, userID, defaultRole string, roleIDs []string, overrides map[string]string) error {
+func validateUserAccess(defaultRole string, overrides map[string]string) error {
 	if defaultRole != "admin" && defaultRole != "member" {
 		return fmt.Errorf("invalid default role %q", defaultRole)
 	}
@@ -224,6 +221,53 @@ func (db *DB) SaveUserAccess(ctx context.Context, userID, defaultRole string, ro
 		if effect != "allow" && effect != "deny" {
 			return fmt.Errorf("invalid override effect %q", effect)
 		}
+	}
+	return nil
+}
+
+func ensureRolesExist(ctx context.Context, tx *sql.Tx, roleIDs []string) error {
+	for _, roleID := range roleIDs {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM roles WHERE id=?`, roleID).Scan(&exists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func replaceUserRoles(ctx context.Context, tx *sql.Tx, userID string, roleIDs []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_roles WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	for _, roleID := range roleIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO user_roles(user_id,role_id,created_at) VALUES(?,?,?)`, userID, roleID, now()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func replacePermissionOverrides(ctx context.Context, tx *sql.Tx, userID string, overrides map[string]string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM permission_overrides WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	for permission, effect := range overrides {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO permission_overrides(user_id,permission,effect,created_at) VALUES(?,?,?,?)`, userID, permission, effect, now()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SaveUserAccess replaces a user's default role, additional role assignments
+// and per-user overrides atomically. The caller is responsible for the
+// "last manager" guards; this method only validates the shape of the data.
+func (db *DB) SaveUserAccess(ctx context.Context, userID, defaultRole string, roleIDs []string, overrides map[string]string) error {
+	if err := validateUserAccess(defaultRole, overrides); err != nil {
+		return err
 	}
 	tx, err := db.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -237,30 +281,15 @@ func (db *DB) SaveUserAccess(ctx context.Context, userID, defaultRole string, ro
 	if err := requireAffected(res); err != nil {
 		return err
 	}
-	for _, roleID := range dedupeIDs(roleIDs) {
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM roles WHERE id=?`, roleID).Scan(&exists); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM user_roles WHERE user_id=?`, userID); err != nil {
+	roleIDs = dedupeIDs(roleIDs)
+	if err := ensureRolesExist(ctx, tx, roleIDs); err != nil {
 		return err
 	}
-	for _, roleID := range dedupeIDs(roleIDs) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO user_roles(user_id,role_id,created_at) VALUES(?,?,?)`, userID, roleID, now()); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM permission_overrides WHERE user_id=?`, userID); err != nil {
+	if err := replaceUserRoles(ctx, tx, userID, roleIDs); err != nil {
 		return err
 	}
-	for permission, effect := range overrides {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO permission_overrides(user_id,permission,effect,created_at) VALUES(?,?,?,?)`, userID, permission, effect, now()); err != nil {
-			return err
-		}
+	if err := replacePermissionOverrides(ctx, tx, userID, overrides); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

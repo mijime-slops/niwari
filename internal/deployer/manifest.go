@@ -150,6 +150,25 @@ func (rf rawManifest) toManifest() (*Manifest, error) {
 }
 
 func (m *Manifest) Validate() error {
+	if err := m.validateBase(); err != nil {
+		return err
+	}
+	if err := m.validateCommandsAndUnits(); err != nil {
+		return err
+	}
+	if err := m.validateRollbackAndHealth(); err != nil {
+		return err
+	}
+	if err := m.validateEnv(); err != nil {
+		return err
+	}
+	if err := m.validateSecrets(); err != nil {
+		return err
+	}
+	return m.validateEnvFile()
+}
+
+func (m *Manifest) validateBase() error {
 	if !serviceNamePattern.MatchString(m.Name) {
 		return fmt.Errorf("name %q must match %s", m.Name, serviceNamePattern.String())
 	}
@@ -162,6 +181,10 @@ func (m *Manifest) Validate() error {
 	if !ValidBranchSyntax(m.TargetBranch) {
 		return fmt.Errorf("target_branch %q is not a valid branch name", m.TargetBranch)
 	}
+	return nil
+}
+
+func (m *Manifest) validateCommandsAndUnits() error {
 	if len(m.Build) == 0 {
 		return fmt.Errorf("build command is required")
 	}
@@ -188,21 +211,15 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("operation %q must be restart, start, stop or status", action)
 		}
 	}
+	return nil
+}
+
+func (m *Manifest) validateRollbackAndHealth() error {
 	if m.Rollback != "git" {
 		return fmt.Errorf("rollback must be \"git\"")
 	}
-	if m.HealthURL == "" {
-		return fmt.Errorf("health_url is required")
-	}
-	u, err := url.Parse(m.HealthURL)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("health_url must be an absolute http or https URL")
-	}
-	if u.User != nil {
-		return fmt.Errorf("health_url must not contain credentials")
-	}
-	if strings.ContainsAny(m.HealthURL, "\r\n") {
-		return fmt.Errorf("health_url is invalid")
+	if err := validateHealthURL(m.HealthURL); err != nil {
+		return err
 	}
 	if m.HealthMethod != "GET" && m.HealthMethod != "HEAD" {
 		return fmt.Errorf("health_method must be GET or HEAD")
@@ -216,6 +233,27 @@ func (m *Manifest) Validate() error {
 	if m.RestartTimeout > 10*time.Minute {
 		return fmt.Errorf("restart_timeout is too long")
 	}
+	return nil
+}
+
+func validateHealthURL(raw string) error {
+	if raw == "" {
+		return fmt.Errorf("health_url is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("health_url must be an absolute http or https URL")
+	}
+	if u.User != nil {
+		return fmt.Errorf("health_url must not contain credentials")
+	}
+	if strings.ContainsAny(raw, "\r\n") {
+		return fmt.Errorf("health_url is invalid")
+	}
+	return nil
+}
+
+func (m *Manifest) validateEnv() error {
 	for key, value := range m.Env {
 		if !envNamePattern.MatchString(key) {
 			return fmt.Errorf("env key %q is invalid", key)
@@ -224,6 +262,10 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("env value for %s must be a single line", key)
 		}
 	}
+	return nil
+}
+
+func (m *Manifest) validateSecrets() error {
 	seenEnv := make(map[string]bool)
 	for _, ref := range m.Secrets {
 		if !envNamePattern.MatchString(ref.Env) {
@@ -240,6 +282,10 @@ func (m *Manifest) Validate() error {
 		}
 		seenEnv[ref.Env] = true
 	}
+	return nil
+}
+
+func (m *Manifest) validateEnvFile() error {
 	if len(m.Secrets) > 0 && m.EnvFile == "" {
 		return fmt.Errorf("env_file is required when secret references are declared")
 	}

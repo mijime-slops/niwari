@@ -8,52 +8,74 @@ import (
 )
 
 func (e *Engine) prepareDeploy(job *Job, m *Manifest) (string, string, error) {
+	prev, err := e.validateDeployRepository(m)
+	if err != nil {
+		return "", "", err
+	}
+	source, fastForward, err := e.resolveDeployBranch(job, m, prev)
+	if err != nil {
+		return "", "", err
+	}
+	timeout := 60 * time.Second
+	if fastForward {
+		return e.deployFastForward(job, m, prev, source, timeout)
+	}
+	return e.deployMerge(job, m, prev, source, timeout)
+}
+
+func (e *Engine) validateDeployRepository(m *Manifest) (string, error) {
 	info, err := os.Stat(m.Repo)
 	if err != nil || !info.IsDir() {
-		return "", "", fmt.Errorf("repository %s is not accessible", m.Repo)
+		return "", fmt.Errorf("repository %s is not accessible", m.Repo)
 	}
 	out, code, err := e.gitCapture(m.Repo, 10*time.Second, "rev-parse", "--is-inside-work-tree")
 	if err != nil || code != 0 || out != "true" {
-		return "", "", fmt.Errorf("repository %s is not a git work tree", m.Repo)
+		return "", fmt.Errorf("repository %s is not a git work tree", m.Repo)
 	}
 	prev := e.gitHead(m.Repo)
 	if !commitPattern.MatchString(prev) {
-		return "", "", fmt.Errorf("cannot resolve current HEAD commit")
+		return "", fmt.Errorf("cannot resolve current HEAD commit")
 	}
 	if err := e.checkRepoCleanOnBranch(m); err != nil {
-		return "", "", err
+		return "", err
 	}
+	return prev, nil
+}
+
+func (e *Engine) resolveDeployBranch(job *Job, m *Manifest, prev string) (string, bool, error) {
 	if _, code, err := e.gitCapture(m.Repo, 10*time.Second, "check-ref-format", "--branch", job.Branch); err != nil || code != 0 {
-		return "", "", fmt.Errorf("branch name %q is not accepted by git", job.Branch)
+		return "", false, fmt.Errorf("branch name %q is not accepted by git", job.Branch)
 	}
 	source, code, err := e.gitCapture(m.Repo, 10*time.Second, "rev-parse", "--verify", "--quiet", "refs/heads/"+job.Branch+"^{commit}")
 	if err != nil || code != 0 || !commitPattern.MatchString(source) {
-		return "", "", fmt.Errorf("branch %q does not exist", job.Branch)
+		return "", false, fmt.Errorf("branch %q does not exist", job.Branch)
 	}
 	_, code, err = e.gitCapture(m.Repo, 30*time.Second, "merge-base", "--is-ancestor", prev, source)
 	if code != 0 && code != 1 {
-		return "", "", fmt.Errorf("cannot check merge ancestry: %w", err)
+		return "", false, fmt.Errorf("cannot check merge ancestry: %w", err)
 	}
-	fastForward := code == 0
-	timeout := 60 * time.Second
-	if fastForward {
-		e.logf(job.ID, "fast-forward merge %s (%s) into %s", job.Branch, shortCommit(source), m.TargetBranch)
-		if _, err := e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--ff-only", "--no-edit", source}, "git merge"); err != nil {
-			if e.mergeInProgress(m.Repo) {
-				_, _ = e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--abort"}, "git merge --abort")
-			}
-			if head := e.gitHead(m.Repo); head != prev && commitPattern.MatchString(prev) {
-				_ = e.performGitReset(job.ID, m.Repo, prev)
-			}
-			return "", "", err
-		}
-		head := e.gitHead(m.Repo)
-		if head != source {
-			return "", "", fmt.Errorf("merge produced unexpected commit %s (wanted %s)", shortCommit(head), shortCommit(source))
-		}
-		return prev, head, nil
-	}
+	return source, code == 0, nil
+}
 
+func (e *Engine) deployFastForward(job *Job, m *Manifest, prev, source string, timeout time.Duration) (string, string, error) {
+	e.logf(job.ID, "fast-forward merge %s (%s) into %s", job.Branch, shortCommit(source), m.TargetBranch)
+	if _, err := e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--ff-only", "--no-edit", source}, "git merge"); err != nil {
+		if e.mergeInProgress(m.Repo) {
+			_, _ = e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--abort"}, "git merge --abort")
+		}
+		if head := e.gitHead(m.Repo); head != prev && commitPattern.MatchString(prev) {
+			_ = e.performGitReset(job.ID, m.Repo, prev)
+		}
+		return "", "", err
+	}
+	head := e.gitHead(m.Repo)
+	if head != source {
+		return "", "", fmt.Errorf("merge produced unexpected commit %s (wanted %s)", shortCommit(head), shortCommit(source))
+	}
+	return prev, head, nil
+}
+
+func (e *Engine) deployMerge(job *Job, m *Manifest, prev, source string, timeout time.Duration) (string, string, error) {
 	e.logf(job.ID, "merge %s (%s) into %s", job.Branch, shortCommit(source), m.TargetBranch)
 	if _, err := e.runCommand(job.ID, m.Repo, e.gitEnv(), timeout, []string{"git", "merge", "--no-edit", source}, "git merge"); err != nil {
 		return "", "", e.handleMergeFailure(job, m.Repo, prev, err)
