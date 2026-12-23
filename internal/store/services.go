@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 )
 
@@ -37,12 +35,10 @@ func (db *DB) GetService(ctx context.Context, id string) (Service, error) {
 }
 
 func scanService(row rowScanner) (Service, error) {
-	var s Service
 	var enabled int
-	err := row.Scan(&s.ID, &s.Name, &s.Image, &s.Port, &s.IdleTimeoutSecond, &enabled, &s.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return s, ErrNotFound
-	}
+	s, err := scanOne(row, func(s *Service) []any {
+		return []any{&s.ID, &s.Name, &s.Image, &s.Port, &s.IdleTimeoutSecond, &enabled, &s.CreatedAt}
+	})
 	if err != nil {
 		return s, err
 	}

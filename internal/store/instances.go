@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 )
 
@@ -42,15 +40,9 @@ func (db *DB) GetInstanceByUserService(ctx context.Context, userID, serviceID st
 const instanceSelect = `SELECT id,user_id,service_id,container_name,volume_name,network_name,backend_password_enc,state,last_activity_at,stopped_at,created_at,updated_at FROM instances`
 
 func (db *DB) scanInstance(row rowScanner) (Instance, error) {
-	var i Instance
-	err := row.Scan(&i.ID, &i.UserID, &i.ServiceID, &i.ContainerName, &i.VolumeName, &i.NetworkName, &i.BackendPasswordEnc, &i.State, &i.LastActivityAt, &i.StoppedAt, &i.CreatedAt, &i.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return i, ErrNotFound
-	}
-	if err != nil {
-		return i, err
-	}
-	return i, nil
+	return scanOne(row, func(i *Instance) []any {
+		return []any{&i.ID, &i.UserID, &i.ServiceID, &i.ContainerName, &i.VolumeName, &i.NetworkName, &i.BackendPasswordEnc, &i.State, &i.LastActivityAt, &i.StoppedAt, &i.CreatedAt, &i.UpdatedAt}
+	})
 }
 
 func (db *DB) ListInstances(ctx context.Context, state string) ([]Instance, error) {
@@ -103,15 +95,9 @@ func (db *DB) GetInstanceView(ctx context.Context, id string) (InstanceView, err
 }
 
 func scanInstanceView(row rowScanner) (InstanceView, error) {
-	var v InstanceView
-	err := row.Scan(&v.ID, &v.UserID, &v.ServiceID, &v.ContainerName, &v.VolumeName, &v.NetworkName, &v.BackendPasswordEnc, &v.State, &v.LastActivityAt, &v.StoppedAt, &v.CreatedAt, &v.UpdatedAt, &v.Username, &v.Service)
-	if errors.Is(err, sql.ErrNoRows) {
-		return v, ErrNotFound
-	}
-	if err != nil {
-		return v, err
-	}
-	return v, nil
+	return scanOne(row, func(v *InstanceView) []any {
+		return []any{&v.ID, &v.UserID, &v.ServiceID, &v.ContainerName, &v.VolumeName, &v.NetworkName, &v.BackendPasswordEnc, &v.State, &v.LastActivityAt, &v.StoppedAt, &v.CreatedAt, &v.UpdatedAt, &v.Username, &v.Service}
+	})
 }
 
 func (db *DB) ListInstanceViews(ctx context.Context) ([]InstanceView, error) {

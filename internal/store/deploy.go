@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 )
 
@@ -67,16 +65,10 @@ LEFT JOIN users d ON d.id=r.decided_by`
 }
 
 func (db *DB) scanDeployRequest(row rowScanner) (DeployRequest, error) {
-	var req DeployRequest
-	err := row.Scan(&req.ID, &req.RequesterID, &req.RequesterName, &req.Service, &req.Branch,
-		&req.Reason, &req.Status, &req.JobID, &req.DecidedBy, &req.DecidedByName, &req.DecidedAt, &req.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return req, ErrNotFound
-	}
-	if err != nil {
-		return req, err
-	}
-	return req, nil
+	return scanOne(row, func(req *DeployRequest) []any {
+		return []any{&req.ID, &req.RequesterID, &req.RequesterName, &req.Service, &req.Branch,
+			&req.Reason, &req.Status, &req.JobID, &req.DecidedBy, &req.DecidedByName, &req.DecidedAt, &req.CreatedAt}
+	})
 }
 
 // ClaimDeployRequest atomically moves a pending request to approving before

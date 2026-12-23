@@ -56,12 +56,10 @@ func (db *DB) SetUserDefaultRoot(ctx context.Context, userID, service string) er
 }
 
 func (db *DB) scanUser(row rowScanner) (User, error) {
-	var u User
 	var mustChange int
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &mustChange, &u.DefaultRoot, &u.CreatedAt, &u.LastLoginAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return u, ErrNotFound
-	}
+	u, err := scanOne(row, func(u *User) []any {
+		return []any{&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &mustChange, &u.DefaultRoot, &u.CreatedAt, &u.LastLoginAt}
+	})
 	if err != nil {
 		return u, err
 	}

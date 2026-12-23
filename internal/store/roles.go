@@ -42,13 +42,11 @@ func dedupeIDs(ids []string) []string {
 const roleSelect = `SELECT id,name,description,builtin,permissions,created_at,updated_at FROM roles`
 
 func scanRole(row rowScanner) (Role, error) {
-	var role Role
 	var builtin int
 	var permissions string
-	err := row.Scan(&role.ID, &role.Name, &role.Description, &builtin, &permissions, &role.CreatedAt, &role.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return role, ErrNotFound
-	}
+	role, err := scanOne(row, func(role *Role) []any {
+		return []any{&role.ID, &role.Name, &role.Description, &builtin, &permissions, &role.CreatedAt, &role.UpdatedAt}
+	})
 	if err != nil {
 		return role, err
 	}

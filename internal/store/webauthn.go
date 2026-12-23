@@ -11,12 +11,10 @@ import (
 const webAuthnCredentialSelect = `SELECT id,user_id,credential_id,public_key,attestation_type,transports,flags,sign_count,display_name,created_at,last_used_at FROM webauthn_credentials`
 
 func scanWebAuthnCredential(row rowScanner) (WebAuthnCredential, error) {
-	var c WebAuthnCredential
 	var transports string
-	err := row.Scan(&c.ID, &c.UserID, &c.CredentialID, &c.PublicKey, &c.AttestationType, &transports, &c.Flags, &c.SignCount, &c.DisplayName, &c.CreatedAt, &c.LastUsedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return c, ErrNotFound
-	}
+	c, err := scanOne(row, func(c *WebAuthnCredential) []any {
+		return []any{&c.ID, &c.UserID, &c.CredentialID, &c.PublicKey, &c.AttestationType, &transports, &c.Flags, &c.SignCount, &c.DisplayName, &c.CreatedAt, &c.LastUsedAt}
+	})
 	if err != nil {
 		return c, err
 	}

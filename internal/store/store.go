@@ -92,6 +92,19 @@ func (db *DB) Close() error { return db.conn.Close() }
 
 type rowScanner interface{ Scan(...any) error }
 
+// scanOne scans a single row into T and translates sql.ErrNoRows to
+// ErrNotFound, returning the zero value with any error.
+func scanOne[T any](row rowScanner, dest func(*T) []any) (T, error) {
+	var item T
+	if err := row.Scan(dest(&item)...); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return item, ErrNotFound
+		}
+		return item, err
+	}
+	return item, nil
+}
+
 func isUnique(err error) bool {
 	return err != nil && (strings.Contains(err.Error(), "UNIQUE constraint failed") || strings.Contains(err.Error(), "constraint failed"))
 }
