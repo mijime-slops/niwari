@@ -450,185 +450,49 @@ func ParseServices(data []byte, defaultIdle time.Duration, baseDir string) ([]Se
 }
 
 func normalizeService(entry serviceEntry, defaultIdle time.Duration, baseDir string) (ServiceDef, error) {
-	name := strings.TrimSpace(entry.Name)
-	if !serviceNamePattern.MatchString(name) {
-		return ServiceDef{}, fmt.Errorf("name %q must match %s", entry.Name, serviceNamePattern.String())
-	}
-	path := strings.TrimSpace(entry.Path)
-	if path == "" {
-		return ServiceDef{}, fmt.Errorf("path is required (\"/\" or \"/prefix/\")")
-	}
-	if path != "/" && !servicePathPattern.MatchString(path) {
-		return ServiceDef{}, fmt.Errorf("path %q must be \"/\" or look like \"/prefix/\"", path)
-	}
-	kind := strings.TrimSpace(entry.Kind)
-	if kind == "" {
-		kind = ServiceKindContainer
-	}
-	if kind != ServiceKindContainer && kind != ServiceKindProxy {
-		return ServiceDef{}, fmt.Errorf("kind must be %q or %q", ServiceKindContainer, ServiceKindProxy)
-	}
-	roles, err := normalizeRoles(entry.Roles)
+	name, path, kind, roles, err := normalizeServiceIdentity(entry)
 	if err != nil {
 		return ServiceDef{}, err
 	}
 	if kind == ServiceKindProxy {
 		return normalizeProxyService(entry, name, path, roles)
 	}
-	auth := strings.TrimSpace(entry.Auth)
-	if auth == "" {
-		auth = ServiceAuthBasic
+	auth, idle, err := normalizeContainerAuth(entry, path, defaultIdle)
+	if err != nil {
+		return ServiceDef{}, err
 	}
-	if auth != ServiceAuthBasic && auth != ServiceAuthToken {
-		return ServiceDef{}, fmt.Errorf("auth must be %q or %q", ServiceAuthBasic, ServiceAuthToken)
-	}
-	if path == "/" && auth != ServiceAuthBasic {
-		return ServiceDef{}, fmt.Errorf("root services must use auth = %q", ServiceAuthBasic)
-	}
-	image := strings.TrimSpace(entry.Image)
-	if image == "" || strings.ContainsAny(image, " \t\r\n") {
-		return ServiceDef{}, fmt.Errorf("image is required")
-	}
-	if entry.Port <= 0 || entry.Port > 65535 {
-		return ServiceDef{}, fmt.Errorf("port must be between 1 and 65535")
-	}
-	idle := defaultIdle
-	if strings.TrimSpace(entry.IdleTimeout) != "" {
-		parsed, err := time.ParseDuration(entry.IdleTimeout)
-		if err != nil {
-			return ServiceDef{}, fmt.Errorf("idle_timeout: %w", err)
-		}
-		idle = parsed
-	}
-	health := ServiceDef{
-		HealthMethod: "GET",
-		HealthPath:   "/api/info",
-		HealthAuth:   true,
-	}
-	if auth == ServiceAuthToken {
-		health = ServiceDef{HealthMethod: "HEAD", HealthPath: "/manifest.webmanifest", HealthAuth: false}
-	}
-	if entry.Health != nil {
-		if strings.TrimSpace(entry.Health.Path) == "" || !strings.HasPrefix(entry.Health.Path, "/") {
-			return ServiceDef{}, fmt.Errorf("health.path must start with \"/\"")
-		}
-		health.HealthPath = entry.Health.Path
-		if strings.TrimSpace(entry.Health.Method) != "" {
-			health.HealthMethod = strings.ToUpper(strings.TrimSpace(entry.Health.Method))
-		}
-		if entry.Health.Auth != nil {
-			health.HealthAuth = *entry.Health.Auth
-		}
-	} else if auth == ServiceAuthToken {
-		return ServiceDef{}, fmt.Errorf("token services must declare health (dsh uses HEAD /manifest.webmanifest)")
-	}
-	switch health.HealthMethod {
-	case "GET", "HEAD", "POST":
-	default:
-		return ServiceDef{}, fmt.Errorf("health.method must be GET, HEAD or POST")
+	health, err := normalizeServiceHealth(entry, auth)
+	if err != nil {
+		return ServiceDef{}, err
 	}
 	enabled := true
 	if entry.Enabled != nil {
 		enabled = *entry.Enabled
 	}
-	title := strings.TrimSpace(entry.Title)
-	if title == "" {
-		title = name
+	title, tokenPattern, cookiePrefix, err := normalizeServiceDisplay(entry, name, auth)
+	if err != nil {
+		return ServiceDef{}, err
 	}
-	tokenPattern := strings.TrimSpace(entry.TokenPattern)
-	if tokenPattern == "" {
-		tokenPattern = DefaultTokenPattern
+	if err := validateServiceEnv(entry); err != nil {
+		return ServiceDef{}, err
 	}
-	if _, err := regexp.Compile(tokenPattern); err != nil {
-		return ServiceDef{}, fmt.Errorf("token_pattern: %w", err)
-	}
-	if auth != ServiceAuthToken && strings.TrimSpace(entry.TokenPattern) != "" {
-		return ServiceDef{}, fmt.Errorf("token_pattern only applies to auth = %q", ServiceAuthToken)
-	}
-	cookiePrefix := strings.TrimSpace(entry.CookiePrefix)
-	if cookiePrefix != "" && !cookiePrefixPattern.MatchString(cookiePrefix) {
-		return ServiceDef{}, fmt.Errorf("auth_cookie_prefix %q must match %s", entry.CookiePrefix, cookiePrefixPattern.String())
-	}
-	if len(entry.Command) > 0 {
-		for _, arg := range entry.Command {
-			if strings.TrimSpace(arg) == "" {
-				return ServiceDef{}, fmt.Errorf("command must not contain empty arguments")
-			}
-		}
-	}
-	for key, value := range entry.Env {
-		if !envNamePattern.MatchString(key) {
-			return ServiceDef{}, fmt.Errorf("env key %q is not a valid variable name", key)
-		}
-		if strings.ContainsAny(value, "\r\n") || strings.ContainsAny(key, "\r\n") {
-			return ServiceDef{}, fmt.Errorf("env %q must not contain line breaks", key)
-		}
-	}
-	for _, name := range entry.SecretEnv {
-		if !envNamePattern.MatchString(name) {
-			return ServiceDef{}, fmt.Errorf("secret_env %q is not a valid variable name", name)
-		}
-		if _, ok := entry.Env[name]; !ok {
-			return ServiceDef{}, fmt.Errorf("secret_env %q is not defined in env", name)
-		}
-	}
-	mounts := make([]MountDef, 0, len(entry.Mounts))
-	seenMounts := make(map[string]bool, len(entry.Mounts))
-	for i, mount := range entry.Mounts {
-		host := strings.TrimSpace(mount.Host)
-		target := strings.TrimSpace(mount.Target)
-		if host == "" || target == "" {
-			return ServiceDef{}, fmt.Errorf("mount #%d needs host and target", i+1)
-		}
-		if !filepath.IsAbs(host) || !filepath.IsAbs(target) {
-			return ServiceDef{}, fmt.Errorf("mount #%d host and target must be absolute paths", i+1)
-		}
-		if target == "/data" || target == "/mnt/shared" {
-			return ServiceDef{}, fmt.Errorf("mount #%d target %s is reserved for the instance volume", i+1, target)
-		}
-		if seenMounts[target] {
-			return ServiceDef{}, fmt.Errorf("mount #%d target %s is declared twice", i+1, target)
-		}
-		info, err := os.Stat(host)
-		if err != nil || !info.IsDir() {
-			return ServiceDef{}, fmt.Errorf("mount #%d host %s is not an existing directory", i+1, host)
-		}
-		seenMounts[target] = true
-		mounts = append(mounts, MountDef{Host: host, Target: target})
+	mounts, err := normalizeMounts(entry.Mounts)
+	if err != nil {
+		return ServiceDef{}, err
 	}
 	workdir := strings.TrimSpace(entry.Workdir)
 	if workdir != "" && !strings.HasPrefix(workdir, "/") {
 		return ServiceDef{}, fmt.Errorf("workdir must be an absolute container path")
 	}
-	configFiles := make([]ConfigFileDef, 0, len(entry.ConfigFiles))
-	for i, file := range entry.ConfigFiles {
-		target := strings.TrimSpace(file.Target)
-		if !strings.HasPrefix(target, "/") {
-			return ServiceDef{}, fmt.Errorf("config_file #%d target must be an absolute container path", i+1)
-		}
-		hasTemplate := strings.TrimSpace(file.Template) != ""
-		hasContent := strings.TrimSpace(file.Content) != ""
-		if hasTemplate == hasContent {
-			return ServiceDef{}, fmt.Errorf("config_file #%d needs exactly one of template or content", i+1)
-		}
-		resolved := ConfigFileDef{Target: target, Template: strings.TrimSpace(file.Template), Content: file.Content}
-		if hasTemplate {
-			p := resolved.Template
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(baseDir, p)
-			}
-			if _, err := os.Stat(p); err != nil {
-				return ServiceDef{}, fmt.Errorf("config_file #%d template: %w", i+1, err)
-			}
-			resolved.templatePath = p
-		}
-		configFiles = append(configFiles, resolved)
+	configFiles, err := normalizeConfigFiles(entry.ConfigFiles, baseDir)
+	if err != nil {
+		return ServiceDef{}, err
 	}
 	return ServiceDef{
 		Name: name, Title: title, Description: strings.TrimSpace(entry.Description),
-		Image: image, Port: entry.Port, Path: path, Aliases: entry.Aliases,
+		Image: strings.TrimSpace(entry.Image), Port: entry.Port, Path: path, Aliases: entry.Aliases,
 		Auth: auth, IdleTimeout: idle,
-		HealthMethod: health.HealthMethod, HealthPath: health.HealthPath, HealthAuth: health.HealthAuth,
+		HealthMethod: health.method, HealthPath: health.path, HealthAuth: health.auth,
 		Enabled:          enabled,
 		Kind:             ServiceKindContainer,
 		Roles:            roles,
@@ -644,6 +508,199 @@ func normalizeService(entry serviceEntry, defaultIdle time.Duration, baseDir str
 		Mounts:           mounts,
 		TmpExec:          entry.TmpExec,
 	}, nil
+}
+
+func normalizeServiceIdentity(entry serviceEntry) (name, path, kind string, roles []string, err error) {
+	name = strings.TrimSpace(entry.Name)
+	if !serviceNamePattern.MatchString(name) {
+		return "", "", "", nil, fmt.Errorf("name %q must match %s", entry.Name, serviceNamePattern.String())
+	}
+	path = strings.TrimSpace(entry.Path)
+	if path == "" {
+		return "", "", "", nil, fmt.Errorf("path is required (\"/\" or \"/prefix/\")")
+	}
+	if path != "/" && !servicePathPattern.MatchString(path) {
+		return "", "", "", nil, fmt.Errorf("path %q must be \"/\" or look like \"/prefix/\"", path)
+	}
+	kind = strings.TrimSpace(entry.Kind)
+	if kind == "" {
+		kind = ServiceKindContainer
+	}
+	if kind != ServiceKindContainer && kind != ServiceKindProxy {
+		return "", "", "", nil, fmt.Errorf("kind must be %q or %q", ServiceKindContainer, ServiceKindProxy)
+	}
+	roles, err = normalizeRoles(entry.Roles)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	return name, path, kind, roles, nil
+}
+
+func normalizeContainerAuth(entry serviceEntry, path string, defaultIdle time.Duration) (string, time.Duration, error) {
+	auth := strings.TrimSpace(entry.Auth)
+	if auth == "" {
+		auth = ServiceAuthBasic
+	}
+	if auth != ServiceAuthBasic && auth != ServiceAuthToken {
+		return "", 0, fmt.Errorf("auth must be %q or %q", ServiceAuthBasic, ServiceAuthToken)
+	}
+	if path == "/" && auth != ServiceAuthBasic {
+		return "", 0, fmt.Errorf("root services must use auth = %q", ServiceAuthBasic)
+	}
+	image := strings.TrimSpace(entry.Image)
+	if image == "" || strings.ContainsAny(image, " \t\r\n") {
+		return "", 0, fmt.Errorf("image is required")
+	}
+	if entry.Port <= 0 || entry.Port > 65535 {
+		return "", 0, fmt.Errorf("port must be between 1 and 65535")
+	}
+	idle := defaultIdle
+	if strings.TrimSpace(entry.IdleTimeout) != "" {
+		parsed, err := time.ParseDuration(entry.IdleTimeout)
+		if err != nil {
+			return "", 0, fmt.Errorf("idle_timeout: %w", err)
+		}
+		idle = parsed
+	}
+	return auth, idle, nil
+}
+
+type healthSettings struct {
+	method string
+	path   string
+	auth   bool
+}
+
+func normalizeServiceHealth(entry serviceEntry, auth string) (healthSettings, error) {
+	health := healthSettings{method: "GET", path: "/api/info", auth: true}
+	if auth == ServiceAuthToken {
+		health = healthSettings{method: "HEAD", path: "/manifest.webmanifest", auth: false}
+	}
+	if entry.Health != nil {
+		if strings.TrimSpace(entry.Health.Path) == "" || !strings.HasPrefix(entry.Health.Path, "/") {
+			return healthSettings{}, fmt.Errorf("health.path must start with \"/\"")
+		}
+		health.path = entry.Health.Path
+		if strings.TrimSpace(entry.Health.Method) != "" {
+			health.method = strings.ToUpper(strings.TrimSpace(entry.Health.Method))
+		}
+		if entry.Health.Auth != nil {
+			health.auth = *entry.Health.Auth
+		}
+	} else if auth == ServiceAuthToken {
+		return healthSettings{}, fmt.Errorf("token services must declare health (dsh uses HEAD /manifest.webmanifest)")
+	}
+	switch health.method {
+	case "GET", "HEAD", "POST":
+	default:
+		return healthSettings{}, fmt.Errorf("health.method must be GET, HEAD or POST")
+	}
+	return health, nil
+}
+
+func normalizeServiceDisplay(entry serviceEntry, name, auth string) (title, tokenPattern, cookiePrefix string, err error) {
+	title = strings.TrimSpace(entry.Title)
+	if title == "" {
+		title = name
+	}
+	tokenPattern = strings.TrimSpace(entry.TokenPattern)
+	if tokenPattern == "" {
+		tokenPattern = DefaultTokenPattern
+	}
+	if _, err := regexp.Compile(tokenPattern); err != nil {
+		return "", "", "", fmt.Errorf("token_pattern: %w", err)
+	}
+	if auth != ServiceAuthToken && strings.TrimSpace(entry.TokenPattern) != "" {
+		return "", "", "", fmt.Errorf("token_pattern only applies to auth = %q", ServiceAuthToken)
+	}
+	cookiePrefix = strings.TrimSpace(entry.CookiePrefix)
+	if cookiePrefix != "" && !cookiePrefixPattern.MatchString(cookiePrefix) {
+		return "", "", "", fmt.Errorf("auth_cookie_prefix %q must match %s", entry.CookiePrefix, cookiePrefixPattern.String())
+	}
+	return title, tokenPattern, cookiePrefix, nil
+}
+
+func validateServiceEnv(entry serviceEntry) error {
+	if len(entry.Command) > 0 {
+		for _, arg := range entry.Command {
+			if strings.TrimSpace(arg) == "" {
+				return fmt.Errorf("command must not contain empty arguments")
+			}
+		}
+	}
+	for key, value := range entry.Env {
+		if !envNamePattern.MatchString(key) {
+			return fmt.Errorf("env key %q is not a valid variable name", key)
+		}
+		if strings.ContainsAny(value, "\r\n") || strings.ContainsAny(key, "\r\n") {
+			return fmt.Errorf("env %q must not contain line breaks", key)
+		}
+	}
+	for _, name := range entry.SecretEnv {
+		if !envNamePattern.MatchString(name) {
+			return fmt.Errorf("secret_env %q is not a valid variable name", name)
+		}
+		if _, ok := entry.Env[name]; !ok {
+			return fmt.Errorf("secret_env %q is not defined in env", name)
+		}
+	}
+	return nil
+}
+
+func normalizeMounts(entries []MountDef) ([]MountDef, error) {
+	mounts := make([]MountDef, 0, len(entries))
+	seenMounts := make(map[string]bool, len(entries))
+	for i, mount := range entries {
+		host := strings.TrimSpace(mount.Host)
+		target := strings.TrimSpace(mount.Target)
+		if host == "" || target == "" {
+			return nil, fmt.Errorf("mount #%d needs host and target", i+1)
+		}
+		if !filepath.IsAbs(host) || !filepath.IsAbs(target) {
+			return nil, fmt.Errorf("mount #%d host and target must be absolute paths", i+1)
+		}
+		if target == "/data" || target == "/mnt/shared" {
+			return nil, fmt.Errorf("mount #%d target %s is reserved for the instance volume", i+1, target)
+		}
+		if seenMounts[target] {
+			return nil, fmt.Errorf("mount #%d target %s is declared twice", i+1, target)
+		}
+		info, err := os.Stat(host)
+		if err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("mount #%d host %s is not an existing directory", i+1, host)
+		}
+		seenMounts[target] = true
+		mounts = append(mounts, MountDef{Host: host, Target: target})
+	}
+	return mounts, nil
+}
+
+func normalizeConfigFiles(entries []ConfigFileDef, baseDir string) ([]ConfigFileDef, error) {
+	configFiles := make([]ConfigFileDef, 0, len(entries))
+	for i, file := range entries {
+		target := strings.TrimSpace(file.Target)
+		if !strings.HasPrefix(target, "/") {
+			return nil, fmt.Errorf("config_file #%d target must be an absolute container path", i+1)
+		}
+		hasTemplate := strings.TrimSpace(file.Template) != ""
+		hasContent := strings.TrimSpace(file.Content) != ""
+		if hasTemplate == hasContent {
+			return nil, fmt.Errorf("config_file #%d needs exactly one of template or content", i+1)
+		}
+		resolved := ConfigFileDef{Target: target, Template: strings.TrimSpace(file.Template), Content: file.Content}
+		if hasTemplate {
+			p := resolved.Template
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(baseDir, p)
+			}
+			if _, err := os.Stat(p); err != nil {
+				return nil, fmt.Errorf("config_file #%d template: %w", i+1, err)
+			}
+			resolved.templatePath = p
+		}
+		configFiles = append(configFiles, resolved)
+	}
+	return configFiles, nil
 }
 
 // normalizeRoles validates the role list that may open a service. An empty
