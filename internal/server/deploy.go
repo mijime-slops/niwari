@@ -173,24 +173,22 @@ func (s *Server) fillDeployPage(r *http.Request, data *viewData, admin bool) {
 	}
 }
 
-func (s *Server) handleHomeDeployPage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) renderDeployPage(w http.ResponseWriter, r *http.Request, admin bool) {
 	session := sessionFrom(r)
 	data := s.viewDataFor(r, session)
 	if flash := s.deployFlash(r); flash != "" {
 		data.Flash = flash
 	}
-	s.fillDeployPage(r, &data, false)
+	s.fillDeployPage(r, &data, admin)
 	s.render(w, r, http.StatusOK, "deploy.html", data)
 }
 
+func (s *Server) handleHomeDeployPage(w http.ResponseWriter, r *http.Request) {
+	s.renderDeployPage(w, r, false)
+}
+
 func (s *Server) handleAdminDeployPage(w http.ResponseWriter, r *http.Request) {
-	session := sessionFrom(r)
-	data := s.viewDataFor(r, session)
-	if flash := s.deployFlash(r); flash != "" {
-		data.Flash = flash
-	}
-	s.fillDeployPage(r, &data, true)
-	s.render(w, r, http.StatusOK, "deploy.html", data)
+	s.renderDeployPage(w, r, true)
 }
 
 func (s *Server) handleDeployJobPage(w http.ResponseWriter, r *http.Request) {

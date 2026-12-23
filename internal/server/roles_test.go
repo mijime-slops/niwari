@@ -192,10 +192,11 @@ func TestPermissionEditorsUseCompactExceptionAndAccordionLayout(t *testing.T) {
 	if got := strings.Count(detail, `name="override.`); got != len(perms.Catalog()) {
 		t.Fatalf("user permission chips = %d, want %d", got, len(perms.Catalog()))
 	}
-	if !strings.Contains(detail, `class="perm-chip is-allow is-override" data-perm-chip`) ||
-		!strings.Contains(detail, `data-permission="`+perms.LogsView+`"`) ||
-		!strings.Contains(detail, `class="perm-chip is-deny is-override" data-perm-chip`) ||
-		!strings.Contains(detail, `data-permission="`+perms.UserRead+`"`) {
+	if !containsAll(detail,
+		`class="perm-chip is-allow is-override" data-perm-chip`,
+		`data-permission="`+perms.LogsView+`"`,
+		`class="perm-chip is-deny is-override" data-perm-chip`,
+		`data-permission="`+perms.UserRead+`"`) {
 		t.Fatalf("existing overrides are not shown on their chips: %s", detail)
 	}
 	if !strings.Contains(detail, `class="perm-chip is-allow is-inherited" data-perm-chip`) ||
@@ -267,16 +268,18 @@ func TestPermissionAndOverrideChipsExposeToggleState(t *testing.T) {
 		perms.UserRead: "deny",
 	})
 	_, detail := doRequest(t, admin, http.MethodGet, e.server.URL+"/niwari/admin/users/"+memberID, nil)
-	if !strings.Contains(detail, `class="perm-chip is-allow is-override" data-perm-chip`) ||
-		!strings.Contains(detail, `data-permission="`+perms.LogsView+`"`) ||
-		!strings.Contains(detail, `class="perm-toggle" data-perm-chip-toggle aria-pressed="true"`) ||
-		!strings.Contains(detail, `name="override.`+perms.LogsView+`" value="allow"`) {
+	if !containsAll(detail,
+		`class="perm-chip is-allow is-override" data-perm-chip`,
+		`data-permission="`+perms.LogsView+`"`,
+		`class="perm-toggle" data-perm-chip-toggle aria-pressed="true"`,
+		`name="override.`+perms.LogsView+`" value="allow"`) {
 		t.Fatalf("allow override chip does not expose its on state: %s", detail)
 	}
-	if !strings.Contains(detail, `class="perm-chip is-deny is-override" data-perm-chip`) ||
-		!strings.Contains(detail, `data-permission="`+perms.UserRead+`"`) ||
-		!strings.Contains(detail, `class="perm-toggle" data-perm-chip-toggle aria-pressed="false"`) ||
-		!strings.Contains(detail, `name="override.`+perms.UserRead+`" value="deny"`) {
+	if !containsAll(detail,
+		`class="perm-chip is-deny is-override" data-perm-chip`,
+		`data-permission="`+perms.UserRead+`"`,
+		`class="perm-toggle" data-perm-chip-toggle aria-pressed="false"`,
+		`name="override.`+perms.UserRead+`" value="deny"`) {
 		t.Fatalf("deny override chip does not expose its off state: %s", detail)
 	}
 	if !strings.Contains(detail, `data-perm-chip-clear aria-label="ログ閲覧を継承に戻す"`) ||

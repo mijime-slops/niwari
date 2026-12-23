@@ -81,28 +81,28 @@ func (db *DB) insertLog(ctx context.Context, kind, table, id, userID, action, ta
 	return err
 }
 
-func (db *DB) scanAccessRows(rows *sql.Rows) ([]AccessLog, error) {
-	var logs []AccessLog
+func scanLogRows[T any](rows *sql.Rows, dest func(*T) []any) ([]T, error) {
+	var logs []T
 	for rows.Next() {
-		var l AccessLog
-		if err := rows.Scan(&l.ID, &l.UserID, &l.ActorName, &l.Action, &l.Target, &l.TargetName, &l.Detail, &l.CreatedAt); err != nil {
+		var item T
+		if err := rows.Scan(dest(&item)...); err != nil {
 			return nil, err
 		}
-		logs = append(logs, l)
+		logs = append(logs, item)
 	}
 	return logs, rows.Err()
 }
 
+func (db *DB) scanAccessRows(rows *sql.Rows) ([]AccessLog, error) {
+	return scanLogRows(rows, func(l *AccessLog) []any {
+		return []any{&l.ID, &l.UserID, &l.ActorName, &l.Action, &l.Target, &l.TargetName, &l.Detail, &l.CreatedAt}
+	})
+}
+
 func (db *DB) scanAuditRows(rows *sql.Rows) ([]AuditLog, error) {
-	var logs []AuditLog
-	for rows.Next() {
-		var l AuditLog
-		if err := rows.Scan(&l.ID, &l.UserID, &l.ActorName, &l.Action, &l.Target, &l.TargetName, &l.Detail, &l.CreatedAt); err != nil {
-			return nil, err
-		}
-		logs = append(logs, l)
-	}
-	return logs, rows.Err()
+	return scanLogRows(rows, func(l *AuditLog) []any {
+		return []any{&l.ID, &l.UserID, &l.ActorName, &l.Action, &l.Target, &l.TargetName, &l.Detail, &l.CreatedAt}
+	})
 }
 
 func requireAffected(res sql.Result) error {

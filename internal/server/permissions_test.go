@@ -23,6 +23,15 @@ func makeUserWithRole(t *testing.T, e *testEnv, username, role string) (string, 
 	return id, password
 }
 
+func containsAll(text string, parts ...string) bool {
+	for _, part := range parts {
+		if !strings.Contains(text, part) {
+			return false
+		}
+	}
+	return true
+}
+
 // makeMember creates an active member and returns its ID and password.
 func makeMember(t *testing.T, e *testEnv, username string) (string, string) {
 	t.Helper()
