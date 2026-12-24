@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/mijime-slops/niwari/internal/config"
@@ -10,6 +11,37 @@ import (
 	"github.com/mijime-slops/niwari/internal/secretproxy"
 	"github.com/mijime-slops/niwari/internal/store"
 )
+
+// Host system CA bundle locations, in preference order. The container CA file
+// keeps the niwac CA first (so niwac status fingerprinting still works) and
+// appends the public roots so passthrough tunnels verify upstream certificates.
+var systemRootBundlePaths = []string{
+	"/etc/ssl/certs/ca-certificates.crt",
+	"/etc/pki/tls/certs/ca-bundle.crt",
+	"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+	"/etc/ssl/ca-bundle.pem",
+	"/etc/pki/tls/cacert.pem",
+	"/etc/ssl/cert.pem",
+}
+
+func containerCAPEM(caPEM []byte) []byte {
+	bundle := append([]byte(nil), caPEM...)
+	if len(bundle) > 0 && bundle[len(bundle)-1] != '\n' {
+		bundle = append(bundle, '\n')
+	}
+	for _, path := range systemRootBundlePaths {
+		roots, err := os.ReadFile(path)
+		if err != nil || len(roots) == 0 {
+			continue
+		}
+		bundle = append(bundle, roots...)
+		if bundle[len(bundle)-1] != '\n' {
+			bundle = append(bundle, '\n')
+		}
+		break
+	}
+	return bundle
+}
 
 func (m *Manager) spec(ctx context.Context, instance store.Instance, service store.Service, password string) (runtime.Spec, error) {
 	llmKey, err := m.llmKeyForUser(ctx, instance.UserID)
@@ -79,7 +111,7 @@ func (m *Manager) specWithKey(ctx context.Context, instance store.Instance, serv
 			// configured passthrough allow-list.
 			env["no_proxy"] = "localhost,127.0.0.1,::1"
 			env["NO_PROXY"] = "localhost,127.0.0.1,::1"
-			configFiles = append(configFiles, runtime.ConfigFile{Target: secretproxy.CAContainerPath, Content: string(m.secretProxy.CAPEM()), Mode: 0o644})
+			configFiles = append(configFiles, runtime.ConfigFile{Target: secretproxy.CAContainerPath, Content: string(containerCAPEM(m.secretProxy.CAPEM())), Mode: 0o644})
 		}
 	}
 	return runtime.Spec{

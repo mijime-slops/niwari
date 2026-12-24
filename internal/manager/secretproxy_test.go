@@ -2,6 +2,8 @@ package manager
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -145,8 +147,15 @@ func assertAliceSpecShape(t *testing.T, spec runtime.Spec, proxy *secretproxy.Se
 			continue
 		}
 		caFileFound = true
-		if file.Content != string(proxy.CAPEM()) {
-			t.Fatal("CA config file content differs from the proxy CA")
+		if !strings.HasPrefix(file.Content, string(proxy.CAPEM())) {
+			t.Fatal("CA config file does not start with the proxy CA")
+		}
+		fingerprint, err := secretproxy.FingerprintPEM([]byte(file.Content))
+		if err != nil {
+			t.Fatalf("fingerprint bundled CA file: %v", err)
+		}
+		if fingerprint != proxy.CAFingerprint() {
+			t.Fatalf("CA fingerprint = %q, want %q", fingerprint, proxy.CAFingerprint())
 		}
 		if file.Mode != 0o644 {
 			t.Fatalf("CA config file mode = %#o, want 0644", file.Mode)
@@ -167,6 +176,28 @@ func assertBobProxyEnv(t *testing.T, bobSpec runtime.Spec, proxy *secretproxy.Se
 	}
 	if _, ok := bobSpec.Env["GIT_AUTHOR_NAME"]; ok {
 		t.Fatal("alice's env leaked into bob's spec")
+	}
+}
+
+func TestContainerCAPEMKeepsNiwacFirstAndAppendsSystemRoots(t *testing.T) {
+	oldPaths := systemRootBundlePaths
+	t.Cleanup(func() { systemRootBundlePaths = oldPaths })
+
+	dir := t.TempDir()
+	rootsPath := filepath.Join(dir, "roots.pem")
+	if err := os.WriteFile(rootsPath, []byte("SYSTEM-ROOTS"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	systemRootBundlePaths = []string{filepath.Join(dir, "missing.pem"), rootsPath}
+	got := string(containerCAPEM([]byte("NIWAC-CA")))
+	if got != "NIWAC-CA\nSYSTEM-ROOTS\n" {
+		t.Fatalf("containerCAPEM = %q", got)
+	}
+
+	systemRootBundlePaths = []string{filepath.Join(dir, "missing.pem")}
+	got = string(containerCAPEM([]byte("NIWAC-CA\n")))
+	if got != "NIWAC-CA\n" {
+		t.Fatalf("containerCAPEM without system roots = %q", got)
 	}
 }
 

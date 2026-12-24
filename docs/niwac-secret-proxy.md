@@ -123,7 +123,7 @@ GitHub smart-HTTP rejects `Authorization: Bearer <PAT>`; register PAT once (e.g.
 
 - Env: `https_proxy`/`HTTPS_PROXY` per-user proxy URL; `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NIWAC_CA_FILE` → `/etc/niwac-ca.pem`; `no_proxy`/`NO_PROXY` include `localhost,127.0.0.1,::1` so loopback services don't use host proxy.
 - `NIWARI_LLM_NETWORK` can coexist: `createArgs` appends shared network after the per-instance bridge network, so `host.containers.internal` resolves via the unchanged first network while Otari resolves on shared network. Only HTTPS proxy vars point at `niwac`; plain HTTP LLM traffic stays direct.
-- CA host config file mode 0644 mounted read-only at `/etc/niwac-ca.pem` (`runtime.ConfigFile.Mode` added; existing config files default 0600).
+- CA host config file mode 0644 mounted read-only at `/etc/niwac-ca.pem` (`runtime.ConfigFile.Mode` added; existing config files default 0600). The file begins with the niwac CA (so `niwac status` fingerprinting still matches the first PEM block) and appends the host's public system CA roots, so tools that honor `SSL_CERT_FILE`/`CURL_CA_BUNDLE` can still verify passthrough hosts whose upstream certificates are not signed by niwac.
 - `NiwacBin` from `NIWARI_NIWAC_BIN` or sibling `niwac` of `niwari` executable validated absolute without `:`/newlines, mounted read-only at `/usr/local/bin/niwac`; omitted from spec JSON when empty so hashes stay stable when undeployed.
 - Proxy validates upstream TLS with system roots; tests replace root pool with loopback test CA.
 
